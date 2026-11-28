@@ -35,13 +35,15 @@ record() {
     [[ "$output" == *"color='#888888'"* ]]
 }
 
-@test "a waiting request shows steady red, without blinking" {
-    # Piotr, 28 Nov: "this doens't need to blink".
+@test "a waiting request renders the same label and menu each second" {
+    # Piotr, 28 Nov: "this doens't need to blink", and of the open menu, "when I hover
+    # over it it keeps blinking": argos rebuilds a menu whose text changed.
     record "$sleeper"
-    SUDO_GATE_TEST_NOW=1795875300 run "$applet"
-    first=$(head -1 <<<"$output")
-    SUDO_GATE_TEST_NOW=1795875301 run "$applet"
-    [ "$(head -1 <<<"$output")" = "$first" ]
+    run "$applet"
+    first=$output
+    sleep 1.1
+    run "$applet"
+    [ "$output" = "$first" ]
     [[ "$first" == "<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
 }
 
@@ -288,7 +290,6 @@ record() {
     mv "$BATS_TEST_TMPDIR/record" "$SUDO_GATE_PENDING_DIR/$sleeper.json"
     run "$applet"
     [[ "$output" == *"<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
-    [[ "$output" == *'Age: 0s'* ]]
     run "$applet" --busy
     [ "$status" -eq 0 ]
 }

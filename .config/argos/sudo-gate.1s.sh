@@ -238,6 +238,9 @@ if unknown:
 # Three rows decide a request: who wants what, how to allow, how to refuse. The rest sits
 # under Details (Piotr, 28 Nov: "it has no ryhme or structure", "I don't understand what
 # I'm looiking for", "I don't need 80% of things there").
+# Nothing here may change while a request waits: argos rebuilds an open menu whenever
+# its text changes, so a ticking Age row reset his hover each second (Piotr, 28 Nov:
+# "when I hover over it it keeps blinking").
 for index, record in enumerate(records):
     if index:
         print("---")
@@ -252,8 +255,7 @@ for index, record in enumerate(records):
     print("Details")
     for title, value in (("Command", record["command"]), ("Agent", record["agent"]),
                          ("Session / pane", f"{record['session']} / {record['pane']}"),
-                         ("Cwd", record["cwd"]), ("Detection", record["detection"]),
-                         ("Age", f"{max(0, int(now - record['ts']))}s")):
+                         ("Cwd", record["cwd"]), ("Detection", record["detection"])):
         print(f"--{title}: {safe(value)} | font=monospace")
     program = record.get("program")
     if isinstance(program, str) and program:
