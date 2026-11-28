@@ -26,7 +26,10 @@ matches=()
 for row in "${panes[@]}"; do
   IFS='|' read -r s wn p tag <<<"$row"
   [ -n "$tag" ] || continue
-  if [[ "$token" == *:* ]]; then
+  # A pane id, from the sudo gate's SU menu and Alt+n (28 Nov): still a live tagged pane.
+  if [[ "$token" =~ ^%[0-9]+$ ]]; then
+    [ "$p" = "$token" ] || continue
+  elif [[ "$token" == *:* ]]; then
     if [ "$s" != "${token%%:*}" ] || [ "$wn" != "${token#*:}" ]; then continue; fi
   else
     label_of "$s" "$tag"

@@ -6,9 +6,11 @@ setup() {
     export SUDO_GATE_PENDING_DIR="$BATS_TEST_TMPDIR/pending"
     export SUDO_GATE_TEST_MODE=1 SUDO_GATE_TEST_COMM=sleep
     mkdir -p "$SUDO_GATE_PENDING_DIR"
-    export SUDO_GATE_CUE_STATE="$BATS_TEST_TMPDIR/cue" SUDO_GATE_TMUX="$BATS_TEST_TMPDIR/tmux"
+    export SUDO_GATE_CUE_STATE="$BATS_TEST_TMPDIR/cue" SUDO_GATE_TMUX="$BATS_TEST_TMPDIR/tmux" SUDO_GATE_JUMP="$BATS_TEST_TMPDIR/jump"
+    printf '#!/usr/bin/env bash\nprintf "jump %%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/tmux.log" >"$SUDO_GATE_JUMP"
+    chmod +x "$SUDO_GATE_JUMP"
     tmux_log="$BATS_TEST_TMPDIR/tmux.log"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\ncase "$1 $3" in "list-clients #{client_name}") echo /dev/pts/7 ;; list-clients*) printf "100 /dev/pts/7\\n200 /dev/pts/9\\n" ;; esac\nexit 0\n' "$tmux_log" >"$SUDO_GATE_TMUX"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n[ "$1" = list-clients ] && echo /dev/pts/7\nexit 0\n' "$tmux_log" >"$SUDO_GATE_TMUX"
     chmod +x "$SUDO_GATE_TMUX"
     sleep 300 &
     sleeper=$!
@@ -67,11 +69,11 @@ record() {
     : >"$tmux_log"
     run "$applet" --goto "$sleeper"
     [ "$status" -eq 0 ]
-    [ "$(tail -1 "$tmux_log")" = "switch-client -c /dev/pts/9 -t %1" ]
+    [ "$(tail -1 "$tmux_log")" = "jump %1" ]
     : >"$tmux_log"
     run "$applet" --goto 99999999
     [ "$status" -eq 1 ]
-    run ! grep -q switch-client "$tmux_log"
+    run ! grep -q '^jump' "$tmux_log"
 }
 
 @test "M-n and M-N act on the oldest waiting request, and fail when none waits" {
@@ -80,7 +82,7 @@ record() {
     : >"$tmux_log"
     run "$applet" --goto
     [ "$status" -eq 0 ]
-    [ "$(tail -1 "$tmux_log")" = "switch-client -c /dev/pts/9 -t %1" ]
+    [ "$(tail -1 "$tmux_log")" = "jump %1" ]
     run "$applet" --refuse
     [ "$status" -eq 0 ]
     wait "$sleeper" || true
@@ -89,6 +91,17 @@ record() {
     [ "$status" -eq 1 ]
     run "$applet" --goto
     [ "$status" -eq 1 ]
+}
+
+@test "M-n tells a waiting request with no pane apart from no request" {
+    sleep 300 &
+    other=$!
+    jq -n --argjson ts "$(date +%s)" --argjson pid "$other" '{ts:$ts,sudo_pid:$pid,command:"sudo id",cwd:"/tmp",detection:"agent",agent:"unknown",session:"",pane:""}' >"$SUDO_GATE_PENDING_DIR/$other.json"
+    : >"$tmux_log"
+    run "$applet" --goto
+    kill "$other"
+    [ "$status" -eq 2 ]
+    run ! grep -q '^jump' "$tmux_log"
 }
 
 @test "no tmux server: the cue is retried next second" {

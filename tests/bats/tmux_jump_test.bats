@@ -91,6 +91,16 @@ landed_on() { # landed_on PANE: the pane is the active pane of its session's cur
   [ "$(tmux -L "$SOCKET" display-message -p -t "$KENDRA" '#{window_active}')" -eq 0 ]
 }
 
+@test "a pane id lands on that tagged pane, and an untagged pane id is refused" {
+  # The sudo gate's Alt+n and Go to row pass the pane of the agent asking for root.
+  jump_from "$PLAIN" "$POKE_B"
+  [ "$status" -eq 0 ]
+  landed_on "$POKE_B"
+  jump_from "$PLAIN" "$WORKER_SHELL"
+  [ -z "$(switched_to)" ]
+  grep -q "^notify tmux-jump no live agent for $WORKER_SHELL" "$CMDLOG"
+}
+
 @test "the cockpit's gordon token resolves to the pane tagged triage" {
   [ "$(tmux -L "$SOCKET" show-options -pqv -t "$GORDON" @agent_name)" = triage ]
   jump_from "$PLAIN" jump:gordon

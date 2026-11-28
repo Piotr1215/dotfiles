@@ -160,16 +160,16 @@ if args:
     # from the gate's root-owned record; the client is the one he typed in last.
     if args[0] == "--goto":
         record = target("--goto")
-        if not record or not re.fullmatch(r"%[0-9]+", str(record.get("pane", ""))):
+        if not record:
             sys.exit(1)
-        tmux = tmux_path()
-        try:
-            rows = subprocess.run([tmux, "list-clients", "-F", "#{client_activity} #{client_name}"], timeout=2, capture_output=True, text=True).stdout.split("\n")
-            clients = sorted((row.split(" ", 1) for row in rows if " " in row), key=lambda row: int(row[0]) if row[0].isdigit() else 0)
-            if clients:
-                subprocess.run([tmux, "switch-client", "-c", clients[-1][1], "-t", record["pane"]], timeout=2, capture_output=True)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        # A request with no known pane is not "no request" (28 Nov: Alt+n said so while
+        # the bottom bar showed one).
+        if not re.fullmatch(r"%[0-9]+", str(record.get("pane", ""))):
+            sys.exit(2)
+        # The cockpit's jump resolver: a live tagged pane, the client Piotr typed in last.
+        jump = (os.environ.get("SUDO_GATE_JUMP") if os.environ.get("SUDO_GATE_TEST_MODE") == "1" else None) or \
+            os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(script)), "../../scripts/__tmux_jump.sh"))
+        os.execv(jump, [jump, record["pane"]])
     sys.exit(0)
 
 def tmux_cue(text):
