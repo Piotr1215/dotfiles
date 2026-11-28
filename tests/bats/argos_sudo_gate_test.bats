@@ -550,3 +550,24 @@ edit_env() {
     [[ "$output" == *'sudoedit failed.'* ]]
     [[ "$(wc -l <"$EDIT_LOG")" -eq 1 ]]
 }
+
+@test "the floater scrolls a list longer than its window, with keys and the wheel" {
+    # Piotr, 28 Nov: "how can I see all those commands?", "I cannot scoll".
+    rows=$(for n in $(seq 40); do row "sudo /usr/bin/echo $n" "[\"/usr/bin/echo\",\"$n\"]"; done | jq -sc .)
+    call_record "$sleeper" "sudo /usr/bin/echo 1" '{}' "$rows" 0
+    { sleep 1.5; printf j; sleep 1.2; printf '\033[<65;5;5M'; sleep 1.2; printf '\033[<0;5;5M'; sleep 1.2; printf q; } |
+        timeout 20 script -qec "stty rows 30 cols 100; $applet --watch" /dev/null >"$BATS_TEST_TMPDIR/screen"
+    screen=$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$BATS_TEST_TMPDIR/screen")
+    grep -q 'lines 1-[0-9]* of [0-9]*: wheel, j/k or arrows scroll, space and b page' <<<"$screen"
+    grep -q 'lines 2-' <<<"$screen"
+    # The wheel moves three lines; a click moves nothing and is no key.
+    [ "$(grep -o 'lines [0-9]*-' <<<"$screen" | tail -1)" = "lines 5-" ]
+    grep -qF $'\x1b[?1000h' "$BATS_TEST_TMPDIR/screen"
+    grep -qF $'\x1b[?1000l' "$BATS_TEST_TMPDIR/screen"
+}
+
+@test "a list that fits shows no scroll line" {
+    call_record "$sleeper" "sudo -n /usr/bin/id -u" '{}' "[$(row 'sudo -n /usr/bin/id -u' '["-n","/usr/bin/id","-u"]')]" 0
+    { sleep 1.5; printf q; } | timeout 20 script -qec "stty rows 40 cols 100; $applet --watch" /dev/null >"$BATS_TEST_TMPDIR/screen"
+    ! grep -q 'wheel, j/k or arrows scroll' "$BATS_TEST_TMPDIR/screen"
+}

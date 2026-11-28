@@ -253,6 +253,11 @@ def keyed(key, text, width):
 
 def render(records, selected, width, whole, status):
     """The floater's screen as text."""
+    return body(records, selected, width, whole) + (footer(width, whole, status) if records else [])
+
+
+def body(records, selected, width, whole):
+    """What the request shows, above the keys; the floater scrolls it."""
     if not records:
         return [f"{DIM}No agent root request waiting. This window closes in a moment.{RESET}"]
     first = records[0]
@@ -299,7 +304,12 @@ def render(records, selected, width, whole, status):
         out += ["", f"{BOLD}next in line{RESET}"]
         for record in records[1:]:
             out += ["    " + line for line in wrap(f"{record['agent']}: {record['command']}", width, 4)]
-    out += ["", f"{DIM}{'-' * min(width, 60)}{RESET}",
+    return out
+
+
+def footer(width, whole, status):
+    """The keys and the last action's result, kept at the bottom of the floater."""
+    out = ["", f"{DIM}{'-' * min(width, 60)}{RESET}",
             *keyed("touch key", "allow this request, and the sudo calls listed here for the rest of this Bash call, 10 min at most; any other sudo asks again", width),
             *keyed("N", "refuse, and stop this Bash call", width),
             *keyed("a / A", "put the selected / all listed commands in the allow list: any agent then runs them as root with no touch, until you take them out; y confirms", width),
@@ -349,7 +359,10 @@ def watch():
     fd = os.open("/dev/tty", os.O_RDWR)
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
-    selected, whole, status, idle, shown, pending = set(), False, "", 0, None, []
+    # Mouse reporting, so tmux hands the popup the wheel (Piotr, 28 Nov: "how can I see
+    # all those commands?", "I cannot scoll").
+    os.write(fd, b"\033[?1000h\033[?1006h")
+    selected, whole, status, idle, shown, pending, top = set(), False, "", 0, None, [], 0
     try:
         while True:
             records = scan()[0]
@@ -358,16 +371,35 @@ def watch():
                 # if it worked", "other than checking the file").
                 if pending:
                     status = f"{YELLOW}the request changed, nothing was added{RESET}"
-                selected, whole, shown, pending = set(), False, records[0]["sudo_pid"], []
+                selected, whole, shown, pending, top = set(), False, records[0]["sudo_pid"], [], 0
             idle = 0 if records else idle + 1
             if idle > 3:
                 return
-            width = os.get_terminal_size(fd).columns - 1
-            screen = "\n".join(render(records, selected, width, whole, status))
+            size = os.get_terminal_size(fd)
+            width = size.columns - 1
+            main, keys = body(records, selected, width, whole), footer(width, whole, status) if records else []
+            room = max(1, size.lines - len(keys))
+            if len(main) > room:
+                room = max(1, room - 1)
+                top = max(0, min(top, len(main) - room))
+                main = main[top:top + room] + [f"{DIM}lines {top + 1}-{top + room} of {len(main)}: wheel, j/k or arrows scroll, space and b page{RESET}"]
+            else:
+                top = 0
+            screen = "\n".join(main + keys)
             os.write(fd, ("\033[H\033[2J" + screen.replace("\n", "\r\n")).encode())
             if not select.select([fd], [], [], 1)[0]:
                 continue
-            key = os.read(fd, 16)
+            key = os.read(fd, 1024)
+            wheel = re.findall(rb"\033\[<(\d+);\d+;\d+[Mm]", key)
+            if wheel or key.startswith(b"\033[<"):
+                # A click is no key: only the wheel scrolls, and a pending y/n stays pending.
+                top += sum(3 if button == b"65" else -3 if button == b"64" else 0 for button in wheel)
+                top = max(0, top)
+                continue
+            step = {b"j": 1, b"\033[B": 1, b"k": -1, b"\033[A": -1, b" ": room, b"\033[6~": room, b"b": -room, b"\033[5~": -room}.get(key)
+            if step and not pending:
+                top = max(0, top + step)
+                continue
             rows = items_for(records[0]) if records else []
             if pending:
                 status = add_lines(pending) if key in (b"y", b"Y") else f"{DIM}nothing was added{RESET}"
@@ -392,6 +424,7 @@ def watch():
                                    + [f"    {plain(line)}" for line in pending] + [f"{BOLD}y{RESET} adds them, any other key cancels"]) if pending else \
                     f"{YELLOW}nothing new to add: press 1-9 to select, or A for all{RESET}"
     finally:
+        os.write(fd, b"\033[?1006l\033[?1000l")
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         os.close(fd)
 
