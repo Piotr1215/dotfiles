@@ -59,9 +59,12 @@ case "$entry_type" in
         # Every script entry is a subprocess.Popen list of quoted strings, so run
         # that argv directly instead of pattern-matching one known picker. The
         # erase count is forced to 0: the trigger was cleaned above, and a stale
-        # count would eat the user's own text. It is the first purely numeric
+        # count would eat the user's own text. Entries pass it as the bare name
+        # erase (it changes when AutoKey cannot put the trigger's space back), so
+        # that becomes "0"; in older entries it is the first purely numeric
         # argument, since set names and snippet names never are.
         mapfile -t argv < <(grep -m1 'subprocess\.Popen' "$py" 2>/dev/null \
+            | sed -E 's/([[,] *)erase *([],])/\1"0"\2/' \
             | grep -oE '"[^"]*"' | tr -d '"')
         if (( ${#argv[@]} > 0 )) && [[ -x "${argv[0]}" ]]; then
             for i in "${!argv[@]}"; do
