@@ -214,11 +214,9 @@ elif records:
         label = label[:39] + "…"
     # Same shape as SU:0, C:OK and R:30: a plain prefix, then the coloured part. A label
     # coloured from its first character rendered white on the panel (screenshot, 28 Nov
-    # 15:08 and 15:10: #F2F2F2). Red text alone still went unseen (Piotr, 28 Nov: "it
-    # simply doens't draw my attention enough"), so it flashes a red block each second.
-    tick = int(os.environ.get("SUDO_GATE_TEST_NOW", "0")) if os.environ.get("SUDO_GATE_TEST_MODE") == "1" else int(now)
-    style = "background='#ff4444' color='#ffffff'" if tick % 2 == 0 else "color='#ff4444'"
-    print(f"<tt><b>SU:</b></tt><tt><span {style}> {safe(label)} </span></tt> | font='monospace' size={size}")
+    # 15:08 and 15:10: #F2F2F2). The tmux bottom bar is the alert; this stays steady
+    # (Piotr, 28 Nov: "this doens't need to blink").
+    print(f"<tt><b>SU:</b></tt><tt><span color='#ff4444'>{safe(label)}</span></tt> | font='monospace' size={size}")
 else:
     # Idle reads like the other labels (C:OK, K:3) at their size: the old small grey
     # key was there but too faint to find (Piotr, 28 Nov: "I still don't see argos").
@@ -227,9 +225,10 @@ sys.stdout.flush()
 if unknown:
     tmux_cue("ROOT request state unavailable: do not touch the YubiKey")
 elif records:
-    # Any agent can rewrite a tmux option, so the cue says only "look now"; the command
-    # to judge is in the SU menu, read from the gate's root-owned records.
-    tmux_cue("AGENT ROOT REQUEST: check the SU menu, top right, before touching the YubiKey")
+    # Any agent can rewrite a tmux option, so the cue names only who asks (Piotr, 28 Nov:
+    # "it shoul say which agent"); the command to judge is in the SU menu, read from the
+    # gate's root-owned records, and Alt+n goes to the pane in that record.
+    tmux_cue(f"ROOT REQUEST from {records[0]['agent']}: Alt+n to go there, SU menu top right shows the command")
 else:
     tmux_cue("")
 print("---")

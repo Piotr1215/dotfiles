@@ -35,13 +35,14 @@ record() {
     [[ "$output" == *"color='#888888'"* ]]
 }
 
-@test "a waiting request flashes: red block on even seconds, red text on odd" {
-    # Piotr, 28 Nov: "it simply doens't draw my attention enough".
+@test "a waiting request shows steady red, without blinking" {
+    # Piotr, 28 Nov: "this doens't need to blink".
     record "$sleeper"
     SUDO_GATE_TEST_NOW=1795875300 run "$applet"
-    [[ "$(head -1 <<<"$output")" == "<tt><b>SU:</b></tt><tt><span background='#ff4444' color='#ffffff'> ROOT worker:"* ]]
+    first=$(head -1 <<<"$output")
     SUDO_GATE_TEST_NOW=1795875301 run "$applet"
-    [[ "$(head -1 <<<"$output")" == "<tt><b>SU:</b></tt><tt><span color='#ff4444'> ROOT worker:"* ]]
+    [ "$(head -1 <<<"$output")" = "$first" ]
+    [[ "$first" == "<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
 }
 
 @test "a waiting request reaches tmux once and clears when it ends, without tinting the screen" {
@@ -50,7 +51,7 @@ record() {
     record "$sleeper"
     run "$applet"
     [ "$status" -eq 0 ]
-    [ "$(sed -n 1p "$tmux_log")" = "set -g @sudo_gate AGENT ROOT REQUEST: check the SU menu, top right, before touching the YubiKey" ]
+    [ "$(sed -n 1p "$tmux_log")" = "set -g @sudo_gate ROOT REQUEST from worker: Alt+n to go there, SU menu top right shows the command" ]
     [ "$(sed -n 2p "$tmux_log")" = "list-clients -F #{client_name}" ]
     [ "$(sed -n 3p "$tmux_log")" = "refresh-client -S -t /dev/pts/7" ]
     run "$applet"
@@ -119,7 +120,7 @@ record() {
     record "$sleeper"
     run "$applet"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span background='#ff4444' color='#ffffff'> ROOT worker:"* ]]
+    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
     [[ "$output" == *'sudo echo &lt;hello&gt; &#124; cat'* ]]
     [[ "$output" == *'--Session / pane: work / %1'* ]]
     # Three rows decide it, the rest is under Details (Piotr, 28 Nov: "I don't need 80% of things there").
@@ -144,7 +145,7 @@ record() {
     jq -n --argjson ts "$(date +%s)" --argjson pid "$sleeper" '{ts:$ts,sudo_pid:$pid,command:"sudo id",detection:"agent",agent:"worker",session:"",pane:null}' >"$SUDO_GATE_PENDING_DIR/$sleeper.json"
     run "$applet"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span background='#ff4444' color='#ffffff'> ROOT worker:"* ]]
+    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
     [[ "$output" == *'Session / pane: unknown / unknown'* ]]
     [[ "$output" != *'Go to '* ]]
     [[ "$output" == *'Cwd: unknown'* ]]
@@ -221,7 +222,7 @@ record() {
     jq --arg start "$start" '.start_time=$start' "$SUDO_GATE_PENDING_DIR/$sleeper.json" >"$BATS_TEST_TMPDIR/record"
     mv "$BATS_TEST_TMPDIR/record" "$SUDO_GATE_PENDING_DIR/$sleeper.json"
     run "$applet"
-    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span background='#ff4444' color='#ffffff'> ROOT worker:"* ]]
+    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
     run "$applet" --busy
     [ "$status" -eq 0 ]
 }
@@ -286,7 +287,7 @@ record() {
     jq --arg start "$start" '.start_time=$start' "$SUDO_GATE_PENDING_DIR/$sleeper.json" >"$BATS_TEST_TMPDIR/record"
     mv "$BATS_TEST_TMPDIR/record" "$SUDO_GATE_PENDING_DIR/$sleeper.json"
     run "$applet"
-    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span background='#ff4444' color='#ffffff'> ROOT worker:"* ]]
+    [[ "$output" == *"<tt><b>SU:</b></tt><tt><span color='#ff4444'>ROOT worker:"* ]]
     [[ "$output" == *'Age: 0s'* ]]
     run "$applet" --busy
     [ "$status" -eq 0 ]
