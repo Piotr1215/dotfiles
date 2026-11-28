@@ -26,6 +26,89 @@ record() {
     jq -n --argjson ts "$timestamp" --argjson pid "$pid" '{ts:$ts,sudo_pid:$pid,command:"sudo echo <hello> | cat",cwd:"/tmp",detection:"agent",agent:"worker",session:"work",pane:"%1"}' >"$SUDO_GATE_PENDING_DIR/$pid.json"
 }
 
+# A request from inside an agent's Bash call: the call text the gate read from the
+# call's shell, and the waiting sudo's own words.
+call_record() {
+    local pid="$1" text="$2" scripts="${3:-{\}}"
+    jq -n --argjson pid "$pid" --arg text "$text" --argjson scripts "$scripts" --argjson ts "$(date +%s)" \
+        '{ts:($ts - 10),sudo_pid:$pid,command:"sudo -n /usr/bin/id -u",argv:["/usr/bin/id","-u"],program:"/usr/bin/id",cwd:"/tmp",detection:"agent",agent:"ben",session:"poke",pane:"%1",call:{pgid:1,start:"1",text:$text},scripts:$scripts}' \
+        >"$SUDO_GATE_PENDING_DIR/$pid.json"
+}
+
+plain_show() {
+    run "$applet" --show 100 "$@"
+    output=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$output")
+}
+
+@test "the floater lists every sudo of the Bash call and marks the waiting one" {
+    # Piotr, 28 Nov: "I can see at a glance aha agent somewhere in their bash call tries
+    # to do sudo whaterver", "I need to be able to see the whole sudo invoation".
+    call_record "$sleeper" $'cd /tmp && sudo -n /usr/bin/id -u; echo done | sudo systemctl restart docker\nfor f in *; do sudo rm "$f"; done'
+    plain_show
+    [[ "$output" == *"ben asks for root"$'\n'"pane poke %1"* ]]
+    grep -q '^  1 \[ \] sudo -n /usr/bin/id -u .*WAITING FOR YOUR TOUCH' <<<"$output"
+    grep -q '^  2 \[ \] sudo systemctl restart docker$' <<<"$output"
+    grep -q '^  3  -  sudo rm '"'"'\$f'"'"'$' <<<"$output"
+    grep -q 'cannot be allowed: uses variables, globs or redirection' <<<"$output"
+    grep -q '^touch key  allow, and every later sudo in this Bash call$' <<<"$output"
+}
+
+@test "the floater wraps a long sudo to its width and escapes control characters" {
+    call_record "$sleeper" "sudo bash -c 'echo $(printf 'x%.0s' {1..150})'; sudo printf '"$'\x1b'"[2Jhidden'"
+    run "$applet" --show 60
+    [ "$(awk '{ gsub(/\x1b\[[0-9;]*m/, ""); if (length > 60) n++ } END { print n+0 }' <<<"$output")" -eq 0 ]
+    [[ "$output" == *'\x1b[2Jhidden'* ]]
+}
+
+@test "the floater shows the script a sudo runs and says when it changed" {
+    # Side agent, 28 Nov: "If it runs a script file, you see only the file name";
+    # Piotr: "the agent changes a script after the request arrives yes I really like this".
+    printf '#!/bin/sh\necho safe\n' >"$BATS_TEST_TMPDIR/setup.sh"
+    sum=$(sha256sum "$BATS_TEST_TMPDIR/setup.sh" | cut -d' ' -f1)
+    call_record "$sleeper" "sudo $BATS_TEST_TMPDIR/setup.sh" "{\"$BATS_TEST_TMPDIR/setup.sh\":\"$sum\"}"
+    plain_show
+    [[ "$output" == *"script it runs: $BATS_TEST_TMPDIR/setup.sh  same as when the request arrived"* ]]
+    grep -q '^    echo safe$' <<<"$output"
+    printf '#!/bin/sh\nrm -rf /\n' >"$BATS_TEST_TMPDIR/setup.sh"
+    plain_show
+    [[ "$output" == *"CHANGED since the request: the gate will refuse it"* ]]
+}
+
+@test "the floater lists what is next in line" {
+    sleep 300 &
+    second=$!
+    call_record "$sleeper" "sudo -n /usr/bin/id -u"
+    record "$second"
+    plain_show
+    grep -A1 '^next in line$' <<<"$output" | grep -q 'worker: sudo echo <hello> | cat'
+    kill "$second"
+}
+
+@test "refusing stops the whole Bash call, not just its sudo" {
+    setsid bash -c 'sleep 300 & echo $! >"$0"; wait' "$BATS_TEST_TMPDIR/child" &
+    for _ in $(seq 50); do [ -s "$BATS_TEST_TMPDIR/child" ] && break; sleep 0.1; done
+    child=$(cat "$BATS_TEST_TMPDIR/child")
+    leader=$(ps -o pgid= -p "$child" | tr -d ' ')
+    start=$(awk '{print $22}' "/proc/$leader/stat")
+    jq -n --argjson pid "$child" --argjson pgid "$leader" --arg start "$start" --argjson ts "$(date +%s)" \
+        '{ts:$ts,sudo_pid:$pid,command:"sudo id",cwd:"/tmp",detection:"agent",agent:"ben",session:"poke",pane:"%1",call:{pgid:$pgid,start:$start,text:"sudo id"}}' \
+        >"$SUDO_GATE_PENDING_DIR/$child.json"
+    run "$applet" --refuse
+    [ "$status" -eq 0 ]
+    for _ in $(seq 50); do kill -0 "$leader" 2>/dev/null || break; sleep 0.1; done
+    run ! kill -0 "$leader"
+    run ! kill -0 "$child"
+}
+
+@test "A in the floater adds every sudo that can be allowed, then q closes it" {
+    export SUDO_GATE_MANAGE="$BATS_TEST_TMPDIR/manage"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/manage.log" >"$SUDO_GATE_MANAGE"
+    chmod +x "$SUDO_GATE_MANAGE"
+    call_record "$sleeper" $'sudo -n /usr/bin/id -u\nsudo /usr/bin/systemctl restart docker\nsudo rm "$f"'
+    { sleep 1.5; printf A; sleep 1.5; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >/dev/null
+    [ "$(cat "$BATS_TEST_TMPDIR/manage.log")" = "$(printf 'allow-line /usr/bin/id -u\nallow-line /usr/bin/systemctl restart docker')" ]
+}
+
 @test "empty and dead requests are hidden" {
     run "$applet"
     [ "$status" -eq 0 ]
@@ -53,7 +136,7 @@ record() {
     record "$sleeper"
     run "$applet"
     [ "$status" -eq 0 ]
-    [ "$(sed -n 1p "$tmux_log")" = "set -g @sudo_gate ROOT REQUEST from worker: Alt+n to go there, SU menu top right shows the command" ]
+    [ "$(sed -n 1p "$tmux_log")" = "set -g @sudo_gate ROOT REQUEST from worker: Alt+n shows its sudo calls" ]
     [ "$(sed -n 2p "$tmux_log")" = "list-clients -F #{client_name}" ]
     [ "$(sed -n 3p "$tmux_log")" = "refresh-client -S -t /dev/pts/7" ]
     run "$applet"
