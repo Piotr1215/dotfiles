@@ -124,6 +124,8 @@ def scan():
                 records.append(record)
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             unknown = True
+    # The gate's queue order: the first record is the one a touch allows.
+    records.sort(key=lambda record: (record["ts"], record["sudo_pid"]))
     return records, unknown, bool(paths)
 
 
@@ -152,8 +154,11 @@ if args:
         record = target("--refuse")
         if not record:
             sys.exit(1)
+        # SIGKILL: sudo traps SIGTERM during authentication and tries again (28 Nov,
+        # 16:15: one SIGTERM, six more tries in 4 s), so a refused request would come
+        # back for a touch.
         try:
-            os.kill(record["sudo_pid"], signal.SIGTERM)
+            os.kill(record["sudo_pid"], signal.SIGKILL)
         except ProcessLookupError:
             pass
     # Piotr, 28 Nov: "take me to the agent session that requested it". The pane comes
@@ -228,7 +233,8 @@ elif records:
     # Any agent can rewrite a tmux option, so the cue names only who asks (Piotr, 28 Nov:
     # "it shoul say which agent"); the command to judge is in the SU menu, read from the
     # gate's root-owned records, and Alt+n goes to the pane in that record.
-    tmux_cue(f"ROOT REQUEST from {records[0]['agent']}: Alt+n to go there, SU menu top right shows the command")
+    queued = f" (+{len(records) - 1} queued)" if len(records) > 1 else ""
+    tmux_cue(f"ROOT REQUEST from {records[0]['agent']}{queued}: Alt+n to go there, SU menu top right shows the command")
 else:
     tmux_cue("")
 print("---")
@@ -245,7 +251,9 @@ for index, record in enumerate(records):
     if index:
         print("---")
     print(f"<b>{safe(record['agent'])} wants root:</b> {safe(record['command'])} | font=monospace")
-    if not unknown:
+    if index:
+        print("Queued: waits for the request above")
+    elif not unknown:
         print("Touch the YubiKey to allow it")
     command = shlex.quote(os.path.abspath(script)) + " --refuse " + str(record["sudo_pid"])
     print(f"<b>✕ Refuse</b> | bash='{command}' terminal=false refresh=true color=#ff4444")

@@ -167,6 +167,24 @@ record() {
     kill -0 "$sleeper"
 }
 
+@test "queued requests list oldest first, and only the first asks for a touch" {
+    # Piotr, 28 Nov: "new one queue". A touch allows the gate's first request only.
+    sleep 300 &
+    second=$!
+    now=$(date +%s)
+    record "$second" "$((now - 5))"
+    record "$sleeper" "$now"
+    run "$applet"
+    [ "$(printf '%s\n' "$output" | grep -c '^Touch the YubiKey to allow it$')" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | grep -c '^Queued: waits for the request above$')" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | grep -m1 -- '--refuse ')" = "$(printf '%s\n' "$output" | grep -m1 -- "--refuse $second")" ]
+    grep -q "set -g @sudo_gate ROOT REQUEST from worker (+1 queued): " "$tmux_log"
+    run "$applet" --refuse
+    wait "$second" || true
+    run ! kill -0 "$second"
+    kill -0 "$sleeper"
+}
+
 @test "a request with a child is hidden" {
     bash -c 'sleep 300 & wait' &
     parent=$!
