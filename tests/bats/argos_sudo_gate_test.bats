@@ -6,6 +6,7 @@ setup() {
     export SUDO_GATE_PENDING_DIR="$BATS_TEST_TMPDIR/pending"
     export SUDO_GATE_TEST_MODE=1 SUDO_GATE_TEST_COMM=sleep
     mkdir -p "$SUDO_GATE_PENDING_DIR"
+    export SUDO_GATE_RECENT_FILE="$BATS_TEST_TMPDIR/no-recent.jsonl"
     export SUDO_GATE_CUE_STATE="$BATS_TEST_TMPDIR/cue" SUDO_GATE_TMUX="$BATS_TEST_TMPDIR/tmux" SUDO_GATE_JUMP="$BATS_TEST_TMPDIR/jump"
     printf '#!/usr/bin/env bash\nprintf "jump %%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/tmux.log" >"$SUDO_GATE_JUMP"
     chmod +x "$SUDO_GATE_JUMP"
@@ -36,7 +37,7 @@ call_record() {
 }
 
 plain_show() {
-    run "$applet" --show 100 "$@"
+    run "$applet" --show "${width:-100}" "$@"
     output=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$output")
 }
 
@@ -49,8 +50,9 @@ plain_show() {
     grep -q '^  1 \[ \] sudo -n /usr/bin/id -u .*WAITING FOR YOUR TOUCH' <<<"$output"
     grep -q '^  2 \[ \] sudo systemctl restart docker$' <<<"$output"
     grep -q '^  3  -  sudo rm '"'"'\$f'"'"'$' <<<"$output"
-    grep -q 'cannot be allowed: uses variables, globs or redirection' <<<"$output"
-    grep -q '^touch key  allow, and every later sudo in this Bash call$' <<<"$output"
+    grep -q 'cannot be allowed: uses variables or globs' <<<"$output"
+    grep -A1 '^the whole Bash call$' <<<"$output" | grep -q '^    cd /tmp && sudo -n /usr/bin/id -u; echo done | sudo systemctl restart docker$' 
+    grep -q '^touch key  allow, and every later sudo in this Bash call until it ends, 10 min at most;' <<<"$output"
 }
 
 @test "the floater wraps a long sudo to its width and escapes control characters" {
@@ -66,12 +68,32 @@ plain_show() {
     printf '#!/bin/sh\necho safe\n' >"$BATS_TEST_TMPDIR/setup.sh"
     sum=$(sha256sum "$BATS_TEST_TMPDIR/setup.sh" | cut -d' ' -f1)
     call_record "$sleeper" "sudo $BATS_TEST_TMPDIR/setup.sh" "{\"$BATS_TEST_TMPDIR/setup.sh\":\"$sum\"}"
-    plain_show
-    [[ "$output" == *"script it runs: $BATS_TEST_TMPDIR/setup.sh  same as when the request arrived"* ]]
+    width=400 plain_show
+    grep -A1 "^script on the way to this sudo: $BATS_TEST_TMPDIR/setup.sh$" <<<"$output" | grep -q '^    same as when the request arrived$'
     grep -q '^    echo safe$' <<<"$output"
     printf '#!/bin/sh\nrm -rf /\n' >"$BATS_TEST_TMPDIR/setup.sh"
-    plain_show
+    width=400 plain_show
     [[ "$output" == *"CHANGED since the request: the gate will refuse it"* ]]
+    run ! grep -q 'rm -rf' <<<"$output"
+}
+
+@test "the floater lists the sudo lines of a script the call runs, and offers exact lines" {
+    # Piotr, 28 Nov: "if this is long sudu command as part of the longer script".
+    printf '#!/bin/bash\n# set up\nsudo -n /usr/bin/id -u 2>/dev/null\nif sudo systemctl is-active docker; then echo up; fi\necho sudo is not run here\nsudo tee /etc/x >/dev/null <<EOF\n{}\nEOF\n' >"$BATS_TEST_TMPDIR/deploy.sh"
+    sum=$(sha256sum "$BATS_TEST_TMPDIR/deploy.sh" | cut -d' ' -f1)
+    call_record "$sleeper" "./deploy.sh && sudo /usr/bin/id" "{\"$BATS_TEST_TMPDIR/deploy.sh\":\"$sum\"}"
+    width=400 plain_show
+    grep -A1 '^sudo in this Bash call$' <<<"$output" | grep -q '^  1 \[ \] sudo /usr/bin/id$'
+    grep -A3 "^sudo in $BATS_TEST_TMPDIR/deploy.sh$" <<<"$output" >"$BATS_TEST_TMPDIR/rows"
+    grep -q '^  2 \[ \] sudo -n /usr/bin/id -u .*WAITING FOR YOUR TOUCH' "$BATS_TEST_TMPDIR/rows"
+    grep -q '^  3 \[ \] sudo systemctl is-active docker$' "$BATS_TEST_TMPDIR/rows"
+    grep -q '^  4 \[ \] sudo tee /etc/x$' "$BATS_TEST_TMPDIR/rows"
+    run ! grep -q 'sudo is not run here' "$BATS_TEST_TMPDIR/rows"
+    export SUDO_GATE_MANAGE="$BATS_TEST_TMPDIR/manage"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/manage.log" >"$SUDO_GATE_MANAGE"
+    chmod +x "$SUDO_GATE_MANAGE"
+    { sleep 1.5; printf 1; sleep 0.3; printf a; sleep 1.5; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >/dev/null
+    [ "$(cat "$BATS_TEST_TMPDIR/manage.log")" = "allow-line exactly /usr/bin/id" ]
 }
 
 @test "the floater lists what is next in line" {

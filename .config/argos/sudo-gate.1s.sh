@@ -142,8 +142,10 @@ def tmux_path():
 # root-owned records; the call text is what the agent's shell runs, from /proc, the
 # same for Claude Code and Codex.
 SEPARATORS = set(";&|()\n")
-SUDO_ARG_OPTIONS = {"-u", "-g", "-C", "-D", "-h", "-p", "-R", "-T", "-U", "-r", "-t"}
-ROOT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Words before sudo that still leave it the command word: `if sudo x`, `do sudo x`.
+SUDO_PREFIX = {"time", "exec", "command", "nohup", "then", "do", "else", "elif", "if", "while", "until", "!", "{"}
+ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+ROOT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"
 
 
 def plain(text):
@@ -153,18 +155,28 @@ def plain(text):
 
 
 def sudo_calls(text):
-    """Each sudo in a shell command, as its words after sudo, in order."""
-    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()\n")
+    """Each sudo a shell script runs, as its words after sudo: sudo as the command word,
+    after VAR=value, if, do and the like, with redirections left out, since sudo never
+    sees them."""
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
     lex.whitespace, lex.whitespace_split = " \t\r", True
     try:
         tokens = list(lex)
     except ValueError:
         return []
-    calls, words = [], []
+    calls, words, target = [], [], False
     for token in tokens + [";"]:
-        if token and set(token) <= SEPARATORS:
-            at = next((i for i, w in enumerate(words) if w == "sudo" or w.endswith("/sudo")), None)
-            if at is not None:
+        if target:
+            target = False
+        elif token and set(token) <= set("<>&|") and set(token) & set("<>"):
+            if words and words[-1].isdigit():
+                words.pop()
+            target = True
+        elif token and set(token) <= SEPARATORS:
+            at = 0
+            while at < len(words) and (words[at] in SUDO_PREFIX or ASSIGN.match(words[at])):
+                at += 1
+            if at < len(words) and os.path.basename(words[at]) == "sudo":
                 calls.append(words[at + 1:])
             words = []
         else:
@@ -172,56 +184,61 @@ def sudo_calls(text):
     return calls
 
 
-def allow_line(words, cwd=""):
-    """The allow-list line for sudo's words, or None and why it cannot be one."""
-    i = 0
-    while i < len(words) and words[i].startswith("-") and words[i] != "--":
-        i += 2 if words[i] in SUDO_ARG_OPTIONS else 1
-    if i < len(words) and words[i] == "--":
-        i += 1
-    argv = words[i:]
+def allow_line(words):
+    """The allow-list line for exactly these sudo words, or None and why it cannot be one.
+    The gate checks the line again before it writes it."""
+    argv = list(words)
+    while argv and argv[0] in ("-n", "--non-interactive"):
+        argv.pop(0)
+    if argv[:1] == ["--"]:
+        argv.pop(0)
     if not argv:
         return None, "no command"
-    if any(re.search(r"[$`*?\[~]|^[0-9]*[<>]", w) or "=" in w.split("/")[0] and w is argv[0] for w in argv):
-        return None, "uses variables, globs or redirection"
+    if argv[0].startswith("-") or ASSIGN.match(argv[0]):
+        return None, "uses sudo options or VAR=value"
+    if any(re.search(r"[$`*?\[~]", w) for w in argv):
+        return None, "uses variables or globs, so the command is not known until it runs"
     program = argv[0] if os.path.isabs(argv[0]) else shutil.which(argv[0], path=ROOT_PATH)
     if not program:
         return None, f"{argv[0]} is not on root's PATH"
-    return (shlex.join([program, *argv[1:]]) if len(argv) > 1 else shlex.quote(program)), ""
+    return (shlex.join([program, *argv[1:]]) if len(argv) > 1 else "exactly " + shlex.quote(program)), ""
+
+
+def read_script(path, digest):
+    """A script as Piotr can read it, and whether it is what the gate pinned when the
+    request arrived (None when he cannot read it)."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        return f"cannot read it as you: {exc.strerror}", None
+    return data[:200_000].decode("utf-8", "replace"), hashlib.sha256(data).hexdigest() == digest
 
 
 def items_for(record):
-    """The numbered rows for one request: every sudo in its Bash call, the waiting one
-    marked; just the request when the gate has no call text."""
-    argv = record.get("argv") if isinstance(record.get("argv"), list) else []
-    program = record.get("program") or (argv[0] if argv else "")
-    waiting_line = shlex.join([program, *argv[1:]]) if len(argv) > 1 else shlex.quote(program) if program else ""
+    """The numbered rows for one request: every sudo in its Bash call, then every sudo in
+    the scripts on its way, the waiting one marked."""
+    try:
+        waiting = shlex.split(record["command"])[1:]
+    except (ValueError, KeyError):
+        waiting = []
     call = record.get("call") if isinstance(record.get("call"), dict) else None
-    rows = []
-    for words in sudo_calls(call["text"]) if call and isinstance(call.get("text"), str) else []:
-        line, why = allow_line(words, record.get("cwd", ""))
-        rows.append({"text": "sudo " + shlex.join(words), "line": line, "why": why, "waiting": False})
-    match = next((row for row in rows if row["line"] and row["line"] == waiting_line), None)
-    if match:
-        match["waiting"] = True
-    else:
-        rows.insert(0, {"text": record["command"], "line": waiting_line or None, "why": "" if waiting_line else "no command", "waiting": True})
-    return rows
-
-
-def script_view(record):
-    """Script files the waiting sudo runs, read as Piotr, each checked against the
-    fingerprint the gate took when the request arrived."""
-    out = []
+    sources = [("", call["text"])] if call and isinstance(call.get("text"), str) else []
     for path, digest in (record.get("scripts") or {}).items():
-        try:
-            with open(path, "rb") as handle:
-                data = handle.read(200_000)
-            same = hashlib.sha256(data).hexdigest() == digest
-            out.append((path, data.decode("utf-8", "replace"), same))
-        except OSError as exc:
-            out.append((path, f"cannot read it as you: {exc.strerror}", None))
-    return out
+        text, same = read_script(path, digest)
+        if same:
+            sources.append((path, text))
+    rows, marked = [], False
+    for origin, text in sources:
+        for words in sudo_calls(text):
+            line, why = allow_line(words)
+            here = not marked and words == waiting
+            marked = marked or here
+            rows.append({"text": "sudo " + shlex.join(words), "line": line, "why": why, "waiting": here, "from": origin})
+    if not marked:
+        line, why = allow_line(waiting)
+        rows.insert(0, {"text": record.get("command", ""), "line": line, "why": why, "waiting": True, "from": ""})
+    return rows
 
 
 def wrap(text, width, indent):
@@ -235,6 +252,25 @@ def wrap(text, width, indent):
 BOLD, DIM, RED, YELLOW, GREEN, INVERT, RESET = "\033[1m", "\033[2m", "\033[31m", "\033[33m", "\033[32m", "\033[7m", "\033[0m"
 
 
+def excerpt(text, width, whole):
+    """A script or Bash call, indented and wrapped, every sudo in red; 12 lines unless whole."""
+    body = text.rstrip("\n").split("\n")
+    shown = body if whole else body[:12]
+    out = []
+    for line in shown:
+        for part in wrap(line, width - 4, 4):
+            out.append("    " + re.sub(r"(?<![\w/.-])sudo(?![\w.-])", f"{RED}{BOLD}sudo{RESET}", part))
+    if len(body) > len(shown):
+        out.append(f"    {DIM}... {len(body) - len(shown)} more lines, s shows all{RESET}")
+    return out
+
+
+def keyed(key, text, width):
+    """A key and what it does, the text wrapped under itself."""
+    lines = wrap(text, width, 11)
+    return [f"{BOLD}{key:<10}{RESET} {lines[0]}", *lines[1:]]
+
+
 def render(records, selected, width, whole, status):
     """The floater's screen as text."""
     if not records:
@@ -243,31 +279,30 @@ def render(records, selected, width, whole, status):
     rows = items_for(first)
     out = [f"{BOLD}{plain(first['agent'])}{RESET} asks for root"]
     out += [DIM + line + RESET for line in wrap(f"pane {first.get('session', '')} {first.get('pane', '')}   cwd {first.get('cwd', '')}", width, 0)] + [""]
-    out.append(f"{BOLD}sudo in this Bash call{RESET}" if first.get("call") else f"{BOLD}sudo call{RESET}")
+    group = None
     for number, row in enumerate(rows, 1):
+        if row["from"] != group:
+            group = row["from"]
+            out += ([""] if number > 1 else []) + [BOLD + line + RESET for line in wrap(
+                f"sudo in {group}" if group else "sudo in this Bash call" if first.get("call") else "sudo call", width, 0)]
         mark = "[x]" if number in selected else "[ ]" if row["line"] else " - "
         head = f" {number:>2} {mark} "
         text = wrap(row["text"], width, len(head))
         tag = f"  {INVERT}{RED} WAITING FOR YOUR TOUCH {RESET}" if row["waiting"] else ""
         out.append(head + BOLD + text[0] + RESET + tag)
         out += [BOLD + line + RESET for line in text[1:]]
-        note = f"cannot be allowed: {row['why']}" if not row["line"] else "allowing adds the program with any arguments" if " " not in row["line"].strip("'") else ""
-        if note:
-            out += [" " * len(head) + DIM + line.strip() + RESET for line in wrap(note, width, len(head))]
-    for path, text, same in script_view(first):
-        out += ["", f"{BOLD}script it runs: {plain(path)}{RESET}  " + (
-            f"{GREEN}same as when the request arrived{RESET}" if same else
-            f"{RED}CHANGED since the request: the gate will refuse it{RESET}" if same is False else f"{YELLOW}unreadable{RESET}")]
-        body = text.split("\n")
-        shown = body if whole else body[:15]
-        for line in shown:
-            out += ["    " + line for line in wrap(line, width, 4)]
-        if len(body) > len(shown):
-            out.append(f"    {DIM}... {len(body) - len(shown)} more lines, s shows all{RESET}")
-    if whole and first.get("call"):
-        out += ["", f"{BOLD}the whole Bash call{RESET}"]
-        for line in plain(first["call"]["text"]).split("\n"):
-            out += ["    " + part for part in wrap(line, width, 4)]
+        if not row["line"]:
+            out += [" " * len(head) + DIM + line.strip() + RESET for line in wrap(f"cannot be allowed: {row['why']}", width, len(head))]
+    if first.get("call"):
+        out += ["", f"{BOLD}the whole Bash call{RESET}"] + excerpt(first["call"]["text"], width, whole)
+    for path, digest in (first.get("scripts") or {}).items():
+        text, same = read_script(path, digest)
+        out += [""] + [BOLD + line + RESET for line in wrap(f"script on the way to this sudo: {path}", width, 0)]
+        out.append(f"    {GREEN}same as when the request arrived{RESET}" if same else
+                   f"    {RED}CHANGED since the request: the gate will refuse it{RESET}" if same is False else
+                   f"    {YELLOW}{plain(text)}{RESET}")
+        if same:
+            out += excerpt(text, width, whole)
     if first.get("busy"):
         out += ["", f"{YELLOW}Wait: the key is busy with an age unlock ({plain(first['busy'])}).{RESET}"]
     if len(records) > 1:
@@ -275,9 +310,8 @@ def render(records, selected, width, whole, status):
         for record in records[1:]:
             out += ["    " + line for line in wrap(f"{record['agent']}: {record['command']}", width, 4)]
     out += ["", f"{DIM}{'-' * min(width, 60)}{RESET}",
-            f"{BOLD}touch key{RESET}  allow, and every later sudo in this Bash call",
-            f"           {DIM}until the call ends, 10 min at most{RESET}",
-            f"{BOLD}N{RESET}          refuse, and stop this Bash call",
+            *keyed("touch key", "allow, and every later sudo in this Bash call until it ends, 10 min at most; a sudo through a script not shown here still asks", width),
+            *keyed("N", "refuse, and stop this Bash call", width),
             f"{BOLD}1-9{RESET} select  {BOLD}a{RESET} allow selected always  {BOLD}A{RESET} allow all always",
             f"{BOLD}s{RESET} {'less' if whole else 'whole call and scripts'}  {BOLD}q{RESET} close"]
     if status:
