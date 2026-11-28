@@ -1,4 +1,14 @@
 import subprocess
-# backspace:false in the .json -> the picker erases the trigger itself.
-# Arg "4" = len(";;ip"): backspace that many chars before typing the value.
-subprocess.Popen(["/home/decoder/dev/dotfiles/scripts/__value_picker.sh", "ip", "4"])
+# backspace:false in the .json: the command erases ";;ip" and the space.
+# AutoKey erased that space with a key GTK apps drop; typing it back the same
+# way leaves ";;ip " in every app before the command starts.
+erase = "5"
+try:
+    io = keyboard.mediator.interface
+    queue, sync = io.queue, io.localDisplay.sync
+    keyboard.mediator.send_string(" ")
+    queue.put_nowait((sync, ()))
+    queue.join()
+except Exception:
+    erase = "4"
+subprocess.Popen(["/home/decoder/dev/dotfiles/scripts/__value_picker.sh", "ip", erase])
