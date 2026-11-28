@@ -55,6 +55,10 @@ if [ "\$1" = list-clients ]; then
   printf '%s\n' '/dev/pts/old|10' '/dev/pts/recent|20'
   exit 0
 fi
+if [ "\$1" = display-message ] && [ "\$2" = -c ]; then
+  printf '%s\n' "\${FAKE_CLIENT_PID:-}"
+  exit 0
+fi
 if [ "\$1" = switch-client ]; then
   case "\$5" in %*) $(command -v tmux) -L "$SOCKET" select-window -t "\$5"; $(command -v tmux) -L "$SOCKET" select-pane -t "\$5" ;; esac
   exit 0
@@ -63,7 +67,14 @@ exec $(command -v tmux) -L "$SOCKET" "\$@"
 EOS
   printf '#!/usr/bin/env bash\nprintf "notify %%s\\n" "$*" >> %q\n' "$CMDLOG" > "$BIN/notify-send"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${FAKE_TTY:-not a tty}"\n' > "$BIN/tty"
-  chmod +x "$BIN/tmux" "$BIN/notify-send" "$BIN/tty"
+  # xdotool owns a window only for FAKE_WINDOW_PID, and logs what it is asked.
+  cat > "$BIN/xdotool" <<EOS
+#!/usr/bin/env bash
+printf 'xdotool %s\n' "\$*" >> "$CMDLOG"
+if [ "\$1" = search ] && [ "\$3" = "\${FAKE_WINDOW_PID:-}" ]; then echo 4242; fi
+exit 0
+EOS
+  chmod +x "$BIN/tmux" "$BIN/notify-send" "$BIN/tty" "$BIN/xdotool"
 }
 
 teardown() {
@@ -72,7 +83,7 @@ teardown() {
 
 jump_from() { # jump_from CURRENT-PANE TOKEN
   : > "$CMDLOG"
-  run env -u TMUX -u TMUX_PANE PATH="$BIN:$PATH" FAKE_CURRENT_PANE="$1" "$SCRIPT" "$2"
+  run env -u TMUX -u TMUX_PANE PATH="$BIN:$PATH" FAKE_CURRENT_PANE="$1" FAKE_CLIENT_PID="${FAKE_CLIENT_PID:-}" FAKE_WINDOW_PID="${FAKE_WINDOW_PID:-}" "$SCRIPT" "$2"
 }
 
 switched_to() {
@@ -216,4 +227,21 @@ landed_on() { # landed_on PANE: the pane is the active pane of its session's cur
   jump_from "$PLAIN" jump:task
   ! grep -q '^switch-client' "$CMDLOG"
   grep -q '^notify tmux-jump ambiguous target task' "$CMDLOG"
+}
+
+@test "a jump raises the terminal window that shows the client" {
+  # Piotr, 28 Nov: "when I click go to your pane but alacritty is not in focus it
+  # should put it in focus". The client runs under the terminal's shell: here the
+  # client is this test's process and the window belongs to its parent.
+  FAKE_CLIENT_PID=$$ FAKE_WINDOW_PID=$PPID jump_from "$PLAIN" "$POKE_B"
+  [ "$status" -eq 0 ]
+  landed_on "$POKE_B"
+  grep -q '^display-message -c /dev/pts/recent -p #{client_pid}$' "$CMDLOG"
+  grep -q "^xdotool search --pid $$\$" "$CMDLOG"
+  [ "$(grep '^xdotool windowactivate' "$CMDLOG")" = "xdotool windowactivate 4242" ]
+}
+
+@test "a refused jump raises no window" {
+  FAKE_CLIENT_PID=$$ FAKE_WINDOW_PID=$PPID jump_from "$PLAIN" "$WORKER_SHELL"
+  [ -z "$(grep '^xdotool' "$CMDLOG")" ]
 }
