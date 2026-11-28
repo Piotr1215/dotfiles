@@ -30,10 +30,16 @@ record() {
 # A request from inside an agent's Bash call: the call text the gate read from the
 # call's shell, and the waiting sudo's own words.
 call_record() {
-    local pid="$1" text="$2" scripts="${3:-{\}}"
-    jq -n --argjson pid "$pid" --arg text "$text" --argjson scripts "$scripts" --argjson ts "$(date +%s)" \
-        '{ts:($ts - 10),sudo_pid:$pid,command:"sudo -n /usr/bin/id -u",argv:["/usr/bin/id","-u"],program:"/usr/bin/id",cwd:"/tmp",detection:"agent",agent:"ben",session:"poke",pane:"%1",call:{pgid:1,start:"1",text:$text},scripts:$scripts}' \
+    local pid="$1" text="$2" scripts="${3:-{\}}" rows="${4:-[]}" waiting="${5:-null}"
+    jq -n --argjson pid "$pid" --arg text "$text" --argjson scripts "$scripts" --argjson rows "$rows" --argjson waiting "$waiting" --argjson ts "$(date +%s)" \
+        '{ts:($ts - 10),sudo_pid:$pid,command:"sudo -n /usr/bin/id -u",argv:["/usr/bin/id","-u"],program:"/usr/bin/id",cwd:"/tmp",detection:"agent",agent:"ben",session:"poke",pane:"%1",call:{pgid:1,start:"1",text:$text,rows:$rows,waiting:$waiting},scripts:$scripts}' \
         >"$SUDO_GATE_PENDING_DIR/$pid.json"
+}
+
+# One sudo row as the gate lists it: its text, its words, the script it is in, and
+# whether a touch leaves it asking again.
+row() {
+    jq -nc --arg text "$1" --argjson words "$2" --arg from "${3:-}" --argjson asks "${4:-false}" '{text:$text,words:$words,from:$from,asks:$asks}'
 }
 
 plain_show() {
@@ -44,19 +50,31 @@ plain_show() {
 @test "the floater lists every sudo of the Bash call and marks the waiting one" {
     # Piotr, 28 Nov: "I can see at a glance aha agent somewhere in their bash call tries
     # to do sudo whaterver", "I need to be able to see the whole sudo invoation".
-    call_record "$sleeper" $'cd /tmp && sudo -n /usr/bin/id -u; echo done | sudo systemctl restart docker\nfor f in *; do sudo rm "$f"; done'
+    rows=$(printf '%s\n' "$(row 'sudo -n /usr/bin/id -u' '["-n","/usr/bin/id","-u"]')" "$(row 'sudo systemctl restart docker' '["systemctl","restart","docker"]')" \
+        "$(row 'sudo rm "$f"' '["rm","$f"]')" "$(row 'sudo $cmd' '["$cmd"]' '' true)" | jq -sc .)
+    call_record "$sleeper" $'cd /tmp && sudo -n /usr/bin/id -u; echo done | sudo systemctl restart docker\nfor f in *; do sudo rm "$f"; done; sudo $cmd' '{}' "$rows" 0
     plain_show
     [[ "$output" == *"ben asks for root"$'\n'"pane poke %1"* ]]
     grep -q '^  1 \[ \] sudo -n /usr/bin/id -u .*WAITING FOR YOUR TOUCH' <<<"$output"
     grep -q '^  2 \[ \] sudo systemctl restart docker$' <<<"$output"
-    grep -q '^  3  -  sudo rm '"'"'\$f'"'"'$' <<<"$output"
-    grep -q 'cannot be allowed: uses variables or globs' <<<"$output"
-    grep -A1 '^the whole Bash call$' <<<"$output" | grep -q '^    cd /tmp && sudo -n /usr/bin/id -u; echo done | sudo systemctl restart docker$' 
-    grep -q '^touch key  allow, and every later sudo in this Bash call until it ends, 10 min at most;' <<<"$output"
+    grep -A1 '^  3  -  sudo rm "\$f"$' <<<"$output" | grep -q '^        \$f: any one word, set when it runs$'
+    grep -A1 '^  4  -  sudo \$cmd$' <<<"$output" | grep -q '^        not covered by your touch: asks again when it runs$'
+    grep -A1 '^the whole Bash call$' <<<"$output" | grep -q '^    cd /tmp && sudo -n /usr/bin/id -u; echo done | sudo systemctl restart docker$'
+    grep -q '^touch key  allow this request, and the sudo calls listed here for the rest of this Bash call' <<<"$output"
+    grep -q '^a / A      put the selected / all listed commands in the allow list' <<<"$output"
+}
+
+@test "a waiting sudo the call does not show, such as one make starts, gets its own group" {
+    call_record "$sleeper" "make install" '{}' "$(printf '%s\n' "$(row 'sudo tee log' '["tee","log"]')" | jq -sc .)"
+    plain_show
+    grep -A1 '^the waiting sudo: a program the call runs started it' <<<"$output" | grep -q '^  1 \[ \] sudo -n /usr/bin/id -u .*WAITING FOR YOUR TOUCH'
+    grep -A1 '^sudo in this Bash call$' <<<"$output" | grep -q '^  2 \[ \] sudo tee log$' 
 }
 
 @test "the floater wraps a long sudo to its width and escapes control characters" {
-    call_record "$sleeper" "sudo bash -c 'echo $(printf 'x%.0s' {1..150})'; sudo printf '"$'\x1b'"[2Jhidden'"
+    long="sudo bash -c 'echo $(printf 'x%.0s' {1..150})'" hidden="sudo printf '"$'\x1b'"[2Jhidden'"
+    rows=$(printf '%s\n' "$(row "$long" '["bash","-c","echo x"]')" "$(row "$hidden" '["printf","x"]')" | jq -sc .)
+    call_record "$sleeper" "$long; $hidden" '{}' "$rows"
     run "$applet" --show 60
     [ "$(awk '{ gsub(/\x1b\[[0-9;]*m/, ""); if (length > 60) n++ } END { print n+0 }' <<<"$output")" -eq 0 ]
     [[ "$output" == *'\x1b[2Jhidden'* ]]
@@ -81,18 +99,20 @@ plain_show() {
     # Piotr, 28 Nov: "if this is long sudu command as part of the longer script".
     printf '#!/bin/bash\n# set up\nsudo -n /usr/bin/id -u 2>/dev/null\nif sudo systemctl is-active docker; then echo up; fi\necho sudo is not run here\nsudo tee /etc/x >/dev/null <<EOF\n{}\nEOF\n' >"$BATS_TEST_TMPDIR/deploy.sh"
     sum=$(sha256sum "$BATS_TEST_TMPDIR/deploy.sh" | cut -d' ' -f1)
-    call_record "$sleeper" "./deploy.sh && sudo /usr/bin/id" "{\"$BATS_TEST_TMPDIR/deploy.sh\":\"$sum\"}"
+    deploy="$BATS_TEST_TMPDIR/deploy.sh"
+    rows=$(printf '%s\n' "$(row 'sudo /usr/bin/id' '["/usr/bin/id"]')" "$(row 'sudo -n /usr/bin/id -u 2>/dev/null' '["-n","/usr/bin/id","-u"]' "$deploy")" \
+        "$(row 'sudo systemctl is-active docker' '["systemctl","is-active","docker"]' "$deploy")" "$(row 'sudo tee /etc/x >/dev/null <<EOF' '["tee","/etc/x"]' "$deploy")" | jq -sc .)
+    call_record "$sleeper" "./deploy.sh && sudo /usr/bin/id" "{\"$deploy\":\"$sum\"}" "$rows" 1
     width=400 plain_show
     grep -A1 '^sudo in this Bash call$' <<<"$output" | grep -q '^  1 \[ \] sudo /usr/bin/id$'
     grep -A3 "^sudo in $BATS_TEST_TMPDIR/deploy.sh$" <<<"$output" >"$BATS_TEST_TMPDIR/rows"
     grep -q '^  2 \[ \] sudo -n /usr/bin/id -u .*WAITING FOR YOUR TOUCH' "$BATS_TEST_TMPDIR/rows"
     grep -q '^  3 \[ \] sudo systemctl is-active docker$' "$BATS_TEST_TMPDIR/rows"
-    grep -q '^  4 \[ \] sudo tee /etc/x$' "$BATS_TEST_TMPDIR/rows"
-    run ! grep -q 'sudo is not run here' "$BATS_TEST_TMPDIR/rows"
+    grep -q '^  4 \[ \] sudo tee /etc/x >/dev/null <<EOF$' "$BATS_TEST_TMPDIR/rows"
     export SUDO_GATE_MANAGE="$BATS_TEST_TMPDIR/manage"
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/manage.log" >"$SUDO_GATE_MANAGE"
     chmod +x "$SUDO_GATE_MANAGE"
-    { sleep 1.5; printf 1; sleep 0.3; printf a; sleep 1.5; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >/dev/null
+    { sleep 1.5; printf 1; sleep 0.3; printf a; sleep 1.2; printf y; sleep 1.5; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >/dev/null
     [ "$(cat "$BATS_TEST_TMPDIR/manage.log")" = "allow-line exactly /usr/bin/id" ]
 }
 
@@ -126,9 +146,44 @@ plain_show() {
     export SUDO_GATE_MANAGE="$BATS_TEST_TMPDIR/manage"
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/manage.log" >"$SUDO_GATE_MANAGE"
     chmod +x "$SUDO_GATE_MANAGE"
-    call_record "$sleeper" $'sudo -n /usr/bin/id -u\nsudo /usr/bin/systemctl restart docker\nsudo rm "$f"'
-    { sleep 1.5; printf A; sleep 1.5; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >/dev/null
+    rows=$(printf '%s\n' "$(row 'sudo -n /usr/bin/id -u' '["-n","/usr/bin/id","-u"]')" "$(row 'sudo /usr/bin/systemctl restart docker' '["/usr/bin/systemctl","restart","docker"]')" \
+        "$(row 'sudo rm "$f"' '["rm","$f"]')" | jq -sc .)
+    call_record "$sleeper" $'sudo -n /usr/bin/id -u\nsudo /usr/bin/systemctl restart docker\nsudo rm "$f"' '{}' "$rows" 0
+    { sleep 1.5; printf A; sleep 1.2; printf y; sleep 1.5; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >"$BATS_TEST_TMPDIR/screen"
     [ "$(cat "$BATS_TEST_TMPDIR/manage.log")" = "$(printf 'allow-line /usr/bin/id -u\nallow-line /usr/bin/systemctl restart docker')" ]
+    # Piotr, 28 Nov: "so I have no confirmation if it worked", "other than checking the file".
+    sed 's/\x1b\[[0-9;]*m//g' "$BATS_TEST_TMPDIR/screen" | grep -q 'added to the allow list, from the next sudo:'
+}
+
+@test "a and A ask before they write the allow list, and any key but y cancels" {
+    # Side agent, 28 Nov: A "adds those commands to the allow list permanently, for every
+    # agent", and "It feels like an approval".
+    export SUDO_GATE_MANAGE="$BATS_TEST_TMPDIR/manage"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/manage.log" >"$SUDO_GATE_MANAGE"
+    chmod +x "$SUDO_GATE_MANAGE"
+    call_record "$sleeper" "sudo -n /usr/bin/id -u" '{}' "[$(row 'sudo -n /usr/bin/id -u' '["-n","/usr/bin/id","-u"]')]" 0
+    { sleep 1.5; printf A; sleep 1.2; printf n; sleep 1.2; printf q; } | timeout 20 script -qec "$applet --watch" /dev/null >"$BATS_TEST_TMPDIR/screen"
+    [ ! -e "$BATS_TEST_TMPDIR/manage.log" ]
+    sed 's/\x1b\[[0-9;]*m//g' "$BATS_TEST_TMPDIR/screen" | grep -q 'Allow forever?'
+    sed 's/\x1b\[[0-9;]*m//g' "$BATS_TEST_TMPDIR/screen" | grep -q 'nothing was added'
+}
+
+@test "a row already in the allow list is marked and cannot be added again" {
+    export SUDO_GATE_RULES_FILE="$BATS_TEST_TMPDIR/allow"
+    printf '%s\n' '# why' '/usr/bin/id -u  # from a test' >"$SUDO_GATE_RULES_FILE"
+    call_record "$sleeper" "sudo -n /usr/bin/id -u" '{}' "[$(row 'sudo -n /usr/bin/id -u' '["-n","/usr/bin/id","-u"]')]" 0
+    plain_show
+    grep -A1 '^  1 \[=\] sudo -n /usr/bin/id -u' <<<"$output" | grep -q '^        in the allow list: any agent runs it with no touch$'
+}
+
+@test "the popup opens on the client that pressed Alt+n, sized to its content" {
+    call_record "$sleeper" "sudo -n /usr/bin/id -u" '{}' "[$(row 'sudo -n /usr/bin/id -u' '["-n","/usr/bin/id","-u"]')]" 0
+    run "$applet" --popup /dev/pts/7
+    [ "$status" -eq 0 ]
+    line=$(grep '^display-popup ' "$tmux_log")
+    [[ "$line" == "display-popup -c /dev/pts/7 -E -w 104 -h "*" -T  agent root request  $applet --watch" ]]
+    height=$(sed 's/.* -h \([0-9]*\) .*/\1/' <<<"$line")
+    [ "$height" -ge 14 ] && [ "$height" -le 38 ]
 }
 
 @test "empty and dead requests are hidden" {

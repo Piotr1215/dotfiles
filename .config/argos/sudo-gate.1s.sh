@@ -141,47 +141,18 @@ def tmux_path():
 # whatever" (28 Nov) and allow or refuse the call at once. It reads the gate's
 # root-owned records; the call text is what the agent's shell runs, from /proc, the
 # same for Claude Code and Codex.
-SEPARATORS = set(";&|()\n")
-# Words before sudo that still leave it the command word: `if sudo x`, `do sudo x`.
-SUDO_PREFIX = {"time", "exec", "command", "nohup", "then", "do", "else", "elif", "if", "while", "until", "!", "{"}
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# A word the shell expands when it runs: the gate lets it stand for any one word.
+LOOSE = re.compile(r"[$`*?\[~]")
 ROOT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"
+# The group of a waiting sudo the gate found in neither the call nor its scripts.
+UNLISTED = "\0"
 
 
 def plain(text):
     """Text for the terminal: control characters shown as \\xNN, so a command cannot
     move the cursor or hide part of itself."""
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", lambda m: f"\\x{ord(m.group()):02x}", str(text))
-
-
-def sudo_calls(text):
-    """Each sudo a shell script runs, as its words after sudo: sudo as the command word,
-    after VAR=value, if, do and the like, with redirections left out, since sudo never
-    sees them."""
-    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
-    lex.whitespace, lex.whitespace_split = " \t\r", True
-    try:
-        tokens = list(lex)
-    except ValueError:
-        return []
-    calls, words, target = [], [], False
-    for token in tokens + [";"]:
-        if target:
-            target = False
-        elif token and set(token) <= set("<>&|") and set(token) & set("<>"):
-            if words and words[-1].isdigit():
-                words.pop()
-            target = True
-        elif token and set(token) <= SEPARATORS:
-            at = 0
-            while at < len(words) and (words[at] in SUDO_PREFIX or ASSIGN.match(words[at])):
-                at += 1
-            if at < len(words) and os.path.basename(words[at]) == "sudo":
-                calls.append(words[at + 1:])
-            words = []
-        else:
-            words.append(token)
-    return calls
 
 
 def allow_line(words):
@@ -196,12 +167,25 @@ def allow_line(words):
         return None, "no command"
     if argv[0].startswith("-") or ASSIGN.match(argv[0]):
         return None, "uses sudo options or VAR=value"
-    if any(re.search(r"[$`*?\[~]", w) for w in argv):
+    if any(LOOSE.search(w) for w in argv):
         return None, "uses variables or globs, so the command is not known until it runs"
     program = argv[0] if os.path.isabs(argv[0]) else shutil.which(argv[0], path=ROOT_PATH)
     if not program:
         return None, f"{argv[0]} is not on root's PATH"
+    program = os.path.realpath(program)
     return (shlex.join([program, *argv[1:]]) if len(argv) > 1 else "exactly " + shlex.quote(program)), ""
+
+
+def allowed_lines():
+    """The allow list's lines, so the floater marks what any agent already runs with no
+    touch. The file is world-readable; a test reads only the file it names."""
+    test = os.environ.get("SUDO_GATE_TEST_MODE") == "1"
+    path = os.environ.get("SUDO_GATE_RULES_FILE", "") if test else "/etc/sudo-agent-gate/allow"
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return {line.split("#", 1)[0].strip() for line in handle} - {""}
+    except OSError:
+        return set()
 
 
 def read_script(path, digest):
@@ -216,28 +200,24 @@ def read_script(path, digest):
 
 
 def items_for(record):
-    """The numbered rows for one request: every sudo in its Bash call, then every sudo in
-    the scripts on its way, the waiting one marked."""
-    try:
-        waiting = shlex.split(record["command"])[1:]
-    except (ValueError, KeyError):
-        waiting = []
-    call = record.get("call") if isinstance(record.get("call"), dict) else None
-    sources = [("", call["text"])] if call and isinstance(call.get("text"), str) else []
-    for path, digest in (record.get("scripts") or {}).items():
-        text, same = read_script(path, digest)
-        if same:
-            sources.append((path, text))
-    rows, marked = [], False
-    for origin, text in sources:
-        for words in sudo_calls(text):
-            line, why = allow_line(words)
-            here = not marked and words == waiting
-            marked = marked or here
-            rows.append({"text": "sudo " + shlex.join(words), "line": line, "why": why, "waiting": here, "from": origin})
-    if not marked:
-        line, why = allow_line(waiting)
-        rows.insert(0, {"text": record.get("command", ""), "line": line, "why": why, "waiting": True, "from": ""})
+    """The numbered rows for one request: every sudo the gate found in its Bash call and
+    in the scripts on its way, the waiting one marked. The gate finds them, since a touch
+    approves exactly those rows."""
+    call = record.get("call") if isinstance(record.get("call"), dict) else {}
+    rows = []
+    for number, row in enumerate(call.get("rows") or []):
+        words = row.get("words") if isinstance(row.get("words"), list) else None
+        line, why = allow_line(words) if words is not None else (None, "a quote the gate could not read")
+        rows.append({"text": str(row.get("text", "")), "line": line, "why": why, "waiting": number == call.get("waiting"),
+                     "from": str(row.get("from") or ""), "asks": row.get("asks") is not False,
+                     "loose": [w for w in words or [] if LOOSE.search(w)]})
+    if not any(row["waiting"] for row in rows):
+        try:
+            line, why = allow_line(shlex.split(record["command"])[1:])
+        except (ValueError, KeyError):
+            line, why = None, "no command"
+        rows.insert(0, {"text": record.get("command", ""), "line": line, "why": why, "waiting": True,
+                        "from": UNLISTED if call else "", "asks": False, "loose": []})
     return rows
 
 
@@ -279,20 +259,30 @@ def render(records, selected, width, whole, status):
     rows = items_for(first)
     out = [f"{BOLD}{plain(first['agent'])}{RESET} asks for root"]
     out += [DIM + line + RESET for line in wrap(f"pane {first.get('session', '')} {first.get('pane', '')}   cwd {first.get('cwd', '')}", width, 0)] + [""]
+    have = allowed_lines()
     group = None
     for number, row in enumerate(rows, 1):
         if row["from"] != group:
             group = row["from"]
-            out += ([""] if number > 1 else []) + [BOLD + line + RESET for line in wrap(
-                f"sudo in {group}" if group else "sudo in this Bash call" if first.get("call") else "sudo call", width, 0)]
-        mark = "[x]" if number in selected else "[ ]" if row["line"] else " - "
+            title = ("the waiting sudo: a program the call runs started it, so the call does not show it" if group == UNLISTED else
+                     f"sudo in {group}" if group else "sudo in this Bash call" if first.get("call") else "sudo call")
+            out += ([""] if number > 1 else []) + [BOLD + line + RESET for line in wrap(title, width, 0)]
+        known = bool(row["line"]) and row["line"] in have
+        mark = "[=]" if known else "[x]" if number in selected else "[ ]" if row["line"] else " - "
         head = f" {number:>2} {mark} "
         text = wrap(row["text"], width, len(head))
         tag = f"  {INVERT}{RED} WAITING FOR YOUR TOUCH {RESET}" if row["waiting"] else ""
         out.append(head + BOLD + text[0] + RESET + tag)
         out += [BOLD + line + RESET for line in text[1:]]
-        if not row["line"]:
-            out += [" " * len(head) + DIM + line.strip() + RESET for line in wrap(f"cannot be allowed: {row['why']}", width, len(head))]
+        notes = [(GREEN, "in the allow list: any agent runs it with no touch")] if known else []
+        if row["asks"] and not row["waiting"]:
+            notes.append((YELLOW, "not covered by your touch: asks again when it runs"))
+        elif row["loose"]:
+            notes.append((YELLOW, f"{', '.join(row['loose'])}: any one word, set when it runs"))
+        if not row["line"] and not row["loose"]:
+            notes.append((DIM, f"cannot be allowed always: {row['why']}"))
+        for color, note in notes:
+            out += [" " * len(head) + color + line.strip() + RESET for line in wrap(note, width, len(head))]
     if first.get("call"):
         out += ["", f"{BOLD}the whole Bash call{RESET}"] + excerpt(first["call"]["text"], width, whole)
     for path, digest in (first.get("scripts") or {}).items():
@@ -310,10 +300,10 @@ def render(records, selected, width, whole, status):
         for record in records[1:]:
             out += ["    " + line for line in wrap(f"{record['agent']}: {record['command']}", width, 4)]
     out += ["", f"{DIM}{'-' * min(width, 60)}{RESET}",
-            *keyed("touch key", "allow, and every later sudo in this Bash call until it ends, 10 min at most; a sudo through a script not shown here still asks", width),
+            *keyed("touch key", "allow this request, and the sudo calls listed here for the rest of this Bash call, 10 min at most; any other sudo asks again", width),
             *keyed("N", "refuse, and stop this Bash call", width),
-            f"{BOLD}1-9{RESET} select  {BOLD}a{RESET} allow selected always  {BOLD}A{RESET} allow all always",
-            f"{BOLD}s{RESET} {'less' if whole else 'whole call and scripts'}  {BOLD}q{RESET} close"]
+            *keyed("a / A", "put the selected / all listed commands in the allow list: any agent then runs them as root with no touch, until you take them out; y confirms", width),
+            f"{BOLD}1-9{RESET} select  {BOLD}s{RESET} {'less' if whole else 'whole call and scripts'}  {BOLD}q{RESET} close"]
     if status:
         out += ["", status]
     return out
@@ -339,15 +329,16 @@ def add_lines(lines):
     """Append each line to the allow list through the gate, as Piotr's own sudo."""
     test = os.environ.get("SUDO_GATE_TEST_MODE") == "1"
     manage = (os.environ.get("SUDO_GATE_MANAGE") if test else None) or "/usr/local/sbin/sudo-agent-gate"
-    added, failed = 0, []
+    added, failed = [], []
     for line in lines:
         result = subprocess.run((["sudo", "-n"] if not test else []) + [manage, "allow-line", line],
                                 capture_output=True, text=True, timeout=10)
         if result.returncode == 0:
-            added += 1
+            added.append(line)
         else:
             failed.append(result.stderr.strip() or line)
-    return f"{GREEN}added {added} to the allow list, from the next sudo{RESET}" + (f"  {RED}failed: {'; '.join(failed)}{RESET}" if failed else "")
+    out = [f"{GREEN}{BOLD}added to the allow list{RESET}{GREEN}, from the next sudo:{RESET}", *(f"    {plain(line)}" for line in added)] if added else []
+    return "\n".join(out + [f"{RED}not added: {plain(why)}{RESET}" for why in failed])
 
 
 def watch():
@@ -358,12 +349,16 @@ def watch():
     fd = os.open("/dev/tty", os.O_RDWR)
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
-    selected, whole, status, idle, shown = set(), False, "", 0, None
+    selected, whole, status, idle, shown, pending = set(), False, "", 0, None, []
     try:
         while True:
             records = scan()[0]
             if records and records[0]["sudo_pid"] != shown:
-                selected, whole, status, shown = set(), False, status if shown is None else "", records[0]["sudo_pid"]
+                # What was added stays on screen (Piotr, 28 Nov: "so I have no confirmation
+                # if it worked", "other than checking the file").
+                if pending:
+                    status = f"{YELLOW}the request changed, nothing was added{RESET}"
+                selected, whole, shown, pending = set(), False, records[0]["sudo_pid"], []
             idle = 0 if records else idle + 1
             if idle > 3:
                 return
@@ -374,6 +369,10 @@ def watch():
                 continue
             key = os.read(fd, 16)
             rows = items_for(records[0]) if records else []
+            if pending:
+                status = add_lines(pending) if key in (b"y", b"Y") else f"{DIM}nothing was added{RESET}"
+                pending, selected = [], set()
+                continue
             if key in (b"q", b"\x1b"):
                 return
             if key in (b"N", b"\x1bN") and records:
@@ -381,12 +380,17 @@ def watch():
                 status = f"{RED}refused: {plain(records[0]['agent'])}'s Bash call stopped{RESET}"
             elif key == b"s":
                 whole = not whole
-            elif key.isdigit() and 1 <= int(key) <= len(rows) and rows[int(key) - 1]["line"]:
+            elif key.isdigit() and 1 <= int(key) <= len(rows) and rows[int(key) - 1]["line"] not in allowed_lines() | {None}:
                 selected ^= {int(key)}
             elif key in (b"a", b"A") and rows:
-                picked = [row["line"] for n, row in enumerate(rows, 1) if row["line"] and (key == b"A" or n in selected)]
-                status = add_lines(picked) if picked else f"{YELLOW}nothing selected: press 1-9 first, or A for all{RESET}"
-                selected = set()
+                # a and A write the allow list for every agent, forever, which is bigger than
+                # a touch, so they ask first (side agent, 28 Nov: "It feels like an approval").
+                have = allowed_lines()
+                pending = [row["line"] for n, row in enumerate(rows, 1) if row["line"] and row["line"] not in have and (key == b"A" or n in selected)]
+                width = os.get_terminal_size(fd).columns - 1
+                status = "\n".join([YELLOW + line + RESET for line in wrap("Allow forever? Any agent then runs these as root with no touch, until you take them out of the allow list:", width, 0)]
+                                   + [f"    {plain(line)}" for line in pending] + [f"{BOLD}y{RESET} adds them, any other key cancels"]) if pending else \
+                    f"{YELLOW}nothing new to add: press 1-9 to select, or A for all{RESET}"
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         os.close(fd)
@@ -400,6 +404,21 @@ if args:
         width = int(args[1]) if len(args) > 1 and args[1].isdigit() else 100
         print("\n".join(render(scan()[0], set(), width, len(args) > 2, "")))
         sys.exit(0)
+    if args[:1] == ["--popup"] and len(args) == 2:
+        # Alt+n: tmux centres the popup; size it to the content (Piotr, 28 Nov: "floater
+        # should somehow start in the middle of the screen", "the window is too long for
+        # the content"). The client is the one that pressed the key.
+        tmux, client = tmux_path(), args[1]
+        try:
+            size = subprocess.run([tmux, "display-message", "-c", client, "-p", "#{client_width} #{client_height}"],
+                                  capture_output=True, text=True, timeout=5).stdout.split()
+            cols, lines = int(size[0]), int(size[1])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            cols, lines = 120, 40
+        width = max(40, min(cols - 4, 104))
+        height = max(14, min(lines - 2, len(render(scan()[0], set(), width - 3, False, "")) + 8))
+        os.execv(tmux, [tmux, "display-popup", "-c", client, "-E", "-w", str(width), "-h", str(height),
+                        "-T", " agent root request ", f"{shlex.quote(script)} --watch"])
     if args in (["--busy"], ["--state-present"]):
         records, unknown, present = scan()
         if args == ["--state-present"]:
