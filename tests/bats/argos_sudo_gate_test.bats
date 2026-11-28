@@ -8,7 +8,7 @@ setup() {
     mkdir -p "$SUDO_GATE_PENDING_DIR"
     export SUDO_GATE_CUE_STATE="$BATS_TEST_TMPDIR/cue" SUDO_GATE_TMUX="$BATS_TEST_TMPDIR/tmux"
     tmux_log="$BATS_TEST_TMPDIR/tmux.log"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n[ "$1" = list-clients ] && echo /dev/pts/7\n[ "$1" = show ] && echo "bg=old-$3"\nexit 0\n' "$tmux_log" >"$SUDO_GATE_TMUX"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\ncase "$1 $3" in "list-clients #{client_name}") echo /dev/pts/7 ;; list-clients*) printf "100 /dev/pts/7\\n200 /dev/pts/9\\n" ;; esac\nexit 0\n' "$tmux_log" >"$SUDO_GATE_TMUX"
     chmod +x "$SUDO_GATE_TMUX"
     sleep 300 &
     sleeper=$!
@@ -42,23 +42,35 @@ record() {
     [[ "$(head -1 <<<"$output")" == "<tt><b>SU:</b></tt><tt><span color='#ff4444'> ROOT worker:"* ]]
 }
 
-@test "a waiting request reaches tmux once, tints the pane, and restores it when it ends" {
-    # Piotr, 28 Nov: "I look all the time in the middle of the screen (where you input box is)".
+@test "a waiting request reaches tmux once and clears when it ends, without tinting the screen" {
+    # Piotr, 28 Nov: "I look all the time in the middle of the screen (where you input box is)",
+    # then of the pane tint: "don't make my screen red but the botton part is good".
     record "$sleeper"
     run "$applet"
     [ "$status" -eq 0 ]
-    [ "$(sed -n 1p "$tmux_log")" = "show -gwv window-active-style" ]
-    [ "$(sed -n 2p "$tmux_log")" = "show -gwv pane-active-border-style" ]
-    [ "$(sed -n 3p "$tmux_log")" = "set -g @sudo_gate AGENT ROOT REQUEST: check the SU menu, top right, before touching the YubiKey ; set -gw window-active-style bg=#4a0000 ; set -gw pane-active-border-style fg=#ff4444,bg=default" ]
-    [ "$(sed -n 4p "$tmux_log")" = "list-clients -F #{client_name}" ]
-    [ "$(sed -n 5p "$tmux_log")" = "refresh-client -S -t /dev/pts/7" ]
+    [ "$(sed -n 1p "$tmux_log")" = "set -g @sudo_gate AGENT ROOT REQUEST: check the SU menu, top right, before touching the YubiKey" ]
+    [ "$(sed -n 2p "$tmux_log")" = "list-clients -F #{client_name}" ]
+    [ "$(sed -n 3p "$tmux_log")" = "refresh-client -S -t /dev/pts/7" ]
     run "$applet"
-    [ "$(wc -l <"$tmux_log")" -eq 5 ]
+    [ "$(wc -l <"$tmux_log")" -eq 3 ]
     rm "$SUDO_GATE_PENDING_DIR/$sleeper.json"
     run "$applet"
-    [ "$(sed -n 6p "$tmux_log")" = "set -g @sudo_gate  ; set -gw window-active-style bg=old-window-active-style ; set -gw pane-active-border-style bg=old-pane-active-border-style" ]
+    [ "$(sed -n 4p "$tmux_log")" = "set -g @sudo_gate " ]
+    run ! grep -q -e window-active-style -e pane-active-border-style "$tmux_log"
+}
+
+@test "go to pane switches the last active client to the requesting pane" {
+    # Piotr, 28 Nov: "take me to the agent session that requested it".
+    record "$sleeper"
     run "$applet"
-    [ "$(wc -l <"$tmux_log")" -eq 8 ]
+    [[ "$output" == *"Go to worker's pane | bash='"*"--goto $sleeper' terminal=false"* ]]
+    : >"$tmux_log"
+    run "$applet" --goto "$sleeper"
+    [ "$status" -eq 0 ]
+    [ "$(tail -1 "$tmux_log")" = "switch-client -c /dev/pts/9 -t %1" ]
+    : >"$tmux_log"
+    run "$applet" --goto 99999999
+    run ! grep -q switch-client "$tmux_log"
 }
 
 @test "no tmux server: the cue is retried next second" {
@@ -69,7 +81,7 @@ record() {
     [[ "$output" == *"ROOT worker:"* ]]
     [ ! -e "$SUDO_GATE_CUE_STATE" ]
     run "$applet"
-    [ "$(grep -c '^show -gwv window-active-style' "$tmux_log")" -eq 2 ]
+    [ "$(grep -c '^set -g @sudo_gate' "$tmux_log")" -eq 2 ]
 }
 
 @test "live requests show escaped details and refusal action" {
@@ -83,8 +95,9 @@ record() {
     [[ "$(sed -n 3p <<<"$output")" == "<b>worker wants root:</b> sudo echo &lt;hello&gt; &#124; cat | font=monospace" ]]
     [ "$(sed -n 4p <<<"$output")" = "Touch the YubiKey to allow it" ]
     [[ "$(sed -n 5p <<<"$output")" == "<b>✕ Refuse</b> | bash='"*"--refuse $sleeper' terminal=false refresh=true color=#ff4444" ]]
-    [ "$(sed -n 6p <<<"$output")" = "Details" ]
-    [ "$(grep -c -v -e '^--' -e '^---$' <<<"$output")" -eq 6 ]
+    [[ "$(sed -n 6p <<<"$output")" == "Go to worker's pane | bash="* ]]
+    [ "$(sed -n 7p <<<"$output")" = "Details" ]
+    [ "$(grep -c -v -e '^--' -e '^---$' <<<"$output")" -eq 7 ]
 }
 
 @test "stale and malformed records are hidden" {
@@ -102,6 +115,7 @@ record() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"<tt><b>SU:</b></tt><tt><span background='#ff4444' color='#ffffff'> ROOT worker:"* ]]
     [[ "$output" == *'Session / pane: unknown / unknown'* ]]
+    [[ "$output" != *'Go to '* ]]
     [[ "$output" == *'Cwd: unknown'* ]]
 }
 

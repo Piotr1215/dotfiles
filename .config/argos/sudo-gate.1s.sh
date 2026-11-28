@@ -14,6 +14,7 @@ import html
 import json
 import math
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -126,6 +127,11 @@ def scan():
     return records, unknown, bool(paths)
 
 
+def tmux_path():
+    test = os.environ.get("SUDO_GATE_TEST_MODE") == "1"
+    return (os.environ.get("SUDO_GATE_TMUX") if test else None) or "/usr/local/bin/tmux"
+
+
 if args:
     if args in (["--busy"], ["--state-present"]):
         records, unknown, present = scan()
@@ -139,56 +145,47 @@ if args:
                 os.kill(record["sudo_pid"], signal.SIGTERM)
             except ProcessLookupError:
                 pass
+    # Piotr, 28 Nov: "take me to the agent session that requested it". The pane comes
+    # from the gate's root-owned record; the client is the one he typed in last.
+    if len(args) == 2 and args[0] == "--goto" and args[1].isdigit():
+        record = live(os.path.join(pending, f"{args[1]}.json"))
+        if record and re.fullmatch(r"%[0-9]+", str(record.get("pane", ""))):
+            tmux = tmux_path()
+            try:
+                rows = subprocess.run([tmux, "list-clients", "-F", "#{client_activity} #{client_name}"], timeout=2, capture_output=True, text=True).stdout.split("\n")
+                clients = sorted((row.split(" ", 1) for row in rows if " " in row), key=lambda row: int(row[0]) if row[0].isdigit() else 0)
+                if clients:
+                    subprocess.run([tmux, "switch-client", "-c", clients[-1][1], "-t", record["pane"]], timeout=2, capture_output=True)
+            except (OSError, subprocess.SubprocessError):
+                pass
     sys.exit(0)
 
-# While a request waits the pane Piotr looks at turns dark red, and its border bright red.
-ALERT_STYLES = (("window-active-style", "bg=#4a0000"), ("pane-active-border-style", "fg=#ff4444,bg=default"))
-
-
 def tmux_cue(text):
-    """Show a waiting request in tmux, where Piotr looks, and undo it when it ends.
+    """Show that a request waits in tmux, beside the centred window tab, under the input box.
 
     Piotr, 28 Nov: "I look all the time in the middle of the screen (where you input
-    box is)" and "top right wouldn't rebbister well", so the panel alone went unseen.
-    @sudo_gate feeds the red block beside the centred window tab (.tmux.conf), and
-    ALERT_STYLES tint the active pane; the styles in force before are saved in the state
-    file and set back once the request ends. tmux runs only when the text changes; when
-    it fails the state file is left as it was, so the next second tries again.
+    box is)", and of the red pane tint tried next: "don't make my screen red but the
+    botton part is good". .tmux.conf draws @sudo_gate as a red block. tmux runs only
+    when the text changes; when it fails the state file is left as it was, so the next
+    second tries again.
     """
     test = os.environ.get("SUDO_GATE_TEST_MODE") == "1"
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    path = (os.environ.get("SUDO_GATE_CUE_STATE") if test else None) or os.path.join(runtime, "sudo-gate-tmux-cue.json")
-    tmux = (os.environ.get("SUDO_GATE_TMUX") if test else None) or "/usr/local/bin/tmux"
-    text = "".join(ch for ch in text if ch.isprintable())[:160]
+    path = (os.environ.get("SUDO_GATE_CUE_STATE") if test else None) or os.path.join(runtime, "sudo-gate-tmux-cue")
+    tmux = tmux_path()
     try:
         with open(path, encoding="utf-8") as handle:
-            state = json.load(handle)
-        if not isinstance(state, dict) or not isinstance(state.get("saved"), dict):
-            raise ValueError("bad cue state")
-    except (OSError, ValueError):
-        state = {"text": None, "saved": {}}
-    if state["text"] == text:
-        return
-    saved = {k: v for k, v in state["saved"].items() if isinstance(k, str) and isinstance(v, str)}
+            if handle.read() == text:
+                return
+    except (OSError, UnicodeError):
+        pass
     try:
-        args = [tmux, "set", "-g", "@sudo_gate", text]
-        if text:
-            if not saved:
-                for name, _ in ALERT_STYLES:
-                    shown = subprocess.run([tmux, "show", "-gwv", name], timeout=2, capture_output=True, text=True, check=True)
-                    saved[name] = shown.stdout.strip()
-            for name, value in ALERT_STYLES:
-                args += [";", "set", "-gw", name, value]
-        else:
-            for name, value in saved.items():
-                args += [";", "set", "-gw", name, value]
-            saved = {}
-        subprocess.run(args, timeout=2, capture_output=True, check=True)
+        subprocess.run([tmux, "set", "-g", "@sudo_gate", text], timeout=2, capture_output=True, check=True)
         clients = subprocess.run([tmux, "list-clients", "-F", "#{client_name}"], timeout=2, capture_output=True, text=True).stdout.split()
         for client in clients:
             subprocess.run([tmux, "refresh-client", "-S", "-t", client], timeout=2, capture_output=True)
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"text": text, "saved": saved}, handle)
+            handle.write(text)
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -238,6 +235,9 @@ for index, record in enumerate(records):
         print("Touch the YubiKey to allow it")
     command = shlex.quote(os.path.abspath(script)) + " --refuse " + str(record["sudo_pid"])
     print(f"<b>✕ Refuse</b> | bash='{command}' terminal=false refresh=true color=#ff4444")
+    if re.fullmatch(r"%[0-9]+", str(record["pane"])):
+        goto = shlex.quote(os.path.abspath(script)) + " --goto " + str(record["sudo_pid"])
+        print(f"Go to {safe(record['agent'])}'s pane | bash='{goto}' terminal=false")
     print("Details")
     for title, value in (("Command", record["command"]), ("Agent", record["agent"]),
                          ("Session / pane", f"{record['session']} / {record['pane']}"),
