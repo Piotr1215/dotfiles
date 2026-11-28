@@ -70,7 +70,25 @@ record() {
     [ "$(tail -1 "$tmux_log")" = "switch-client -c /dev/pts/9 -t %1" ]
     : >"$tmux_log"
     run "$applet" --goto 99999999
+    [ "$status" -eq 1 ]
     run ! grep -q switch-client "$tmux_log"
+}
+
+@test "M-n and M-N act on the oldest waiting request, and fail when none waits" {
+    # Piotr, 28 Nov: "I feel bindings are really needed here".
+    record "$sleeper"
+    : >"$tmux_log"
+    run "$applet" --goto
+    [ "$status" -eq 0 ]
+    [ "$(tail -1 "$tmux_log")" = "switch-client -c /dev/pts/9 -t %1" ]
+    run "$applet" --refuse
+    [ "$status" -eq 0 ]
+    wait "$sleeper" || true
+    run ! kill -0 "$sleeper"
+    run "$applet" --refuse
+    [ "$status" -eq 1 ]
+    run "$applet" --goto
+    [ "$status" -eq 1 ]
 }
 
 @test "no tmux server: the cue is retried next second" {

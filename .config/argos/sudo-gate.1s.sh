@@ -138,26 +138,38 @@ if args:
         if args == ["--state-present"]:
             sys.exit(2 if unknown else 0 if present else 1)
         sys.exit(2 if unknown else 0 if records else 1)
-    if len(args) == 2 and args[0] == "--refuse" and args[1].isdigit():
-        record = live(os.path.join(pending, f"{args[1]}.json"))
-        if record:
-            try:
-                os.kill(record["sudo_pid"], signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+    # Without a pid, --refuse and --goto act on the oldest waiting request: the tmux
+    # bindings M-N and M-n (Piotr, 28 Nov: "I feel bindings are really needed here").
+    # Exit 1 when there is no such request.
+    def target(action):
+        if args == [action]:
+            records = scan()[0]
+            return records[0] if records else None
+        if len(args) == 2 and args[0] == action and args[1].isdigit():
+            return live(os.path.join(pending, f"{args[1]}.json"))
+        return None
+    if args[0] == "--refuse":
+        record = target("--refuse")
+        if not record:
+            sys.exit(1)
+        try:
+            os.kill(record["sudo_pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     # Piotr, 28 Nov: "take me to the agent session that requested it". The pane comes
     # from the gate's root-owned record; the client is the one he typed in last.
-    if len(args) == 2 and args[0] == "--goto" and args[1].isdigit():
-        record = live(os.path.join(pending, f"{args[1]}.json"))
-        if record and re.fullmatch(r"%[0-9]+", str(record.get("pane", ""))):
-            tmux = tmux_path()
-            try:
-                rows = subprocess.run([tmux, "list-clients", "-F", "#{client_activity} #{client_name}"], timeout=2, capture_output=True, text=True).stdout.split("\n")
-                clients = sorted((row.split(" ", 1) for row in rows if " " in row), key=lambda row: int(row[0]) if row[0].isdigit() else 0)
-                if clients:
-                    subprocess.run([tmux, "switch-client", "-c", clients[-1][1], "-t", record["pane"]], timeout=2, capture_output=True)
-            except (OSError, subprocess.SubprocessError):
-                pass
+    if args[0] == "--goto":
+        record = target("--goto")
+        if not record or not re.fullmatch(r"%[0-9]+", str(record.get("pane", ""))):
+            sys.exit(1)
+        tmux = tmux_path()
+        try:
+            rows = subprocess.run([tmux, "list-clients", "-F", "#{client_activity} #{client_name}"], timeout=2, capture_output=True, text=True).stdout.split("\n")
+            clients = sorted((row.split(" ", 1) for row in rows if " " in row), key=lambda row: int(row[0]) if row[0].isdigit() else 0)
+            if clients:
+                subprocess.run([tmux, "switch-client", "-c", clients[-1][1], "-t", record["pane"]], timeout=2, capture_output=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
     sys.exit(0)
 
 def tmux_cue(text):
