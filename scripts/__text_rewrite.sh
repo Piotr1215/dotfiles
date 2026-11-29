@@ -59,7 +59,7 @@ FILTERS_DIR="${TEXT_FILTERS_DIR:-$HOME/.config/text-filters}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/text-rewrite"
 MAX_BYTES=200000
-# Room for the rules and a request, low enough to leave the text in sight.
+# Room for a note and the text it goes with.
 BOX_LINES=40
 # The two files the zsh widgets use (text-rewrite-dump, text-rewrite-load).
 ZLE_OUT="$RUNTIME_DIR/text-rewrite.line"
