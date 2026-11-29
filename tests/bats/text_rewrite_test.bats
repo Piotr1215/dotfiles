@@ -853,6 +853,45 @@ reply_from() {
 	[ "$(at "$SPY/text-rewrite.abc/prompt.md")" = 3 ]; [ "$(at "$SPY/other.md")" = 7 ]
 }
 
+# A tmux server with a pane and, with "popup", a program of SESSION on a terminal that is no
+# pane's. The client on the window's terminal shows session $0, another one shows $1.
+tmux_server() {
+	popup_tty=""; server=$$
+	if [ "$1" = popup ]; then
+		TMUX="/x/sock,1,$2" script -qfc 'exec sleep 30' /dev/null < /dev/null > /dev/null 2>&1 3>&- & server=$!
+		for i in $(seq 1 50); do popup_tty=$(ps -o tty= --ppid "$server" | tr -d ' '); [ "${popup_tty:-?}" != "?" ] && break; sleep 0.1; done
+		echo "$server" >> "$SPY/kill"
+	fi
+	printf '#!/usr/bin/env bash\ncase "$1 $*" in list-clients*pane_tty*) printf "/dev/pts/900 /dev/pts/901 %%%%7 \\$0 %s\\n/dev/pts/910 /dev/pts/911 %%%%8 \\$1 %s\\n" ;; list-clients*) printf "\\$0\\n\\$1\\n" ;; list-panes*) printf "/dev/pts/901\\n%s\\n" ;; esac\n' "$server" "$server" "$3" > "$BIN/tmux"; chmod +x "$BIN/tmux"
+	seen=$(bash -c "set -eo pipefail; $(sed -n '/^tmux_popup() {/,/^}/p;/^window_tty() {/,/^}/p' "$REPO_ROOT/scripts/__lib_focus.sh"); xdotool() { echo 1; }; pgrep() { echo 2; }; ps() { case \"\$*\" in *ppid*) command ps \"\$@\" ;; *) echo pts/900 ;; esac; }; window_tty 42")
+	[ ! -s "$SPY/kill" ] || { pkill -P "$(tail -n 1 "$SPY/kill")" 2>/dev/null; kill "$(tail -n 1 "$SPY/kill")" 2>/dev/null; } || true
+}
+
+@test "a tmux popup has the keyboard: its own terminal is the one in front, without a pane to send keys to" {
+	tmux_server none; [ "$seen" = '/dev/pts/901 %7' ]
+	tmux_server popup 0; [ -n "$popup_tty" ]; [ "$seen" = "/dev/$popup_tty" ]
+	# Opened from a session nobody shows: it is on this client.
+	tmux_server popup 5; [ "$seen" = "/dev/$popup_tty" ]
+	# Opened in the session the other client shows: it is over there.
+	tmux_server popup 1; [ "$seen" = '/dev/pts/901 %7' ]
+}
+
+@test "a program on a pane's terminal is no popup" {
+	TMUX="/x/sock,1,0" script -qfc 'exec sleep 20' /dev/null < /dev/null > /dev/null 2>&1 3>&- & server=$!
+	for i in $(seq 1 50); do own=$(ps -o tty= --ppid "$server" | tr -d ' '); [ "${own:-?}" != "?" ] && break; sleep 0.1; done
+	found() { bash -c "set -eo pipefail; $(sed -n '/^tmux_popup() {/,/^}/p' "$REPO_ROOT/scripts/__lib_focus.sh"); tmux() { case \"\$1\" in list-panes) echo '$1' ;; *) echo '\$0' ;; esac; }; tmux_popup '\$0' $server"; }
+	as_pane=$(found "/dev/$own") as_popup=$(found /dev/pts/902)
+	pkill -P "$server" || true; kill "$server" 2>/dev/null || true
+	[ -z "$as_pane" ]; [ "$as_popup" = "/dev/$own" ]
+}
+
+@test "text in a terminal is in front only while that terminal is: a popup that closed is not" {
+	front() { bash -c "window=1 tty='$1' pane='$2'; focused_window() { echo $4; }; window_tty() { echo '$3'; }; $(sed -n '/^in_front() {/,/^}/p' "$REWRITE"); in_front && echo yes || echo no"; }
+	[ "$(front /dev/pts/5 '' /dev/pts/5 1)" = yes ]; [ "$(front /dev/pts/5 '' '/dev/pts/3 %1' 1)" = no ]
+	[ "$(front /dev/pts/3 %1 '/dev/pts/3 %1' 1)" = yes ]; [ "$(front /dev/pts/3 %1 /dev/pts/5 1)" = no ]; [ "$(front /dev/pts/3 %1 '/dev/pts/3 %1' 2)" = no ]
+	[ "$(front '' '' '/dev/pts/3 %1' 1)" = yes ]; [ "$(front '' '' '' 2)" = no ]
+}
+
 @test "a word knows the name it is called by" {
 	run asked 'p' /x/opus; [[ "$output" == *'- Called with: ;;opus'* ]]
 	run asked '' /x/codex; [[ "$output" == *'- Called with: ;;codex'* ]]

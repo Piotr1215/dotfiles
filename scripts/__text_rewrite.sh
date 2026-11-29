@@ -129,12 +129,12 @@ press() {
     fi
 }
 
-# Is the text in front: its window, and in tmux its pane?
+# Is the text in front: its window, and in tmux its pane or popup?
 in_front() {
     local shown
     [[ "$(focused_window)" == "$window" ]] || return 1
-    [[ -n "$pane" ]] || return 0
-    shown=$(window_tty "$window") && [[ "$shown" == "$tty $pane" ]]
+    [[ -n "$tty" ]] || return 0
+    shown=$(window_tty "$window") && [[ "$shown" == "$tty${pane:+ $pane}" ]]
 }
 
 # Wait until the text is in front again, for ten minutes, and say what waits.
