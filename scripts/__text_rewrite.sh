@@ -13,8 +13,14 @@
 #   field   a GUI text field: select all, copy, and paste over it
 #   zsh     the command line, through two widgets in .zshrc, byte for byte
 #   nvim    the buffer, through Neovim's own socket, undone with one u
-#   agent   the prompt of Claude Code or Codex: Ctrl+G opens it in Neovim
+#   agent   the prompt of Claude Code or Codex: Ctrl+G opens it in Neovim, once
+#           to read it and once to write it, and not while the filter works
 # In any other terminal program nothing is touched.
+#
+# The wait for a filter blocks nothing. After the box is sent the keyboard goes
+# back to the text's window, and from there to anywhere: in tmux the keys go to
+# the text's own pane, shown or not. A field has to be in front to be written,
+# so the result waits until its window is.
 #
 # Formatted text comes back formatted: when a field's copy carries formatting,
 # a filter with "# rich: yes" gets and returns HTML (__text_rewrite_rich.py). One
@@ -42,16 +48,22 @@ FILTERS_DIR="${TEXT_FILTERS_DIR:-$HOME/.config/text-filters}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/text-rewrite"
 MAX_BYTES=200000
+# Room for the rules and a request, low enough to leave the text in sight.
+BOX_LINES=20
 # The two files the zsh widgets use (text-rewrite-dump, text-rewrite-load).
 ZLE_OUT="$RUNTIME_DIR/text-rewrite.line"
 ZLE_IN="$RUNTIME_DIR/text-rewrite.new"
+# The line a buffer's text starts on, as a Vim expression. Above a prompt Claude
+# Code puts its last reply, as comments it drops on save, and a blank line: that
+# is not the text.
+TEXT_START="getline(1) =~# '^# .* Claude.s last response (' ? map([match(getline(1, '\$'), '^# \%u2500\{3} Write your reply below this line \%u2500\{26}\$') + 2], {_, n -> n + (n > 1 && n <= line('\$') && getline(n) ==# '')})[0] : 1"
 
 erase="${1:?chars to erase}"
 filter="${2:?filter}"
 
 umask 077
 work=$(mktemp -d "$RUNTIME_DIR/text-rewrite.XXXXXX")
-route="" window="" tty="" sock="" buffer="" tick="" borrowed="" kind="" rich=""
+route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 borrowed="" kind="" rich=""
 
 # Put back what was borrowed, whatever happened.
 finish() {
@@ -70,30 +82,49 @@ cancel() { leave; exit 130; }
 # The keyboard's window, also where no window manager reports an active one.
 focused_window() { xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null; }
 
-# Give the keyboard back to a window and wait until it has it.
-refocus() {
-    local i
-    timeout 2 xdotool windowactivate --sync "$1" 2>/dev/null \
-        || timeout 2 xdotool windowfocus --sync "$1" 2>/dev/null || true
-    for ((i = 0; i < 40; i++)); do
-        [[ "$(focused_window)" == "$1" ]] && break
-        sleep 0.025
-    done
-    sleep 0.1
-}
-
-# The terminal a window runs, or inside tmux the pane its client shows.
+# The terminal a window runs, or inside tmux the pane its client shows and its id.
 window_tty() {
-    local pid child name="" pane
+    local pid child name="" shown
     pid=$(xdotool getwindowpid "$1" 2>/dev/null) || return 1
     for child in $(pgrep -P "$pid"); do
         name=$(ps -o tty= -p "$child" | tr -d ' ')
         [[ -n "$name" && "$name" != "?" ]] && break
     done
     [[ -n "$name" && "$name" != "?" ]] || return 1
-    pane=$(tmux list-clients -F '#{client_tty} #{pane_tty}' 2>/dev/null | awk -v t="/dev/$name" '$1 == t { print $2; exit }')
-    printf '%s\n' "${pane:-/dev/$name}"
+    shown=$(tmux list-clients -F '#{client_tty} #{pane_tty} #{pane_id}' 2>/dev/null | awk -v t="/dev/$name" '$1 == t { print $2, $3; exit }') || true
+    printf '%s\n' "${shown:-/dev/$name}"
 }
+
+# Press keys (ctrl+g) in the text's terminal: in its tmux pane, else in its window.
+press() {
+    if [[ -n "$pane" ]]; then tmux send-keys -t "$pane" "${@//ctrl+/C-}"
+    else xdotool key --clearmodifiers "$@"
+    fi
+}
+
+# Is the text in front: its window, and in tmux its pane?
+in_front() {
+    local shown
+    [[ "$(focused_window)" == "$window" ]] || return 1
+    [[ -n "$pane" ]] || return 0
+    shown=$(window_tty "$window") && [[ "$shown" == "$tty $pane" ]]
+}
+
+# Wait until the text is in front again, for ten minutes, and say what waits.
+wait_in_front() {
+    local i
+    # A window that just closed leaves the keyboard unassigned for a moment.
+    for ((i = 0; i < 5; i++)); do in_front && return 0; sleep 0.1; done
+    say "$1"
+    for ((i = 0; i < 2000; i++)); do
+        in_front && { sleep 0.2; return 0; }
+        sleep 0.3
+    done
+    return 1
+}
+
+# Can the text be written while something else has the keyboard?
+reachable() { [[ -n "$pane" || "$route" == nvim ]]; }
 
 # What has the keyboard in a terminal, from its foreground processes.
 terminal_kind() {
@@ -126,7 +157,32 @@ find_route() {
     local class
     class=$(xprop -id "$window" WM_CLASS 2>/dev/null || true)
     if [[ "${class,,}" != *alacritty* ]]; then route=field; return 0; fi
-    tty=$(window_tty "$window") && route=$(terminal_kind "$tty")
+    read -r tty pane < <(window_tty "$window") && route=$(terminal_kind "$tty")
+}
+
+# One short line without control characters or double quotes.
+plain_label() { tr -d '[:cntrl:]"' | iconv -c -f UTF-8 -t UTF-8 | python3 -I -c 'import sys; sys.stdout.write(sys.stdin.read()[:120])'; }
+
+# Where the text is, for the prompt. A page writes its own title, so a title only
+# goes in as a quoted label.
+describe_source() {
+    local app title program pid
+    case "$route" in
+        field)
+            app=$(xprop -id "$window" WM_CLASS 2>/dev/null | sed -nE 's/.*"([^"]*)"$/\1/p' | plain_label)
+            title=$(xdotool getwindowname "$window" 2>/dev/null | plain_label)
+            printf '%s' "${app:-an app}${title:+, \"$title\"}"
+            ;;
+        zsh)
+            pid=$(ps -o pid=,stat=,comm= -t "${tty#/dev/}" | awk '$2 ~ /\+/ && $3 == "zsh" { print $1; exit }')
+            printf 'a zsh command line in "%s"' "$(readlink "/proc/$pid/cwd" | sed "s#^$HOME#~#" | plain_label)"
+            ;;
+        nvim) printf 'Neovim, file "%s", type "%s"' "$(rpc 'expand("%:~")' | plain_label)" "$(rpc '&filetype' | plain_label)" ;;
+        agent)
+            program=$(ps -o stat=,comm= -t "${tty#/dev/}" | awk '$1 ~ /\+/ && $2 ~ /^(claude|codex)$/ { print $2; exit }')
+            printf 'the prompt a person is writing for the coding agent %s' "${program:-in a terminal}"
+            ;;
+    esac
 }
 
 # --- read -------------------------------------------------------------------
@@ -148,7 +204,7 @@ read_field() {
 read_zsh() {
     local i
     rm -f "$ZLE_OUT"
-    xdotool key --clearmodifiers ctrl+x ctrl+d
+    press ctrl+x ctrl+d
     for ((i = 0; i < 20; i++)); do
         sleep 0.05
         [[ -e "$ZLE_OUT" ]] && { sleep 0.05; mv "$ZLE_OUT" "$1"; return 0; }
@@ -158,18 +214,30 @@ read_zsh() {
 
 read_nvim() {
     [[ "$(rpc "&buftype ==# '' && &modifiable")" == 1 ]] || return 1
-    buffer=$(rpc 'bufnr()') && tick=$(rpc 'b:changedtick') || return 1
+    buffer=$(rpc 'bufnr()') && tick=$(rpc 'b:changedtick') && first=$(rpc "$TEXT_START") || return 1
     # 'b': the lines joined by newlines, nothing added after the last one.
-    [[ "$(rpc "writefile(getline(1, '\$'), '$1', 'b')")" == 0 ]]
+    [[ "$(rpc "writefile(getline($first, '\$'), '$1', 'b')")" == 0 ]]
 }
 
 # Ctrl+G puts an agent's prompt into Neovim, on the same terminal.
 open_agent_prompt() {
     local i
-    xdotool key --clearmodifiers ctrl+g
-    for ((i = 0; i < 50; i++)); do
-        sleep 0.1
+    press ctrl+g
+    for ((i = 0; i < 100; i++)); do
+        sleep 0.05
         sock=$(nvim_sock "$tty") && [[ "$(rpc 'bufnr()')" =~ ^[0-9]+$ ]] && return 0
+    done
+    sock=""
+    return 1
+}
+
+# Close that Neovim, saving nothing, and wait until the agent has its terminal back.
+close_agent_prompt() {
+    local i
+    nvim --server "$sock" --remote-send '<C-\><C-N>:qa!<CR>'
+    for ((i = 0; i < 60; i++)); do
+        sleep 0.05
+        [[ "$(terminal_kind "$tty")" != agent ]] || { sock=""; return 0; }
     done
     return 1
 }
@@ -187,17 +255,32 @@ read_text() {
     case "$route" in
         field) read_field "$1" ;;
         zsh) read_zsh "$1" ;;
-        nvim | agent) read_nvim "$1" ;;
+        nvim) read_nvim "$1" ;;
+        agent) open_agent_prompt && read_nvim "$1" ;;
     esac
 }
 
 # --- write ------------------------------------------------------------------
 
+# A field is copied and pasted through the clipboard, and selected for both. Take
+# the clipboard, and let go of both: the next key would replace a selection.
+borrow() { kind=$(clipboard_save "$work/clipboard"); borrowed=1; }
+let_go() {
+    xdotool key --clearmodifiers Right
+    clipboard_restore "$kind" "$work/clipboard" || true
+    borrowed=""
+}
+
+trimmed() { perl -0777 -pe 's/\s+\z//' "$1"; }
+
 # Has the text stayed as it was read?
 unchanged() {
     case "$route" in
-        field | zsh) read_text "$work/now" && cmp -s "$work/plain" "$work/now" ;;
-        nvim | agent) [[ "$(rpc 'bufnr()')" == "$buffer" && "$(rpc 'b:changedtick')" == "$tick" ]] ;;
+        field) borrow && read_text "$work/now" && cmp -s "$work/plain" "$work/now" ;;
+        zsh) read_text "$work/now" && cmp -s "$work/plain" "$work/now" ;;
+        # Codex drops the spaces at the end each time its editor closes.
+        agent) read_text "$work/now" && cmp -s <(trimmed "$work/plain") <(trimmed "$work/now") ;;
+        nvim) [[ "$(rpc 'bufnr()')" == "$buffer" && "$(rpc 'b:changedtick')" == "$tick" ]] ;;
     esac
 }
 
@@ -209,10 +292,10 @@ write_text() {
             ;;
         zsh)
             cp "$1" "$ZLE_IN"
-            xdotool key --clearmodifiers ctrl+x ctrl+l
+            press ctrl+x ctrl+l
             ;;
         nvim | agent)
-            rpc "luaeval('(function(a) vim.api.nvim_buf_set_lines(a[1], 0, -1, true, vim.fn.readfile(a[2], \"b\")) return 1 end)(_A)', [$buffer, '$1'])" > /dev/null
+            rpc "luaeval('(function(a) vim.api.nvim_buf_set_lines(a[1], a[3] - 1, -1, true, vim.fn.readfile(a[2], \"b\")) return 1 end)(_A)', [$buffer, '$1', $first])" > /dev/null
             [[ "$route" != agent ]] || nvim --server "$sock" --remote-send '<C-\><C-N>:wq<CR>'
             ;;
     esac
@@ -223,7 +306,7 @@ write_text() {
 leave() {
     case "$route" in
         field) [[ -z "$borrowed" ]] || xdotool key --clearmodifiers Right ;;
-        agent) [[ -z "$sock" ]] || nvim --server "$sock" --remote-send '<C-\><C-N>:q!<CR>' ;;
+        agent) [[ -z "$sock" ]] || close_agent_prompt || true ;;
     esac
     return 0
 }
@@ -249,13 +332,12 @@ PY
 
 run_filter() {
     if grep -qx '# prompt: yes' "$FILTERS_DIR/$filter"; then
-        alacritty_popup text-rewrite "$SCRIPT_DIR/__text_rewrite_box.sh" "$work" "$FILTERS_DIR" "$filter" || true
+        POPUP_LINES=$BOX_LINES TEXT_WINDOW=$window alacritty_popup text-rewrite "$SCRIPT_DIR/__text_rewrite_box.sh" "$work" "$FILTERS_DIR" "$filter" || true
         case "$(command cat "$work/status" 2>/dev/null)" in
             ok) ;;
             failed) fail "$filter gave no result. Your text is as it was." ;;
             *) cancel ;;
         esac
-        refocus "$window"
     else
         timeout 120 "$FILTERS_DIR/$filter" < "$work/text" > "$work/raw" 2> "$work/err" \
             || fail "$filter failed: $(tail -n 1 "$work/err"). Your text is as it was."
@@ -270,15 +352,12 @@ erase_chars "$erase"
 sleep 0.15
 
 case "$route" in
-    field)
-        kind=$(clipboard_save "$work/clipboard")
-        borrowed=1
-        ;;
+    field) borrow ;;
     nvim) sock=$(nvim_sock "$tty") || fail "Found no socket for this Neovim" ;;
-    agent) open_agent_prompt || fail "Ctrl+G opened no Neovim for this prompt" ;;
 esac
 
 read_text "$work/plain" || fail "Could not read the text (an old zsh needs: exec zsh)"
+[[ "$route" != agent ]] || close_agent_prompt || fail "The editor of this prompt did not close"
 cp "$work/plain" "$work/text"
 if [[ "$route" == field ]] && keep_rich; then
     rich=html
@@ -290,6 +369,8 @@ mkdir -p "$STATE_DIR"
 cp "$work/plain" "$STATE_DIR/last"
 [[ -z "$rich" ]] || cp "$work/html" "$STATE_DIR/last.html"
 
+[[ "$route" != field ]] || let_go
+describe_source > "$work/source" || true
 run_filter
 clean_result || fail "$filter gave an empty result. Your text is as it was."
 if [[ -n "$rich" ]] && ! "$SCRIPT_DIR/__text_rewrite_rich.py" unpack "$work/result" "$work/kept" "$work/unpacked"; then
@@ -297,13 +378,20 @@ if [[ -n "$rich" ]] && ! "$SCRIPT_DIR/__text_rewrite_rich.py" unpack "$work/resu
 fi
 [[ -z "$rich" ]] || mv "$work/unpacked" "$work/result"
 
+if ! reachable && ! wait_in_front "$filter is done. The text lands when you are back."; then
+    xclip -selection clipboard < "$work/result"
+    say "The result of $filter is on the clipboard."
+    exit 1
+fi
 if ! unchanged; then
+    leave
     borrowed=""
     xclip -selection clipboard < "$work/result"
-    leave
     say "The text changed while $filter worked. The result is on the clipboard."
     exit 1
 fi
 write_text "$work/result"
 # The paste is asynchronous: the result has to stay on the clipboard for it.
 [[ "$route" != field ]] || sleep 0.5
+# The next word of a chain types where the keyboard is.
+[[ -z "${SHORTCUT_CHAIN_MORE:-}" ]] || wait_in_front "$filter is done. The chain goes on when you are back." || exit 1

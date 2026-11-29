@@ -65,6 +65,8 @@ export SHORTCUT_CHAIN=1 VALUE_PICKER_RESTORE_DELAY="$RESTORE_DELAY"
 erase_chars "$erase"
 for i in "${!words[@]}"; do
     (( i == 0 )) || sleep "$STEP_DELAY"
+    # A step that runs long waits for the text to be in front before the next.
+    if (( i + 1 < ${#words[@]} )); then export SHORTCUT_CHAIN_MORE=1; else unset SHORTCUT_CHAIN_MORE; fi
     if [[ "${kinds[i]}" == phrase ]]; then
         paste_file "${targets[i]}"
     else

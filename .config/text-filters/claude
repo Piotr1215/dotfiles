@@ -15,4 +15,5 @@ empty=$(mktemp -d)
 trap 'rmdir "$empty"' EXIT
 filter_message | (cd "$empty" && filter_clean_env MAX_THINKING_TOKENS=0 "${CLAUDE_BIN:-$HOME/.local/bin/claude}" \
     -p --model "$model" --tools "" --setting-sources "" --strict-mcp-config \
-    --disable-slash-commands --no-session-persistence --system-prompt "$FILTER_SYSTEM")
+    --disable-slash-commands --no-session-persistence --system-prompt "$FILTER_SYSTEM" \
+    --output-format stream-json --verbose) | filter_reply
