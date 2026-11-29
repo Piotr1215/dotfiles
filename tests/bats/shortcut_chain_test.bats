@@ -10,7 +10,8 @@ setup() {
 	SPY="$BATS_TEST_TMPDIR/spy"
 	BIN="$BATS_TEST_TMPDIR/bin"
 	export AUTOKEY_DATA_DIR="$BATS_TEST_TMPDIR/data"
-	export SHORTCUT_CHAIN_STEP_DELAY=0
+	export SHORTCUT_CHAIN_STEP_DELAY=0 XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR/run"
+	mkdir -p "$XDG_RUNTIME_DIR"
 	mkdir -p "$SPY" "$BIN" "$AUTOKEY_DATA_DIR/My Phrases"
 	printf '#!/usr/bin/env bash\necho "xdotool $*" >> "%s/log"\n' "$SPY" > "$BIN/xdotool"
 	printf '#!/usr/bin/env bash\ncase "$*" in *-o*) ;; *) echo "paste $(cat)" >> "%s/log" ;; esac\n' "$SPY" > "$BIN/xclip"
@@ -98,4 +99,39 @@ phrase() {
 	env -u SHORTCUT_CHAIN_MORE "$CHAIN" 10 ';;a;;b;;c'
 	SHORTCUT_CHAIN_MORE=1 "$CHAIN" 10 ';;a;;b;;c'
 	[ "$(command cat "$SPY/more")" = $'a 1\nb 1\nc last\na 1\nb 1\nc last' ]
+}
+
+# An entry for ;;NAME that rewrites: it appends its name to what it is given and passes
+# that on or lands it, as __text_rewrite.sh does. It leaves with $2 (0) before that.
+rewriter() {
+	local dir="$AUTOKEY_DATA_DIR/My Phrases"
+	mkdir -p "$BIN/$1"
+	jq -n --arg t ";;$1" '{type:"script", abbreviation:{abbreviations:[$t]}}' > "$dir/.$1_entry.json"
+	printf 'import subprocess\nif not chain:\n    subprocess.Popen(["%s/%s/__text_rewrite.sh", erase, "x"])\nelse:\n    subprocess.Popen(["wrong"])\n' "$BIN" "$1" > "$dir/$1_entry.py"
+	printf '#!/usr/bin/env bash\n# SHORTCUT_CHAIN\nt="$(command cat "${TEXT_PIPE_IN:-%s/field}")"\n[ %s = 0 ] || exit %s\nif [ -n "$TEXT_PIPE_OUT" ]; then printf "%%s" "$t-%s" > "$TEXT_PIPE_OUT"; else printf "%%s" "$t-%s" > "%s/field"; echo "landed %s" >> "%s/log"; fi\n' "$SPY" "${2:-0}" "${2:-0}" "$1" "$1" "$SPY" "$1" "$SPY" > "$BIN/$1/__text_rewrite.sh"
+	chmod +x "$BIN/$1/__text_rewrite.sh"
+}
+
+@test "words that rewrite are a pipe: only the last one lands" {
+	printf text > "$SPY/field"; rewriter x; rewriter y; rewriter z
+	"$CHAIN" 0 ';;x;;y;;z'
+	[ "$(command cat "$SPY/field")" = text-x-y-z ]
+	[ "$(grep landed "$SPY/log")" = 'landed z' ]
+	[ -z "$(command ls -A "$XDG_RUNTIME_DIR")" ]
+}
+
+@test "a word that adds needs the text in the field, so the one before it lands" {
+	printf text > "$SPY/field"; rewriter x; rewriter y
+	"$CHAIN" 0 ';;x;;a;;y'
+	[ "$(grep -E 'landed|^a ' "$SPY/log")" = $'landed x\na set 0 chain=1\nlanded y' ]
+	[ "$(command cat "$SPY/field")" = text-x-y ]
+}
+
+@test "when a pipe stops, the result so far is on the clipboard and the text as it was" {
+	printf text > "$SPY/field"; rewriter x; rewriter y 130
+	run "$CHAIN" 0 ';;x;;y'; [ "$status" -eq 0 ]
+	[ "$(command cat "$SPY/field")" = text ]
+	grep -q '^paste text-x$' "$SPY/log"; grep -q 'The result of ;;x is on the clipboard' "$SPY/log"
+	: > "$SPY/log"; rewriter x 1; "$CHAIN" 0 ';;x;;y'
+	! grep -qE 'paste|clipboard' "$SPY/log"
 }

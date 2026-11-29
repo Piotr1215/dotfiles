@@ -72,11 +72,11 @@ lands() { TYPED="$1" run "$SHELL_OUTPUT" "${2:-0}" 3>&-; [ "$status" -eq 0 ]; [ 
 	[ ! -e "$SPY/autostart" ]
 }
 
-@test "of several commands the last one lands" {
-	lands $'cd project\necho first\npwd' 0 $'$ pwd\n'"$HOME/project"$'\nexit code 0'
+@test "every command since the window opened lands, in order, each with its own exit code" {
+	lands $'cd project\necho first; (exit 2)\npwd' 0 $'$ cd project\nexit code 0\n\n$ echo first; (exit 2)\nfirst\nexit code 2\n\n$ pwd\n'"$HOME/project"$'\nexit code 0'
 }
 
-@test "leaving with exit lands the command before it" {
+@test "exit itself is not one of them" {
 	TYPED=$'echo kept\nexit' run "$SHELL_OUTPUT" 0 3>&-
 	[ "$(command cat "$SPY/pasted")" = $'$ echo kept\nkept\nexit code 0 ' ]
 }

@@ -5,13 +5,15 @@
 #   ";;lin;;dot;;claude " adds an issue, adds a path, then Claude gets all of it.
 #
 # Every word takes the text in the field and leaves text in the field, so a word
-# needs to know nothing about the others. The entries call this (see
+# needs to know nothing about the others. Words next to each other that rewrite the
+# text are a pipe: the result of one is the text of the next, and only the last one
+# lands (TEXT_PIPE_OUT and TEXT_PIPE_IN, see __text_rewrite.sh). The entries call this (see
 # manage_shortcut.sh, write_entry_py): AutoKey fires only the last word and
 # erases nothing.
 #
 # Nothing is touched until every word is known. The chain stops at a step that
 # is cancelled (a picker's Esc, the box's :cq) or fails, and the text stays as
-# the last finished step left it.
+# the last finished step left it. A result still in the pipe goes to the clipboard.
 #
 # Usage: __shortcut_chain.sh <chars to erase> <;;a;;b;;c>
 set -eo pipefail
@@ -62,6 +64,27 @@ done
 # Steps read SHORTCUT_CHAIN to report a cancel as exit 130.
 export SHORTCUT_CHAIN=1 VALUE_PICKER_RESTORE_DELAY="$RESTORE_DELAY"
 
+# Does this word rewrite the text?
+rewrites() {
+    local argv
+    [[ "${kinds[$1]:-}" == script ]] || return 1
+    mapfile -d '' -t argv < <(entry_argv "${targets[$1]}")
+    [[ "${argv[0]##*/}" == __text_rewrite.sh ]]
+}
+
+# The chain stops. What the last finished step wrote is not in the field, so keep it.
+stop() {
+    if [[ -n "${TEXT_PIPE_IN:-}" && -s "$TEXT_PIPE_IN" && ! -e "$TEXT_PIPE_IN.kept" ]]; then
+        xclip -selection clipboard < "$TEXT_PIPE_IN" > /dev/null 2>&1
+        notify-send "Shortcut chain" "${words[$1]} stopped. The result of ${words[$1 - 1]} is on the clipboard." 2>/dev/null || true
+    fi
+    exit 0
+}
+
+umask 077
+pipe=$(mktemp -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/shortcut-chain.XXXXXX")
+trap 'rm -rf -- "$pipe"' EXIT
+
 erase_chars "$erase"
 for i in "${!words[@]}"; do
     (( i == 0 )) || sleep "$STEP_DELAY"
@@ -70,7 +93,9 @@ for i in "${!words[@]}"; do
     if [[ "${kinds[i]}" == phrase ]]; then
         paste_file "${targets[i]}"
     else
+        if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then export TEXT_PIPE_IN="$TEXT_PIPE_OUT"; else unset TEXT_PIPE_IN; fi
+        if rewrites "$i" && rewrites $((i + 1)); then export TEXT_PIPE_OUT="$pipe/$i"; else unset TEXT_PIPE_OUT; fi
         mapfile -d '' -t argv < <(entry_argv "${targets[i]}")
-        "${argv[@]}" || exit 0
+        "${argv[@]}" || stop "$i"
     fi
 done

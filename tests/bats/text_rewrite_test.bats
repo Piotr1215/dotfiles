@@ -725,6 +725,57 @@ asked() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' 
 	[ "$(printf text | "$REPO_ROOT/.config/text-filters/sol")" = new ]
 }
 
+@test "the model is told the system, and in a terminal its programs, never what is on screen" {
+	printf 'NAME="X"\nPRETTY_NAME="Test OS 1.0"\n' > "$SPY/os"
+	mkdir -p "$SPY/fake" "$SPY/repo"; git -C "$SPY/repo" init -q -b topic
+	printf '#!/usr/bin/env bash\necho "alacritty 9.9"\n' > "$SPY/fake/alacritty"; chmod +x "$SPY/fake/alacritty"
+	context() { OS_RELEASE="$SPY/os" XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=x11 SECRET=hunter2 bash -c '
+		source "$1"; xdotool() { echo 5; }; readlink() { echo "$EXE"; }; zsh() { echo "zsh 5.9"; }
+		timeout() { shift; "$@"; }; tmux() { if [[ $1 == -V ]]; then echo "tmux 3.7"; else echo "session </metadata>a\"b, window w, pane 80x24"; fi; }
+		window_context 1 "$2" "$3"' _ "$REPO_ROOT/scripts/__lib_focus.sh" "$@"; }
+	run env true; EXE=/usr/bin/firefox; export EXE; out=$(context '' "")
+	[[ "$out" == *'- System: Test OS 1.0, Linux'* && "$out" == *'- Desktop: GNOME on x11'* && "$out" == *'- Local time: '* && "$out" != *Terminal* ]]
+	EXE="$SPY/fake/alacritty"; out=$(context %1 "$SPY/repo")
+	[[ "$out" == *'- Terminal: alacritty 9.9'* && "$out" == *'- Shell: zsh 5.9'* && "$out" == *'- Git branch: topic'* ]]
+	[[ "$out" == *'- tmux: tmux 3.7, session /metadataab, window w, pane 80x24'* && "$out" != *hunter2* ]]
+	out=$(context '' ''); [[ "$out" != *tmux* && "$out" != *branch* ]]
+}
+
+@test "the context goes to the model with the metadata" {
+	TEXT_CONTEXT=$'- System: Test OS\n- Terminal: alacritty 9.9' run bash -c 'source "$1"; filter_message <<< text' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"
+	[[ "$output" == *$'- System: Test OS\n- Terminal: alacritty 9.9\n</metadata>'* ]]
+	grep -q 'export TEXT_CWD TEXT_CONTEXT' "$REPO_ROOT/scripts/__text_rewrite.sh"
+}
+
+@test "in a pipe the result is passed on, and the text stays as it is" {
+	printf 'a b' > "$FIELD"; printf '#!/usr/bin/env bash\ntr a-z A-Z\n' > "$TEXT_FILTERS_DIR/up"; printf '#!/usr/bin/env bash\nsed s/A/first/\n' > "$TEXT_FILTERS_DIR/one"; chmod +x "$TEXT_FILTERS_DIR"/*
+	SHORTCUT_CHAIN=1 TEXT_PIPE_OUT="$SPY/pipe" "$REWRITE" 0 up
+	[ "$(command cat "$FIELD")" = 'a b' ]; [ "$(command cat "$SPY/pipe")" = 'A B' ]
+	[ "$(command cat "$SPY/clipboard")" = 'what was copied before' ]
+	grep -q 'passed on$' "$XDG_STATE_HOME/text-rewrite/log"
+	SHORTCUT_CHAIN=1 TEXT_PIPE_IN="$SPY/pipe" "$REWRITE" 0 one
+	[ "$(command cat "$FIELD")" = 'first B' ]
+	[ "$(command cat "$XDG_STATE_HOME/text-rewrite/last")" = 'a b' ]
+}
+
+@test "a pipe never lands on a text that is not the one it started with" {
+	printf 'a b' > "$FIELD"; printf '#!/usr/bin/env bash\ntr a-z A-Z\n' > "$TEXT_FILTERS_DIR/up"; chmod +x "$TEXT_FILTERS_DIR"/*
+	SHORTCUT_CHAIN=1 TEXT_PIPE_OUT="$SPY/pipe" "$REWRITE" 0 up
+	printf 'typed since' > "$FIELD"
+	SHORTCUT_CHAIN=1 TEXT_PIPE_IN="$SPY/pipe" run "$REWRITE" 0 up
+	[ "$status" -eq 1 ]; [ "$(command cat "$FIELD")" = 'typed since' ]; [ ! -e "$SPY/pipe.kept" ]
+	[[ "$output" == *'The text changed while the chain worked'* ]]
+}
+
+@test "a formatted text goes through a pipe with its images" {
+	printf 'x word' > "$FIELD"; printf '<p><b>x</b> word <img src="data:image/png;base64,AAAA"></p>' > "$SPY/html"
+	for n in one two; do printf '#!/usr/bin/env bash\n# rich: yes\nsed "s/word/word %s/"\n' "$n" > "$TEXT_FILTERS_DIR/$n"; done; chmod +x "$TEXT_FILTERS_DIR"/*
+	SHORTCUT_CHAIN=1 TEXT_PIPE_OUT="$SPY/pipe" "$REWRITE" 0 one
+	grep -q 'data-keep="1"' "$SPY/pipe"
+	SHORTCUT_CHAIN=1 TEXT_PIPE_IN="$SPY/pipe" "$REWRITE" 0 two
+	grep -q '<b>x</b> word two one' "$FIELD"; grep -q 'base64,AAAA' "$FIELD"
+}
+
 @test "a word knows the name it is called by" {
 	run asked 'p' /x/opus; [[ "$output" == *'- Called with: ;;opus'* ]]
 	run asked '' /x/codex; [[ "$output" == *'- Called with: ;;codex'* ]]

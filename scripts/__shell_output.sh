@@ -4,8 +4,8 @@
 # shell, the agent or the Neovim that has the keyboard, else in the home folder. It is
 # a regular shell: history, completion, aliases, snippets, full-screen programs.
 #
-# Leaving it (Ctrl+D, exit) puts the last command, what it printed and its exit code
-# where the word was. "what is wrong here ;;shell;;sol " hands that to the next word.
+# Leaving it (Ctrl+D, exit) puts every command run in it, what each printed and its exit
+# code where the word was. "what is wrong here ;;shell;;sol " hands that to the next word.
 # When nothing lands (no command was run, the window was closed, too much output), the
 # word stays as typed and a chain (SHORTCUT_CHAIN) stops.
 #
@@ -73,24 +73,27 @@ __shell_started() { printf '\e]7373;%s;start;%s\a' "$__shell_mark" "$(print -rn 
 __shell_ended() { printf '\e]7373;%s;end;%s\a' "$__shell_mark" "$?"; }
 preexec_functions+=(__shell_started)
 precmd_functions=(__shell_ended $precmd_functions)
-print -P '%F{8}Ctrl+D puts the last command, its output and exit code where the word was. Closing the window cancels.%f'
+print -P '%F{8}Ctrl+D puts every command, its output and exit code where the word was. Closing the window cancels.%f'
 ZSH
 }
 
-# The last finished command in the recording: the line, what it printed, its exit code.
-# No colours, no full-screen programs, and of a line drawn over itself the last state.
-last_command() {
+# The finished commands in the recording, in order: the line, what it printed, its exit
+# code. No colours, no full-screen programs, and of a line drawn over itself the last state.
+commands() {
     MARK="$2" perl -0777 -MMIME::Base64 -ne '
-        my ($cmd, $out, $code);
-        while (/\e\]7373;$ENV{MARK};start;([A-Za-z0-9+\/=]*)\a((?:(?!\e\]7373;$ENV{MARK};).)*)\e\]7373;$ENV{MARK};end;(\d+)\a/sg) { ($cmd, $out, $code) = (decode_base64($1), $2, $3) }
-        exit 3 unless defined $cmd;
-        for ($out) {
-            s/\e\[\?(?:1049|1047|47)h.*?\e\[\?(?:1049|1047|47)l//sg;
-            s/\e\][^\a\e]*(?:\a|\e\\)//g; s/\e\[[0-9;:?<=>!]*[ -\/]*[@-~]//g; s/\e[()*+].//g; s/\e.//g;
-            s/\r+\n/\n/g; s/^[^\n]*\r(?=[^\n])//mg;
-            s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\n+\z//;
+        my @all;
+        while (/\e\]7373;$ENV{MARK};start;([A-Za-z0-9+\/=]*)\a((?:(?!\e\]7373;$ENV{MARK};).)*)\e\]7373;$ENV{MARK};end;(\d+)\a/sg) {
+            my ($cmd, $out, $code) = (decode_base64($1), $2, $3);
+            for ($out) {
+                s/\e\[\?(?:1049|1047|47)h.*?\e\[\?(?:1049|1047|47)l//sg;
+                s/\e\][^\a\e]*(?:\a|\e\\)//g; s/\e\[[0-9;:?<=>!]*[ -\/]*[@-~]//g; s/\e[()*+].//g; s/\e.//g;
+                s/\r+\n/\n/g; s/^[^\n]*\r(?=[^\n])//mg;
+                s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\n+\z//;
+            }
+            push @all, "\$ $cmd\n" . (length $out ? "$out\n" : "") . "exit code $code";
         }
-        print "\$ $cmd\n", (length $out ? "$out\n" : ""), "exit code $code";
+        exit 3 unless @all;
+        print join "\n\n", @all;
     ' "$1"
 }
 
@@ -104,7 +107,7 @@ mark=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 write_startup "$work" "$mark"
 alacritty_popup shell-output "$SELF" --inside "$work" "$folder" || true
 [[ "$(command cat "$work/status" 2>/dev/null)" == left ]] || land_nothing
-last_command "$work/log" "$mark" > "$work/out" || land_nothing
+commands "$work/log" "$mark" > "$work/out" || land_nothing
 (( $(stat -c %s "$work/out") <= MAX_BYTES )) || land_nothing "It printed over $((MAX_BYTES / 1000)) kB, nothing pasted"
 # The space that closed the word, as after a picked value.
 printf ' ' >> "$work/out"

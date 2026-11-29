@@ -33,7 +33,11 @@
 # long it took and the sizes, never the text.
 #
 # The filter gets the folder of the shell, the agent or the Neovim the text is in as
-# $TEXT_CWD, empty for a field.
+# $TEXT_CWD, empty for a field, and facts about where it is in $TEXT_CONTEXT.
+#
+# In a chain a word can pass its result on ($TEXT_PIPE_OUT), and the text stays as it is.
+# The next one works on that ($TEXT_PIPE_IN) and replaces the text only if it is still the
+# one the first word read (beside it, as <file>.text).
 #
 # Exit: 0 replaced, 130 cancelled, 1 failed. A chain (SHORTCUT_CHAIN) stops at both.
 #
@@ -110,6 +114,7 @@ cancel() { ending=cancelled; leave; exit 130; }
 to_clipboard() {
     ending="clipboard: $1"
     xclip -selection clipboard < "$work/result"
+    [[ -z "${TEXT_PIPE_IN:-}" ]] || : > "$TEXT_PIPE_IN.kept"
     say "$2"
     exit 1
 }
@@ -403,16 +408,30 @@ mkdir -p "$STATE_DIR"
 cp "$work/plain" "$STATE_DIR/last"
 [[ -z "$rich" ]] || cp "$work/html" "$STATE_DIR/last.html"
 
+if [[ -n "${TEXT_PIPE_IN:-}" ]]; then
+    if ! cmp -s <(trimmed "$TEXT_PIPE_IN.text") <(trimmed "$work/plain"); then
+        fail "The text changed while the chain worked. Nothing is replaced."
+    fi
+    cp "$TEXT_PIPE_IN" "$work/text"
+fi
 [[ "$route" != field ]] || let_go
 describe_source > "$work/source" || true
 TEXT_CWD=$(session_folder) || TEXT_CWD=""
-export TEXT_CWD
+TEXT_CONTEXT=$(window_context "$window" "$pane" "$TEXT_CWD") || TEXT_CONTEXT=""
+export TEXT_CWD TEXT_CONTEXT
 run_filter
 clean_result || fail "$filter gave an empty result. Your text is as it was."
 same=""
 if cmp -s "$work/text" "$work/result"; then same=" unchanged"; fi
 if [[ -n "$rich" ]] && ! "$SCRIPT_DIR/__text_rewrite_rich.py" unpack "$work/result" "$work/kept" "$work/unpacked"; then
     fail "$filter dropped an image. Your text is as it was."
+fi
+if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then
+    cp "$work/plain" "$TEXT_PIPE_OUT.text"
+    cp "$work/result" "$TEXT_PIPE_OUT"
+    ending="passed on$same"
+    wait_in_front "$filter is done. The chain goes on when you are back." || { ending="$ending, the chain waited in vain"; exit 1; }
+    exit 0
 fi
 [[ -z "$rich" ]] || mv "$work/unpacked" "$work/result"
 

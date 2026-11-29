@@ -40,6 +40,7 @@ filter_message() {
     printf '<metadata>\n- Called with: ;;%s\n' "${0##*/}"
     [[ -z "$FILTER_LABEL" ]] || printf '%s\n' "$FILTER_LABEL"
     [[ "${TEXT_KIND:-plain}" != html ]] || printf '%s\n' '- Format: HTML from a rich text editor. The new text is HTML too, with the tags, links and attributes of everything that stays, and each <img data-keep="..."> exactly once.'
+    [[ -z "${TEXT_CONTEXT:-}" ]] || printf '%s\n' "$TEXT_CONTEXT"
     printf '</metadata>\n\n'
     [[ -z "$FILTER_NOTE" ]] || printf '<note>\n%s\n</note>\n\n' "$FILTER_NOTE"
     printf '<%s>\n' "$tag"
