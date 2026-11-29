@@ -869,7 +869,14 @@ ai_stream() {
         2> >(grep -v 'blocked by enterprise policy' >&2) \
     | ~/.claude/scripts/__ai_pipe.py
 }
-# Completion for ai_stream. The flag list is generated from the packed claude
+# Pipe stdin to claude -p as is. Reached by the `AR` global alias. Only the
+# denied-connectors warning is dropped, for the reason given at ai_stream. The
+# sign-in warning stays: it is a deadline, and claude auth login clears it. The
+# braces make zsh wait for the filter, so no error prints after the prompt.
+ai_raw() {
+    { command claude -p "$@" } 2> >(grep -v '^Warning: claude\.ai MCP servers blocked by enterprise policy:' >&2)
+}
+# Completion for ai_stream and ai_raw. The flag list is generated from the packed claude
 # binary by __claude_flag_spec.sh, not hand-listed: `claude --help` omits flags
 # (--brief among them) and a hand-list rots on the next release. Cached per
 # binary version, so an autoupdate regenerates it and nothing else does.
@@ -886,7 +893,7 @@ _ai_stream() {
     spec=( ${(f)"$(<$cache)"} )
     _arguments -s $spec '*:prompt:'
 }
-compdef _ai_stream ai_stream
+compdef _ai_stream ai_stream ai_raw
 
 # Paste: the clipboard as a command's output, so pasted text never passes
 # through shell quoting. Chains with the suffix aliases:
