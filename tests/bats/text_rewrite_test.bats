@@ -725,6 +725,20 @@ asked() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' 
 	[ "$(printf text | "$REPO_ROOT/.config/text-filters/sol")" = new ]
 }
 
+@test "a reply with the tag written like a tool's parameter lands without it" {
+	local t=text-fbe261f1576c26c5 w=para"met"er q='"'
+	reply() { printf '%s' "$1" | bash -c 'source "$1"; filter_reply' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"; printf .; }
+	local a="<$w name=$q$t$q>" z="</$w>"
+	[ "$(reply "${a}It has 605 directories$z")" = 'It has 605 directories.' ]
+	[ "$(reply "Sure:"$'\n'"$a"$'\none\n\ntwo\n'"$z"$'\nDone.')" = $'one\n\ntwo.' ]
+	[ "$(reply "<x:invoke name=${q}reply$q>"$'\n'"<x:$w name=$q$t$q>new</x:$w>"$'\n</x:invoke>')" = 'new.' ]
+	[ "$(reply "${a}closed the right way</$t> and more")" = 'closed the right way.' ]
+	[ "$(reply "${a}a <$w name=${q}b$q>c$z d$z")" = "a <$w name=${q}b$q>c$z d." ]
+	[ "$(reply "${a}cut off")" = 'cut off.' ]
+	[ "$(reply "<$w name=${q}other$q>not mine$z")" = "<$w name=${q}other$q>not mine$z." ]
+	[ "$(reply "<$t>a <$w name=${q}b$q>c$z</$t>")" = "a <$w name=${q}b$q>c$z." ]
+}
+
 @test "the model is told the system, and in a terminal its programs, never what is on screen" {
 	printf 'NAME="X"\nPRETTY_NAME="Test OS 1.0"\n' > "$SPY/os"
 	mkdir -p "$SPY/fake" "$SPY/repo"; git -C "$SPY/repo" init -q -b topic

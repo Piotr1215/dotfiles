@@ -52,7 +52,15 @@ filter_message() {
 # nothing that was in the text can pass for them. The last pair counts: a model that
 # corrects itself writes a second one. A reply without them is taken whole.
 filter_reply() {
-    perl -0777 -pe 's/.*<(text-[0-9a-f]{16})>(.*?)<\/\1>.*/$2/s; s/<\/?text-[0-9a-f]{16}>//g; s/\A\n//; s/\n\z//'
+    perl -0777 -pe '
+        if (/.*<(text-[0-9a-f]{16})>(.*?)<\/\1>/s) { $_ = $2 }
+        # A small model writes the tag like a parameter of a tool: <parameter name="text-...">.
+        elsif (/.*<([\w:.-]+)\s[^<>]*\b(text-[0-9a-f]{16})\b[^<>]*>(.*)/s) {
+            my ($name, $tag, $body) = ($1, $2, $3);
+            $body =~ s/<\/$tag>.*//s or $body =~ s/(.*)<\/\Q$name\E>.*/$1/s;
+            $_ = $body;
+        }
+        s/<\/?text-[0-9a-f]{16}>//g; s/\A\n//; s/\n\z//'
 }
 
 # A model is told the folder it runs in, so it runs in the one the text belongs to.
