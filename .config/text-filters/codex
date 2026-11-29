@@ -18,7 +18,8 @@ filter_model "$("${CODEX_MODELS:-$HOME/.claude/scripts/__models.sh}" get "codex-
 filter_clean_env "$FILTER_SCRIPTS/__text_rewrite_agent.py" codex > "$work/args"
 mapfile -d '' -t agent < "$work/args"
 folder=$(filter_folder "$work/empty")
+printf '%s' "$FILTER_SCHEMA" > "$work/schema.json"
 filter_message | (cd "$folder" && filter_clean_env "${CODEX_EXEC:-$HOME/.claude/scripts/__codex_exec.sh}" --tier "$tier" "${agent[@]}" \
     -C "$folder" -c project_doc_max_bytes=0 -c model_reasoning_summary=detailed -c 'web_search="live"' \
-    --skip-git-repo-check --ephemeral --json -o "$work/out" -) | filter_events codex
-filter_reply < "$work/out"
+    --skip-git-repo-check --ephemeral --output-schema "$work/schema.json" --json -o "$work/out" -) | filter_events codex
+filter_events reply < "$work/out" | filter_reply

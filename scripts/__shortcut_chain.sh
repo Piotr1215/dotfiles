@@ -93,7 +93,7 @@ for i in "${!words[@]}"; do
     if [[ "${kinds[i]}" == phrase ]]; then
         paste_file "${targets[i]}"
     else
-        if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then export TEXT_PIPE_IN="$TEXT_PIPE_OUT"; else unset TEXT_PIPE_IN; fi
+        if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then export TEXT_PIPE_IN="$TEXT_PIPE_OUT" TEXT_PIPE_FROM="${words[i - 1]}"; else unset TEXT_PIPE_IN TEXT_PIPE_FROM; fi
         if rewrites "$i" && rewrites $((i + 1)); then export TEXT_PIPE_OUT="$pipe/$i"; else unset TEXT_PIPE_OUT; fi
         mapfile -d '' -t argv < <(entry_argv "${targets[i]}")
         "${argv[@]}" || stop "$i"

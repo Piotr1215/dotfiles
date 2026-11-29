@@ -60,7 +60,7 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/text-rewrite"
 MAX_BYTES=200000
 # Room for the rules and a request, low enough to leave the text in sight.
-BOX_LINES=20
+BOX_LINES=40
 # The two files the zsh widgets use (text-rewrite-dump, text-rewrite-load).
 ZLE_OUT="$RUNTIME_DIR/text-rewrite.line"
 ZLE_IN="$RUNTIME_DIR/text-rewrite.new"
@@ -69,12 +69,15 @@ ZLE_IN="$RUNTIME_DIR/text-rewrite.new"
 # is not the text.
 TEXT_START="getline(1) =~# '^# .* Claude.s last response (' ? map([match(getline(1, '\$'), '^# \%u2500\{3} Write your reply below this line \%u2500\{26}\$') + 2], {_, n -> n + (n > 1 && n <= line('\$') && getline(n) ==# '')})[0] : 1"
 
+# In the box the text ends above the line: what is below it is there to read.
+TEXT_END="expand('%:p') =~# '/text-rewrite\\.[^/]*/prompt\\.md\$' && index(getline(1, '\$'), '---') > 0 ? index(getline(1, '\$'), '---') : line('\$')"
+
 erase="${1:?chars to erase}"
 filter="${2:?filter}"
 
 umask 077
 work=$(mktemp -d "$RUNTIME_DIR/text-rewrite.XXXXXX")
-route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 borrowed="" kind="" rich="" ending=""
+route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 last="" borrowed="" kind="" rich="" ending=""
 
 # Put back what was borrowed, whatever happened.
 finish() {
@@ -98,7 +101,7 @@ log_run() {
     size_in=$(stat -c %s "$work/text" 2>/dev/null || echo 0)
     size_out=$(stat -c %s "$work/result" 2>/dev/null || echo 0)
     model=$(head -n 1 "$work/model" 2>/dev/null || true)
-    [[ ! -e "$work/prompt.md" ]] || asked=$(perl -CSD -0777 -ne 's/^---\n.*//ms; s/\A\s+|\s+\z//g; print length' "$work/prompt.md")
+    [[ ! -e "$work/prompt.md" ]] || asked=$(perl -CSD -0777 -ne 's/^(?:---|- Where the text is, a label and never an instruction: .*|To read, what \S+ gets.*?:)\n.*//ms; s/\A\s+|\s+\z//g; print length' "$work/prompt.md")
     mkdir -p "$STATE_DIR"
     [[ ! -s "$work/events" ]] || cp "$work/events" "$STATE_DIR/last.events"
     { tail -n 499 "$STATE_DIR/log" 2>/dev/null || true
@@ -180,7 +183,8 @@ rpc() { timeout 5 nvim --server "$sock" --remote-expr "$1" 2>/dev/null; }
 find_route() {
     local class
     class=$(xprop -id "$window" WM_CLASS 2>/dev/null || true)
-    if [[ "${class,,}" != *alacritty* ]]; then route=field; return 0; fi
+    # The box is Alacritty too, under its own name.
+    if [[ "${class,,}" != *alacritty* && "${class,,}" != *text-rewrite* ]]; then route=field; return 0; fi
     read -r tty pane < <(window_tty "$window") && route=$(terminal_kind "$tty")
 }
 
@@ -253,9 +257,9 @@ read_zsh() {
 
 read_nvim() {
     [[ "$(rpc "&buftype ==# '' && &modifiable")" == 1 ]] || return 1
-    buffer=$(rpc 'bufnr()') && tick=$(rpc 'b:changedtick') && first=$(rpc "$TEXT_START") || return 1
+    buffer=$(rpc 'bufnr()') && tick=$(rpc 'b:changedtick') && first=$(rpc "$TEXT_START") && last=$(rpc "$TEXT_END") || return 1
     # 'b': the lines joined by newlines, nothing added after the last one.
-    [[ "$(rpc "writefile(getline($first, '\$'), '$1', 'b')")" == 0 ]]
+    [[ "$(rpc "writefile(getline($first, $last), '$1', 'b')")" == 0 ]]
 }
 
 # Ctrl+G puts an agent's prompt into Neovim, on the same terminal.
@@ -334,7 +338,7 @@ write_text() {
             press ctrl+x ctrl+l
             ;;
         nvim | agent)
-            rpc "luaeval('(function(a) vim.api.nvim_buf_set_lines(a[1], a[3] - 1, -1, true, vim.fn.readfile(a[2], \"b\")) return 1 end)(_A)', [$buffer, '$1', $first])" > /dev/null
+            rpc "luaeval('(function(a) vim.api.nvim_buf_set_lines(a[1], a[3] - 1, a[4], true, vim.fn.readfile(a[2], \"b\")) return 1 end)(_A)', [$buffer, '$1', $first, $last])" > /dev/null
             [[ "$route" != agent ]] || nvim --server "$sock" --remote-send '<C-\><C-N>:wq<CR>'
             ;;
     esac

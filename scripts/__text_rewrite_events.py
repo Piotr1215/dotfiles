@@ -10,9 +10,10 @@ is near or reached: the strip is on screen, and how much is used is nobody's bus
 Nothing a model writes can steer the terminal: control characters are dropped, and
 a line is never wider than the strip.
 
-Usage: __text_rewrite_events.py claude|codex|stderr
-  claude   its stream-json; prints the reply, names the model in $TEXT_MODEL_FILE
+Usage: __text_rewrite_events.py claude|codex|reply|stderr
+  claude   its stream-json; prints the new text, names the model in $TEXT_MODEL_FILE
   codex    its --json; the reply is in the file codex writes itself
+  reply    that file; prints the new text
   stderr   what a filter says, each line as it is
 Exit: 1 with the reason on stderr when there is no reply.
 """
@@ -27,6 +28,7 @@ WIDTH = 78 - STAMP
 START = time.monotonic()
 BLOCKED = "Warning: claude.ai MCP servers blocked by enterprise policy"
 NO_REPLY = "Codex ended without a reply"
+REPLY_TOOL = "StructuredOutput"
 
 
 def clean(text):
@@ -117,6 +119,17 @@ def outcome(content, failed):
     return f"ERROR {first(text)}" if failed else f"  {len(text.splitlines())} lines back"
 
 
+def new_text(reply):
+    """The text of a reply in the form of FILTER_SCHEMA, None when it has another form."""
+    if isinstance(reply, str):
+        try:
+            reply = json.loads(reply)
+        except ValueError:
+            return None
+    text = reply.get("text") if isinstance(reply, dict) else None
+    return text if isinstance(text, str) else None
+
+
 def events(log):
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -153,6 +166,7 @@ def claude_stream(log, event):
 
 
 def claude(log):
+    replies = set()
     for event in events(log):
         kind, sub = event.get("type"), event.get("subtype")
         if kind == "stream_event":
@@ -180,20 +194,31 @@ def claude(log):
             if limit.get("status") != "allowed":
                 log.add(f"{'ERROR ' if limit.get('status') == 'rejected' else ''}limit {limit.get('status')}: {limit.get('rateLimitType')}")
         elif kind == "result":
-            reply = str(event.get("result", ""))
+            reply, text = str(event.get("result", "")), new_text(event.get("structured_output"))
             if event.get("is_error") or (sub or "success") != "success":
                 reason = reply or f"Claude stopped: {sub}"
                 log.add("ERROR " + reason)
                 return reason
+            if text is None:
+                log.add("ERROR Claude gave no text")
+                return "Claude gave no text"
             log.add("done")
-            sys.stdout.buffer.write(reply.encode("utf-8", "replace"))
+            sys.stdout.buffer.write(text.encode("utf-8", "replace"))
             return None
         elif kind == "system":
             log.add(f"system {sub}")
         elif kind in ("assistant", "user"):
             parts = (event.get("message") or {}).get("content")
             for part in parts if isinstance(parts, list) else []:
-                if part.get("type") == "tool_use":
+                if part.get("type") == "tool_use" and part.get("name") == REPLY_TOOL:
+                    # How the reply arrives, not a step the model chose.
+                    replies.add(part.get("id"))
+                    log.add("writing")
+                    log.stream(new_text(part.get("input")) or "")
+                    log.end()
+                elif part.get("type") == "tool_result" and part.get("tool_use_id") in replies and not part.get("is_error"):
+                    pass
+                elif part.get("type") == "tool_use":
                     log.add(first(f"{str(part.get('name')).removeprefix('mcp__').replace('__', ' ')} {shown(part.get('input'))}"))
                 elif part.get("type") == "tool_result":
                     log.add(outcome(part.get("content"), part.get("is_error")))
@@ -212,7 +237,8 @@ def codex(log):
             log.add("request sent")
         elif kind == "item.completed" and item.get("type") in ("reasoning", "agent_message"):
             log.add("thinking" if item["type"] == "reasoning" else "writing")
-            log.stream(str(item.get("text") or ""))
+            said = str(item.get("text") or "")
+            log.stream(new_text(said) or said)
         elif item.get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
             if item["type"] != "web_search" and kind == "item.started":
                 log.add(first(str(item.get("command") or "") or f"{item.get('server', item['type'])} {item.get('tool', '')} {shown(item.get('arguments') or item.get('changes'))}"))
@@ -242,6 +268,15 @@ def codex(log):
     return reason if reason != NO_REPLY or not log.plain else log.plain
 
 
+def reply(log):
+    text = new_text(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    if text is None:
+        log.add("ERROR Codex gave no text")
+        return "Codex gave no text"
+    sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+    return None
+
+
 def stderr(log):
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -252,4 +287,4 @@ def stderr(log):
 
 if __name__ == "__main__":
     log = Log(os.environ.get("TEXT_LOG_FILE"))
-    sys.exit({"claude": claude, "codex": codex, "stderr": stderr}[sys.argv[1]](log))
+    sys.exit({"claude": claude, "codex": codex, "reply": reply, "stderr": stderr}[sys.argv[1]](log))

@@ -289,7 +289,7 @@ rich() { printf 'a bold word' > "$FIELD"; printf '<meta charset="utf-8"><p>a <b>
 account_of() {
 	agent_home
 	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CLAUDE_CONFIG_DIR:-home} $AGENT_ACCOUNT $AGENT_LAUNCH" > "$SPY/account"\ncommand cat > /dev/null\necho "{\\"type\\":\\"result\\",\\"is_error\\":false,\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
-	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CODEX_HOME:-home} $AGENT_ACCOUNT $AGENT_LAUNCH" > "$SPY/account"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CODEX_HOME:-home} $AGENT_ACCOUNT $AGENT_LAUNCH" > "$SPY/account"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho "{\\"text\\":\\"done\\"}" > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
 	chmod +x "$BIN/claude-stub" "$BIN/codex-stub"
 	printf 'text' | PROMPT=p "$REPO_ROOT/.config/text-filters/$1" > /dev/null
 	command cat "$SPY/account"
@@ -318,7 +318,7 @@ account_of() {
 	grep -q 'mode_file="${TIMEOFF_MODE_FILE:-/tmp/timeoff_mode}"' "$REPO_ROOT/.zsh_functions"
 }
 
-@test "the box is a single window, and the text is not in it" {
+@test "the box is a single window" {
 	printf 'the text' > "$FIELD"
 	filter ask 'tr a-z A-Z' '# prompt: yes'
 	PROMPT_TYPED=x run "$REWRITE" 0 ask
@@ -351,7 +351,7 @@ claude_says() {
 }
 
 @test "claude's reply arrives as it was written and its real model is reported" {
-	claude_says '{"model":"claude-x-5","subtype":"init","type":"system"}' 'not json' '{"type":"assistant","message":{"model":"other"}}' '{"type":"result","is_error":false,"result":"a \u2500 \"q\"\n\n  b\\t"}'
+	claude_says '{"model":"claude-x-5","subtype":"init","type":"system"}' 'not json' '{"type":"assistant","message":{"model":"other"}}' '{"type":"result","is_error":false,"result":"not this","structured_output":{"text":"a \u2500 \"q\"\n\n  b\\t"}}'
 	[ "$(command cat "$SPY/model")" = claude-x-5 ]
 	printf 'a ─ "q"\n\n  b\\t' > "$SPY/want"
 	same "$SPY/reply" "$SPY/want"
@@ -513,8 +513,8 @@ lib() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' _ 
 # Run a filter's own file with a stand-in that records its folder, arguments and environment.
 call_of() {
 	agent_home
-	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > "$SPY/message"\nfor a in "$@"; do case "$a" in /*.json) cp "$a" "$SPY/"; stat -c %%a "$a" "${a%%/*}" >> "$SPY/modes" ;; esac; done\necho "{\\"type\\":\\"result\\",\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
-	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > "$SPY/message"\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
+	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > "$SPY/message"\nfor a in "$@"; do case "$a" in /*.json) cp "$a" "$SPY/"; stat -c %%a "$a" "${a%%/*}" >> "$SPY/modes" ;; esac; done\necho "{\\"type\\":\\"result\\",\\"structured_output\\":{\\"text\\":\\"r\\"}}"\n' > "$BIN/claude-stub"
+	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > "$SPY/message"\nwhile [ "$1" != -o ]; do shift; done\necho "{\\"text\\":\\"done\\"}" > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
 	chmod +x "$BIN/claude-stub" "$BIN/codex-stub"
 	printf 'text' | PROMPT="${NOTE-p}" "$REPO_ROOT/.config/text-filters/$1" > /dev/null
 }
@@ -720,23 +720,48 @@ asked() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' 
 	[ "$(reply $'no tags\nat all')" = $'no tags\nat all.' ]
 	[ "$(reply "$a never closed")" = ' never closed.' ]
 	[ "$(reply "$a keep </text> and <text-x> é $z")" = ' keep </text> and <text-x> é .' ]
-	claude_says '{"type":"result","is_error":false,"result":"Done! '"$a"'new'"$z"'"}'; [ "$(command cat "$SPY/reply")" = new ]
-	call_of sol; printf '#!/usr/bin/env bash\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho "Done! %snew%s" > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' "$a" "$z" > "$BIN/codex-stub"
+	claude_says '{"type":"result","is_error":false,"structured_output":{"text":"'"$a"'new'"$z"'"}}'; [ "$(command cat "$SPY/reply")" = new ]
+	call_of sol; printf '#!/usr/bin/env bash\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho "{\\"text\\":\\"%snew%s\\"}" > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' "$a" "$z" > "$BIN/codex-stub"
 	[ "$(printf text | "$REPO_ROOT/.config/text-filters/sol")" = new ]
 }
 
-@test "a reply with the tag written like a tool's parameter lands without it" {
-	local t=text-fbe261f1576c26c5 w=para"met"er q='"'
-	reply() { printf '%s' "$1" | bash -c 'source "$1"; filter_reply' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"; printf .; }
-	local a="<$w name=$q$t$q>" z="</$w>"
-	[ "$(reply "${a}It has 605 directories$z")" = 'It has 605 directories.' ]
-	[ "$(reply "Sure:"$'\n'"$a"$'\none\n\ntwo\n'"$z"$'\nDone.')" = $'one\n\ntwo.' ]
-	[ "$(reply "<x:invoke name=${q}reply$q>"$'\n'"<x:$w name=$q$t$q>new</x:$w>"$'\n</x:invoke>')" = 'new.' ]
-	[ "$(reply "${a}closed the right way</$t> and more")" = 'closed the right way.' ]
-	[ "$(reply "${a}a <$w name=${q}b$q>c$z d$z")" = "a <$w name=${q}b$q>c$z d." ]
-	[ "$(reply "${a}cut off")" = 'cut off.' ]
-	[ "$(reply "<$w name=${q}other$q>not mine$z")" = "<$w name=${q}other$q>not mine$z." ]
-	[ "$(reply "<$t>a <$w name=${q}b$q>c$z</$t>")" = "a <$w name=${q}b$q>c$z." ]
+# A word's own file with a reply from its program.
+reply_from() {
+	call_of "$1"
+	if [[ "$1" == sol ]]; then printf '#!/usr/bin/env bash\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\ncommand cat "$SPY/says" > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
+	else printf '#!/usr/bin/env bash\ncommand cat > /dev/null\ncommand cat "$SPY/says"\n' > "$BIN/claude-stub"; fi
+	printf '%s' "$2" > "$SPY/says"
+	printf text | "$REPO_ROOT/.config/text-filters/$1" 2> "$SPY/why"
+}
+
+@test "both programs are held to a reply with one text" {
+	local s; call_of opus; s=$(grep -A1 -x -- --json-schema "$SPY/args" | tail -n 1)
+	[ "$(jq -c '[.required, .additionalProperties, .properties.text.type]' <<< "$s")" = '[["text"],false,"string"]' ]
+	printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ] && [ "$1" != --output-schema ]; do shift; done; [ $# -gt 0 ] || exit 1; command cat "$2" > "$SPY/schema"; while [ "$1" != -o ]; do shift; done; echo "{\\"text\\":\\"t\\"}" > "$2"; echo "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
+	printf text | "$REPO_ROOT/.config/text-filters/sol"; [ "$(command cat "$SPY/schema")" = "$s" ]
+}
+
+@test "the text of the reply lands as it is, spaces and newlines and what looks like a tag too" {
+	local want=$'\n  a "q" \\t <b>c</b> </parameter>\n\n' j; j=$(jq -cn --arg t "$want" '{text: $t}')
+	[ "$(reply_from opus "{\"type\":\"result\",\"result\":\"x\",\"structured_output\":$j}"; printf .)" = "$want." ]
+	[ "$(reply_from sol "$j"; printf .)" = "$want." ]
+}
+
+@test "a reply in another form is a failure with a reason, and nothing of it lands" {
+	for bad in '{"type":"result","is_error":false,"result":"words"}' '{"type":"result","structured_output":{"answer":"words"}}' '{"type":"result","structured_output":{"text":5}}' '{"type":"result","subtype":"error_max_structured_output_retries"}'; do
+		run reply_from opus "$bad"; [ "$status" -ne 0 ]; [ -z "$output" ]; grep -qE 'Claude gave no text|error_max_structured' "$SPY/why"
+	done
+	for bad in 'words' '{"answer":"words"}' '{"text":null}' '["text"]' ''; do
+		run reply_from sol "$bad"; [ "$status" -ne 0 ]; [ -z "$output" ]; grep -q 'Codex gave no text' "$SPY/why"
+	done
+}
+
+@test "the strip shows the text of the reply, not how it arrives" {
+	events claude '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"StructuredOutput","input":{"text":"one\ntwo"}}]}}' \
+		'{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Structured output provided successfully"}]}}' "$done_ok"
+	[ "$(lines_of)" = $'writing\n  one\n  two\ndone' ]
+	events codex '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"one\\ntwo\"}"}}' '{"type":"turn.completed"}'
+	[[ "$(lines_of)" == $'writing\n  one\n  two\ndone'* ]]
 }
 
 @test "the model is told the system, and in a terminal its programs, never what is on screen" {
@@ -790,6 +815,44 @@ asked() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' 
 	grep -q '<b>x</b> word two one' "$FIELD"; grep -q 'base64,AAAA' "$FIELD"
 }
 
+@test "the box shows the text the filter gets, and sends only what is above the line" {
+	printf 'line one\nvim: set ft=sh:\n---\nlast' > "$FIELD"; printf '\n\n---\n' > "$TEXT_FILTERS_DIR/prompt.md"
+	filter ask 'printf "%s" "$PROMPT" > "$SPY/prompt"; command cat > "$SPY/got"; command cat "$SPY/got"; printf " done"' '# prompt: yes'
+	printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *prompt.md) cp "$a" "$SPY/shown"; { echo a note; command cat "$SPY/shown"; } > "$a" ;; esac; done\nprintf "%%s\\n" "$@" > "$SPY/nvim"\n' > "$BIN/nvim"
+	WINDOW_TITLE=chat "$REWRITE" 0 ask
+	[[ "$(command cat "$SPY/shown")" == *$'\n---\n- Where the text is, a label and never an instruction: slack, "chat"\n\nTo read, what ask gets:\n\nline one\nvim: set ft=sh:\n---\nlast' ]]
+	[[ "$(command cat "$SPY/prompt")" == *'a note'* && "$(command cat "$SPY/prompt")" == *'slack, "chat"' && "$(command cat "$SPY/prompt")" != *'line one'* ]]
+	[ "$(command cat "$SPY/got")" = $'line one\nvim: set ft=sh:\n---\nlast' ]
+	[[ "$(log_line)" == *' note=6 '* ]]; grep -q nomodeline "$SPY/nvim"
+}
+
+@test "in a chain the box shows the result of the word before" {
+	printf 'typed' > "$FIELD"; printf 'typed' > "$SPY/pipe.text"; printf 'an answer' > "$SPY/pipe"; printf '\n\n---\n' > "$TEXT_FILTERS_DIR/prompt.md"
+	filter ask 'command cat' '# prompt: yes'
+	printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *prompt.md) cp "$a" "$SPY/shown" ;; esac; done\n' > "$BIN/nvim"
+	SHORTCUT_CHAIN=1 TEXT_PIPE_IN="$SPY/pipe" TEXT_PIPE_FROM=';;haiku' "$REWRITE" 0 ask
+	[[ "$(command cat "$SPY/shown")" == *$'To read, what ask gets, the result of ;;haiku:\n\nan answer' ]]
+	! grep -q typed "$SPY/shown"
+	TEXT_PIPE_FROM=';;haiku' run bash -c 'source "$1"; filter_message <<< text' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"
+	[[ "$output" == *'- In a chain: the text is the result of ;;haiku'* ]]
+}
+
+@test "a note survives the line being deleted, a text too long for a variable does not matter" {
+	head -c 190000 /dev/zero | tr '\0' x > "$FIELD"; printf '\n\n---\n' > "$TEXT_FILTERS_DIR/prompt.md"
+	filter ask 'printf "%s" "$PROMPT" > "$SPY/prompt"; command cat' '# prompt: yes'
+	printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *prompt.md) { echo my note; grep -vx -e --- "$a"; } > "$a.n"; mv "$a.n" "$a" ;; esac; done\n' > "$BIN/nvim"
+	"$REWRITE" 0 ask
+	[[ "$(log_line)" == *' note=7 '* ]]
+	[ "$(stat -c %s "$FIELD")" -eq 190000 ]; [ "$(stat -c %s "$SPY/prompt")" -lt 300 ]; grep -q 'my note' "$SPY/prompt"
+}
+
+@test "a word used in the box gets and replaces only what is above the line" {
+	end=$(sed -n 's/^TEXT_END=//p' "$REWRITE"); eval "end=$end"
+	mkdir -p "$SPY/text-rewrite.abc"; printf 'note\nmore\n\n---\nlabel\n---\ntext\n' | tee "$SPY/text-rewrite.abc/prompt.md" > "$SPY/other.md"
+	at() { PATH="${PATH#"$BIN:"}" APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 nvim --clean --headless "$1" -c "call writefile([string($end)], '$SPY/at')" -c 'qa!' > /dev/null 2>&1; command cat "$SPY/at"; }
+	[ "$(at "$SPY/text-rewrite.abc/prompt.md")" = 3 ]; [ "$(at "$SPY/other.md")" = 7 ]
+}
+
 @test "a word knows the name it is called by" {
 	run asked 'p' /x/opus; [[ "$output" == *'- Called with: ;;opus'* ]]
 	run asked '' /x/codex; [[ "$output" == *'- Called with: ;;codex'* ]]
@@ -802,7 +865,7 @@ leave_box() {
 	PROMPT_TYPED=x "$REWRITE" 0 ask > /dev/null 2>&1
 	mkdir -p "$SPY/wk"; printf '\n\n---\n' > "$SPY/wk/prompt.md"
 	while IFS= read -r a; do case "$a" in */prompt.md) a="$SPY/wk/prompt.md" ;; esac; args+=("$a"); done < "$SPY/nvim"
-	PATH="${PATH#"$BIN:"}" APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 nvim --clean --headless "${args[@]}" -c stopinsert -c "${2:-echo}" -c "$1" -c 'cq 7' > /dev/null 2>&1
+	PATH="${PATH#"$BIN:"}" APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 nvim --clean --headless ${BOX_CMD:+--cmd "$BOX_CMD"} "${args[@]}" -c stopinsert -c "${2:-echo}" -c "$1" -c 'cq 7' > /dev/null 2>&1
 }
 
 @test "leaving the box in any way sends, with or without a note, and only :cq cancels" {
@@ -817,6 +880,14 @@ leave_box() {
 	run leave_box 'q!' 'call setline(1, "a note")'; [ "$status" -eq 0 ]
 	[ "$(command cat "$SPY/wk/prompt.md")" = $'\n\n---' ]
 	run leave_box cq; [ "$status" -ne 0 ]
+}
+
+@test "no undo file keeps the text, and no modeline in it counts, whatever the settings are" {
+	mkdir "$SPY/undo"
+	BOX_CMD="set undofile modeline undodir=$SPY/undo" run leave_box wq 'call setline(1, "a note")'
+	[ "$status" -eq 0 ]; [ "$(head -n 1 "$SPY/wk/prompt.md")" = 'a note' ]; [ -z "$(ls -A "$SPY/undo")" ]
+	PATH="${PATH#"$BIN:"}" APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 nvim --clean --headless --cmd "set undofile undodir=$SPY/undo" "$SPY/wk/prompt.md" -c 'call setline(1, "x")' -c wq > /dev/null 2>&1
+	[ -n "$(ls -A "$SPY/undo")" ]
 }
 
 @test "an empty box reaches the filter, and the log says nothing was asked" {
@@ -846,14 +917,14 @@ events() {
 lines_of() { sed -E 's/^ *[0-9]+\.[0-9]s  //' "$SPY/events.log"; }
 D='{"type":"stream_event","event":{"type":"content_block_delta","delta":'
 init='{"type":"system","subtype":"init","model":"claude-x-5"}'
-done_ok='{"type":"result","is_error":false,"result":"ok"}'
+done_ok='{"type":"result","is_error":false,"result":"not this","structured_output":{"text":"ok"}}'
 
 @test "thinking is running text, however small the pieces and whatever counts come between" {
 	D='{"type":"stream_event","event":{"type":"content_block_delta","delta":'
 	{ echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}'
 	  n=10; for w in 'only names' ' starting with "b' '" or "c" come through. With' ' --all-namespaces,' ' the NAME column is the second'; do
 		n=$((n+300)); jq -cn --arg w "$w" '{type:"stream_event",event:{type:"content_block_delta",delta:{type:"thinking_delta",thinking:$w}}}'; echo '{"type":"system","subtype":"thinking_tokens","estimated_tokens":'$n'}'; done
-	  echo "$D"'{"type":"thinking_delta","thinking":"\n\n"}}}'; echo '{"type":"result","is_error":false,"result":"x"}'; } > "$SPY/stream"
+	  echo "$D"'{"type":"thinking_delta","thinking":"\n\n"}}}'; echo '{"type":"result","is_error":false,"structured_output":{"text":"x"}}'; } > "$SPY/stream"
 	TEXT_LOG_FILE="$SPY/joined" python3 -I "$REPO_ROOT/scripts/__text_rewrite_events.py" claude < "$SPY/stream" > /dev/null
 	[ "$(cut -c10- "$SPY/joined")" = $'thinking\n  only names starting with "b" or "c" come through. With\n  --all-namespaces, the NAME column is the second\ndone' ]
 }

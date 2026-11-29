@@ -120,6 +120,13 @@ rewriter() {
 	[ -z "$(command ls -A "$XDG_RUNTIME_DIR")" ]
 }
 
+@test "a word in a pipe knows whose result it gets, the others get nobody's" {
+	printf text > "$SPY/field"
+	for w in x y z; do rewriter "$w"; sed -i '2a echo "${TEXT_PIPE_FROM-nobody}" >> "'"$SPY"'/from"' "$BIN/$w/__text_rewrite.sh"; done
+	"$CHAIN" 0 ';;x;;y;;a;;z'
+	[ "$(command cat "$SPY/from")" = $'nobody\n;;x\nnobody' ]
+}
+
 @test "a word that adds needs the text in the field, so the one before it lands" {
 	printf text > "$SPY/field"; rewriter x; rewriter y
 	"$CHAIN" 0 ';;x;;a;;y'

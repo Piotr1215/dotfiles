@@ -20,4 +20,4 @@ filter_message | (cd "$(filter_folder "$work/empty")" && filter_clean_env \
     "${CLAUDE_BIN:-$HOME/.local/bin/claude}" \
     -p --agents "$(command cat "$work/agent.json")" --agent text-rewrite --model "$model" --effort "$effort" \
     --setting-sources "" --settings "$work/settings.json" --mcp-config "$work/mcp.json" --permission-mode auto --no-session-persistence \
-    --output-format stream-json --verbose --include-partial-messages --thinking-display summarized) | filter_events claude | filter_reply
+    --json-schema "$FILTER_SCHEMA" --output-format stream-json --verbose --include-partial-messages --thinking-display summarized) | filter_events claude | filter_reply
