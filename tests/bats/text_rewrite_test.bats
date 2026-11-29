@@ -783,6 +783,21 @@ D='{"type":"stream_event","event":{"type":"content_block_delta","delta":'
 init='{"type":"system","subtype":"init","model":"claude-x-5"}'
 done_ok='{"type":"result","is_error":false,"result":"ok"}'
 
+@test "thinking is running text, however small the pieces and whatever counts come between" {
+	D='{"type":"stream_event","event":{"type":"content_block_delta","delta":'
+	{ echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}'
+	  n=10; for w in 'only names' ' starting with "b' '" or "c" come through. With' ' --all-namespaces,' ' the NAME column is the second'; do
+		n=$((n+300)); jq -cn --arg w "$w" '{type:"stream_event",event:{type:"content_block_delta",delta:{type:"thinking_delta",thinking:$w}}}'; echo '{"type":"system","subtype":"thinking_tokens","estimated_tokens":'$n'}'; done
+	  echo "$D"'{"type":"thinking_delta","thinking":"\n\n"}}}'; echo '{"type":"result","is_error":false,"result":"x"}'; } > "$SPY/stream"
+	TEXT_LOG_FILE="$SPY/joined" python3 -I "$REPO_ROOT/scripts/__text_rewrite_events.py" claude < "$SPY/stream" > /dev/null
+	[ "$(cut -c10- "$SPY/joined")" = $'thinking\n  only names starting with "b" or "c" come through. With\n  --all-namespaces, the NAME column is the second\ndone' ]
+}
+
+@test "the person's own deny list is not an error, every other line on stderr shows" {
+	printf 'Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai X, claude.ai Y\nsomething broke\n' | TEXT_LOG_FILE="$SPY/err" python3 -I "$REPO_ROOT/scripts/__text_rewrite_events.py" stderr
+	[ "$(cut -c10- "$SPY/err")" = '! something broke' ]
+}
+
 @test "claude's stream is logged as it happens: connected, thinking, writing, the text, the tokens" {
 	events claude "$init" '{"type":"system","subtype":"status","status":"requesting"}' \
 		'{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":800,"cache_read_input_tokens":53}}}}' \

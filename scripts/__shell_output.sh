@@ -1,33 +1,44 @@
 #!/usr/bin/env bash
 # PROJECT: value-picker
-# ";;shell ": asks for a shell command and puts what it prints where the word was.
-# "how many of these are folders ;;shell;;sol " adds a listing to the text, and the
-# next word answers with it.
+# ";;shell ": the person's own zsh in the centred Alacritty popup, in the folder of the
+# shell, the agent or the Neovim that has the keyboard, else in the home folder. It is
+# a regular shell: history, completion, aliases, snippets, full-screen programs.
 #
-# The command runs in the person's own zsh, with their aliases, in the folder of the
-# shell, the agent or the Neovim that has the keyboard, else in the home folder. It
-# gets no input, no terminal and a minute. Its errors are part of what lands, so a
-# word after it can say why something fails.
+# Leaving it (Ctrl+D, exit) puts the last command, what it printed and its exit code
+# where the word was. "what is wrong here ;;shell;;sol " hands that to the next word.
+# When nothing lands (no command was run, the window was closed, too much output), the
+# word stays as typed and a chain (SHORTCUT_CHAIN) stops.
 #
-# When nothing lands (Esc, no output, too much of it), the word stays as typed and a
-# chain (SHORTCUT_CHAIN) stops.
+# The shell runs under script(1), which records the terminal. preexec and precmd write
+# a marker around every command, with a random name, so no output can pass for one.
 #
 # Usage: __shell_output.sh <chars to erase>
+#        __shell_output.sh --inside <work dir> <folder>   (the popup calls this)
 set -eo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/__lib_rofi_theme.sh
-source "$SCRIPT_DIR/__lib_rofi_theme.sh"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "$SELF")"
+
+# The popup's side. Closing the window ends this script before it can say "left".
+if [[ "${1:-}" == --inside ]]; then
+    work="$2" zsh="$(command -v zsh)"
+    cd "$3"
+    SHELL=/bin/sh ZDOTDIR="$work/zdot" script -q -f -c "SHELL='$zsh' exec '$zsh' -i" "$work/log" || true
+    printf left > "$work/status"
+    exit 0
+fi
+
 # shellcheck source=scripts/__lib_clipboard.sh
 source "$SCRIPT_DIR/__lib_clipboard.sh"
 # shellcheck source=scripts/__lib_focus.sh
 source "$SCRIPT_DIR/__lib_focus.sh"
+# shellcheck source=scripts/__lib_alacritty_popup.sh
+source "$SCRIPT_DIR/__lib_alacritty_popup.sh"
 
 # AutoKey keeps the TMUX and TMUX_PANE of the shell that restarted it.
 unset TMUX TMUX_PANE
 
 MAX_BYTES=100000
-LIMIT="${SHELL_OUTPUT_LIMIT:-60}"
 
 # Leave with nothing pasted. Only a chain tells that from a result.
 land_nothing() {
@@ -46,40 +57,67 @@ focused_folder() {
     readlink "/proc/$pid/cwd"
 }
 
-# Run the command of $SHELL_COMMAND as typed at the prompt: an eval, because zsh
-# expands aliases when it reads a line. What zsh says while it starts is dropped.
-run_command() {
-    # shellcheck disable=SC2016  # zsh expands it, not this script
-    (cd "$1" && timeout "$LIMIT" zsh -ic 'exec 2>&1; eval "$SHELL_COMMAND"' < /dev/null 2> /dev/null)
+# The person's startup files, then the markers. TMUX is set but empty while they load,
+# which keeps the tmuxinator autostart in .zshrc out of this window.
+write_startup() {
+    mkdir -p "$1/zdot"
+    printf '__shell_mark=%s\n' "$2" > "$1/zdot/.zshrc"
+    command cat >> "$1/zdot/.zshrc" <<'ZSH'
+ZDOTDIR="$HOME"
+TMUX=''
+[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"
+[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
+unset TMUX
+unsetopt PROMPT_SP PROMPT_CR
+__shell_started() { printf '\e]7373;%s;start;%s\a' "$__shell_mark" "$(print -rn -- "$1" | command base64 -w0)"; }
+__shell_ended() { printf '\e]7373;%s;end;%s\a' "$__shell_mark" "$?"; }
+preexec_functions+=(__shell_started)
+precmd_functions=(__shell_ended $precmd_functions)
+print -P '%F{8}Ctrl+D puts the last command, its output and exit code where the word was. Closing the window cancels.%f'
+ZSH
 }
 
-# No colours, no other control characters, no newline at the end.
-plain() { perl -0777 -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a\e]*(?:\a|\e\\)//g; s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\n+\z//'; }
+# The last finished command in the recording: the line, what it printed, its exit code.
+# No colours, no full-screen programs, and of a line drawn over itself the last state.
+last_command() {
+    MARK="$2" perl -0777 -MMIME::Base64 -ne '
+        my ($cmd, $out, $code);
+        while (/\e\]7373;$ENV{MARK};start;([A-Za-z0-9+\/=]*)\a((?:(?!\e\]7373;$ENV{MARK};).)*)\e\]7373;$ENV{MARK};end;(\d+)\a/sg) { ($cmd, $out, $code) = (decode_base64($1), $2, $3) }
+        exit 3 unless defined $cmd;
+        for ($out) {
+            s/\e\[\?(?:1049|1047|47)h.*?\e\[\?(?:1049|1047|47)l//sg;
+            s/\e\][^\a\e]*(?:\a|\e\\)//g; s/\e\[[0-9;:?<=>!]*[ -\/]*[@-~]//g; s/\e[()*+].//g; s/\e.//g;
+            s/\r+\n/\n/g; s/^[^\n]*\r(?=[^\n])//mg;
+            s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\n+\z//;
+        }
+        print "\$ $cmd\n", (length $out ? "$out\n" : ""), "exit code $code";
+    ' "$1"
+}
 
 window=$(focused_window) || land_nothing
 folder=$(focused_folder "$window") || folder=$HOME
 [[ -d "$folder" && -x "$folder" ]] || folder=$HOME
 
-rofi_theme 1000 1
-SHELL_COMMAND=$(rofi -dmenu -p shell -mesg "${folder/#"$HOME"/\~}" "${ROFI_THEME[@]}" -theme-str 'listview { enabled: false; }' < /dev/null) || land_nothing
-[[ "$SHELL_COMMAND" == *[![:space:]]* ]] || land_nothing
-export SHELL_COMMAND
-
 work=$(mktemp -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/shell-output.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-code=0
-run_command "$folder" > "$work/raw" || code=$?
-plain < "$work/raw" > "$work/out"
-(( code != 124 )) || land_nothing "Stopped after $LIMIT seconds: $SHELL_COMMAND"
-[[ -s "$work/out" ]] || land_nothing "It printed nothing (exit $code): $SHELL_COMMAND"
-(( $(stat -c %s "$work/out") <= MAX_BYTES )) || land_nothing "It printed over $((MAX_BYTES / 1000)) kB, nothing pasted: $SHELL_COMMAND"
+mark=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+write_startup "$work" "$mark"
+alacritty_popup shell-output "$SELF" --inside "$work" "$folder" || true
+[[ "$(command cat "$work/status" 2>/dev/null)" == left ]] || land_nothing
+last_command "$work/log" "$mark" > "$work/out" || land_nothing
+(( $(stat -c %s "$work/out") <= MAX_BYTES )) || land_nothing "It printed over $((MAX_BYTES / 1000)) kB, nothing pasted"
 # The space that closed the word, as after a picked value.
 printf ' ' >> "$work/out"
 
-# rofi hands the keyboard back a moment after it closes, and a key sent sooner is lost.
+# The keyboard goes back to the text. Elsewhere the result would land in the wrong place.
+timeout 2 xdotool windowactivate --sync "$window" 2>/dev/null || timeout 2 xdotool windowfocus "$window" 2>/dev/null || true
 for ((i = 0; i < 40; i++)); do
     [[ "$(focused_window)" != "$window" ]] || break
     sleep 0.025
 done
+if [[ "$(focused_window)" != "$window" ]]; then
+    xclip -selection clipboard < "$work/out" > /dev/null 2>&1
+    land_nothing "The window is not in front, the result is on the clipboard"
+fi
 erase_chars "${1:-0}"
 paste_file "$work/out"

@@ -25,6 +25,7 @@ import unicodedata
 STAMP = 9  # "  12.3s  "
 WIDTH = 78 - STAMP
 START = time.monotonic()
+BLOCKED = "Warning: claude.ai MCP servers blocked by enterprise policy"
 NO_REPLY = "Codex ended without a reply"
 
 
@@ -53,6 +54,7 @@ class Log:
     def __init__(self, path):
         self.file = open(path, "a", encoding="utf-8", errors="replace") if path else None
         self.text = self.plain = ""
+        self.counted, self.said = 0, False
 
     def put(self, line):
         if self.file:
@@ -70,6 +72,7 @@ class Log:
     def stream(self, piece):
         """Text as it comes: whole lines, and what fills one, right away."""
         self.text += piece
+        self.said = self.said or bool(piece.strip())
         while "\n" in self.text:
             line, self.text = self.text.split("\n", 1)
             self.wrap(clean(line), True)
@@ -80,7 +83,8 @@ class Log:
             self.put("  " + line[:at])
             line = line[at:].lstrip(" ")
         if whole:
-            self.put("  " + line)
+            if line.strip():
+                self.put("  " + line)
             return ""
         return line
 
@@ -135,6 +139,7 @@ def claude_stream(log, event):
         read = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
         log.add(f"the model reads {read} tokens")
     elif kind == "content_block_start":
+        log.said, log.counted = False, 0
         # A tool is logged with what it was asked, once that is known.
         if not str(part.get("type")).endswith("tool_use"):
             log.add({"text": "writing"}.get(part.get("type"), str(part.get("type"))))
@@ -161,7 +166,12 @@ def claude(log):
             if event.get("status") == "requesting":
                 log.add("request sent")
         elif kind == "system" and sub == "thinking_tokens":
-            log.add(f"thinking, about {event.get('estimated_tokens')} tokens")
+            # It comes with every few words. The words themselves show that it thinks, so
+            # a count is a line of its own only when there are none.
+            count = event.get("estimated_tokens") or 0
+            if not log.said and count >= log.counted + 250:
+                log.add(f"thinking, about {count} tokens")
+                log.counted = count
         elif kind == "system" and sub == "api_retry":
             log.add(f"ERROR retry {event.get('attempt')} of {event.get('max_retries')} in "
                     f"{(event.get('retry_delay_ms') or 0) / 1000:g}s: {event.get('error_status')} {event.get('error')}")
@@ -235,7 +245,8 @@ def codex(log):
 def stderr(log):
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        if line.strip():
+        # The person's own deny list at work, as ai_raw says in .zsh_aliases.
+        if line.strip() and not line.startswith(BLOCKED):
             log.add("! " + line)
 
 
