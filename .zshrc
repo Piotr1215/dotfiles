@@ -362,7 +362,7 @@ text-rewrite-load() {
 }
 zle -N text-rewrite-dump
 zle -N text-rewrite-load
-bindkey '^X^D' text-rewrite-dump          # Ctrl+X Ctrl+D: Writes the line out for ;;claude
+bindkey '^X^A' text-rewrite-dump          # Ctrl+X Ctrl+A: Writes the line out for ;;claude
 bindkey '^X^L' text-rewrite-load          # Ctrl+X Ctrl+L: Takes the rewritten line
 
 # A pipe alias binds only to the last command, so `a; b C` copies b alone.

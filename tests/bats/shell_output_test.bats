@@ -103,6 +103,13 @@ lands() { TYPED="$1" run "$SHELL_OUTPUT" "${2:-0}" 3>&-; [ "$status" -eq 0 ]; [ 
 	unset SHORTCUT_CHAIN; TYPED='' run "$SHELL_OUTPUT" 7 3>&-; [ "$status" -eq 0 ]
 }
 
+@test "in a pipe it is passed on as it is: nothing is typed, erased or put on the clipboard" {
+	TYPED='echo hi' SHORTCUT_CHAIN=1 TEXT_PIPE_OUT="$SPY/pipe" run "$SHELL_OUTPUT" 0 3>&-; [ "$status" -eq 0 ]
+	[ "$(command cat "$SPY/pipe")" = $'$ echo hi\nhi\nexit code 0' ]; [ "$(stat -c %s "$SPY/pipe")" -eq 24 ]
+	[ ! -e "$SPY/pasted" ]; [ -z "$(grep '^key' "$SPY/keys")" ]; grep -q windowactivate "$SPY/keys"
+	TYPED='' SHORTCUT_CHAIN=1 TEXT_PIPE_OUT="$SPY/none" run "$SHELL_OUTPUT" 0 3>&-; [ "$status" -eq 130 ]; [ ! -e "$SPY/none" ]
+}
+
 @test "with another window in front the result goes to the clipboard, not into it" {
 	printf '#!/usr/bin/env bash\necho "$*" >> "$SPY/keys"\n[ "$1" != getactivewindow ] || { [ -e "$SPY/alacritty" ] && echo 99 || echo 42; }\n' > "$BIN/xdotool"
 	TYPED='echo hi' SHORTCUT_CHAIN=1 run "$SHELL_OUTPUT" 7 3>&-; [ "$status" -eq 130 ]

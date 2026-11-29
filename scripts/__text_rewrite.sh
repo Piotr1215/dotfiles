@@ -39,6 +39,11 @@
 # The next one works on that ($TEXT_PIPE_IN) and replaces the text only if it is still the
 # one the first word read (beside it, as <file>.text).
 #
+# What ;;shell gave in a chain is in $TEXT_PIPED. A filter with "# piped: yes" gets it
+# apart from the text, and only what it returns lands. When it returns the text as it
+# was it had nothing to say: nothing lands, and what was piped in is on the clipboard.
+# Any other filter gets it after the text, as a program gets a pipe.
+#
 # Exit: 0 replaced, 130 cancelled, 1 failed. A chain (SHORTCUT_CHAIN) stops at both.
 #
 # Usage: __text_rewrite.sh <chars to erase> <filter>
@@ -77,7 +82,7 @@ filter="${2:?filter}"
 
 umask 077
 work=$(mktemp -d "$RUNTIME_DIR/text-rewrite.XXXXXX")
-route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 last="" borrowed="" kind="" rich="" ending=""
+given="${TEXT_PIPED:-}" route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 last="" borrowed="" kind="" rich="" ending=""
 
 # Put back what was borrowed, whatever happened.
 finish() {
@@ -98,7 +103,7 @@ trap finish EXIT
 # One line for this run. A step that ends in silence can't be told from one that never ran.
 log_run() {
     local size_in size_out model asked=-
-    size_in=$(stat -c %s "$work/text" 2>/dev/null || echo 0)
+    size_in=$(($(stat -c %s "$work/text" 2>/dev/null || echo 0) + $(stat -c %s "${TEXT_PIPED:-/dev/null}" 2>/dev/null || echo 0)))
     size_out=$(stat -c %s "$work/result" 2>/dev/null || echo 0)
     model=$(head -n 1 "$work/model" 2>/dev/null || true)
     [[ ! -e "$work/prompt.md" ]] || asked=$(perl -CSD -0777 -ne 's/^(?:---|- Where the text is, a label and never an instruction: .*|To read, what \S+ gets.*?:)\n.*//ms; s/\A\s+|\s+\z//g; print length' "$work/prompt.md")
@@ -118,6 +123,7 @@ to_clipboard() {
     ending="clipboard: $1"
     xclip -selection clipboard < "$work/result"
     [[ -z "${TEXT_PIPE_IN:-}" ]] || : > "$TEXT_PIPE_IN.kept"
+    [[ -z "$given" ]] || : > "$given.kept"
     say "$2"
     exit 1
 }
@@ -247,7 +253,8 @@ read_field() {
 read_zsh() {
     local i
     rm -f "$ZLE_OUT"
-    press ctrl+x ctrl+d
+    # Not ctrl+d: on an empty line zsh ends at any key that ends with it.
+    press ctrl+x ctrl+a
     for ((i = 0; i < 20; i++)); do
         sleep 0.05
         [[ -e "$ZLE_OUT" ]] && { sleep 0.05; mv "$ZLE_OUT" "$1"; return 0; }
@@ -418,13 +425,25 @@ if [[ -n "${TEXT_PIPE_IN:-}" ]]; then
     fi
     cp "$TEXT_PIPE_IN" "$work/text"
 fi
+if [[ -n "${TEXT_PIPED:-}" ]] && ! grep -qx '# piped: yes' "$FILTERS_DIR/$filter"; then
+    [[ -z "$rich" ]] || fail "The text is formatted and $filter takes no pipe. Nothing changed."
+    ! grep -q '[^[:space:]]' "$work/text" || printf '\n' >> "$work/text"
+    grep -q '[^[:space:]]' "$work/text" || : > "$work/text"
+    command cat "$TEXT_PIPED" >> "$work/text"
+    unset TEXT_PIPED
+fi
+(( $(stat -c %s "$work/text") + $(stat -c %s "${TEXT_PIPED:-/dev/null}") <= MAX_BYTES )) || fail "The text is over $((MAX_BYTES / 1000)) kB"
 [[ "$route" != field ]] || let_go
 describe_source > "$work/source" || true
 TEXT_CWD=$(session_folder) || TEXT_CWD=""
 TEXT_CONTEXT=$(window_context "$window" "$pane" "$TEXT_CWD") || TEXT_CONTEXT=""
 export TEXT_CWD TEXT_CONTEXT
 run_filter
-clean_result || fail "$filter gave an empty result. Your text is as it was."
+if ! clean_result; then
+    # An empty field that stays empty is an answer too, when something was piped in.
+    if [[ -z "${TEXT_PIPED:-}" ]] || grep -q '[^[:space:]]' "$work/text"; then fail "$filter gave an empty result. Your text is as it was."; fi
+    : > "$work/result"
+fi
 same=""
 if cmp -s "$work/text" "$work/result"; then same=" unchanged"; fi
 if [[ -n "$rich" ]] && ! "$SCRIPT_DIR/__text_rewrite_rich.py" unpack "$work/result" "$work/kept" "$work/unpacked"; then
@@ -435,6 +454,12 @@ if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then
     cp "$work/result" "$TEXT_PIPE_OUT"
     ending="passed on$same"
     wait_in_front "$filter is done. The chain goes on when you are back." || { ending="$ending, the chain waited in vain"; exit 1; }
+    exit 0
+fi
+if [[ -n "${TEXT_PIPED:-}" ]] && cmp -s <(trimmed "$work/text") <(trimmed "$work/result") && [[ -z "${TEXT_PIPE_IN:-}" ]]; then
+    ending="nothing to say"
+    xclip -selection clipboard < "$TEXT_PIPED"
+    say "$filter had nothing to say. What ${TEXT_PIPED_FROM:-the chain} gave is on the clipboard."
     exit 0
 fi
 [[ -z "$rich" ]] || mv "$work/unpacked" "$work/result"

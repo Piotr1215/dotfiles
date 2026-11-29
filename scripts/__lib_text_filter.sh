@@ -8,7 +8,7 @@
 # Functions:
 #   filter_model     tell the box which model is at work
 #   filter_events    log what the model does, and the reply from Claude's event stream
-#   filter_message   the note, the label and the text, as the agent gets them
+#   filter_message   the note, the label, the text and what was piped in, as the agent gets them
 #   filter_reply     the new text without the tags, if they came back
 #   filter_folder    the folder to work in: the session's, else the one given
 #   filter_work      a private folder for this call
@@ -35,22 +35,25 @@ filter_model() { [[ -z "${TEXT_MODEL_FILE:-}" ]] || printf '%s\n' "$1" > "$TEXT_
 # also comes as a result, so it must not be taken for the new text.
 filter_events() { python3 -I "$FILTER_SCRIPTS/__text_rewrite_events.py" "$1"; }
 
-# What is metadata, what is the note and what is the text, each between its own tags,
-# and nothing else: the agent works out the rest. The text's tag is random for each
-# call, so nothing in the text can close it.
+# What is metadata, what is the note, what is the text and what was piped in, each
+# between its own tags, and nothing else: the agent works out the rest. The tags of the
+# last two are random for each call, so nothing in them can close them.
 filter_message() {
-    local tag
-    tag="text-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+    local id tag
+    id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    tag="text-$id"
     printf '<metadata>\n- Called with: ;;%s\n' "${0##*/}"
     [[ -z "$FILTER_LABEL" ]] || printf '%s\n' "$FILTER_LABEL"
     [[ "${TEXT_KIND:-plain}" != html ]] || printf '%s\n' '- Format: HTML from a rich text editor. The new text is HTML too, with the tags, links and attributes of everything that stays, and each <img data-keep="..."> exactly once.'
     [[ -z "${TEXT_PIPE_FROM:-}" ]] || printf -- '- In a chain: the text is the result of %s\n' "$TEXT_PIPE_FROM"
+    [[ -z "${TEXT_PIPED:-}" ]] || printf -- '- Piped in from %s, and not in the field: what is in <piped-%s>\n' "${TEXT_PIPED_FROM:-the chain}" "$id"
     [[ -z "${TEXT_CONTEXT:-}" ]] || printf '%s\n' "$TEXT_CONTEXT"
     printf '</metadata>\n\n'
     [[ -z "$FILTER_NOTE" ]] || printf '<note>\n%s\n</note>\n\n' "$FILTER_NOTE"
     printf '<%s>\n' "$tag"
     cat
     printf '\n</%s>\n' "$tag"
+    [[ -z "${TEXT_PIPED:-}" ]] || { printf '\n<piped-%s>\n' "$id"; command cat "$TEXT_PIPED"; printf '\n</piped-%s>\n' "$id"; }
 }
 
 # The agent puts the new text between the tags the text came in. Those are random, so

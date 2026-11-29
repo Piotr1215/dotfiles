@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # prompt: yes
 # rich: yes
+# piped: yes
 # The text-rewrite agent on Codex (~/.codex/agents/text-rewrite.toml): ;;sol, ;;terra and
 # ;;luna are links to this file, and ;;codex is ;;terra. A word picks the model, the
 # agent has the rest. It starts like any headless Codex here, with the tools, the guards

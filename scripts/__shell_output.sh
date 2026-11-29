@@ -5,7 +5,8 @@
 # a regular shell: history, completion, aliases, snippets, full-screen programs.
 #
 # Leaving it (Ctrl+D, exit) puts every command run in it, what each printed and its exit
-# code where the word was. "what is wrong here ;;shell;;sol " hands that to the next word.
+# code where the word was. In "what is wrong here ;;shell;;sol " it goes to the next word
+# instead ($TEXT_PIPE_OUT, see __shortcut_chain.sh), and nothing is typed.
 # When nothing lands (no command was run, the window was closed, too much output), the
 # word stays as typed and a chain (SHORTCUT_CHAIN) stops.
 #
@@ -109,8 +110,6 @@ alacritty_popup shell-output "$SELF" --inside "$work" "$folder" || true
 [[ "$(command cat "$work/status" 2>/dev/null)" == left ]] || land_nothing
 commands "$work/log" "$mark" > "$work/out" || land_nothing
 (( $(stat -c %s "$work/out") <= MAX_BYTES )) || land_nothing "It printed over $((MAX_BYTES / 1000)) kB, nothing pasted"
-# The space that closed the word, as after a picked value.
-printf ' ' >> "$work/out"
 
 # The keyboard goes back to the text. Elsewhere the result would land in the wrong place.
 timeout 2 xdotool windowactivate --sync "$window" 2>/dev/null || timeout 2 xdotool windowfocus "$window" 2>/dev/null || true
@@ -119,8 +118,15 @@ for ((i = 0; i < 40; i++)); do
     sleep 0.025
 done
 if [[ "$(focused_window)" != "$window" ]]; then
+    printf ' ' >> "$work/out"
     xclip -selection clipboard < "$work/out" > /dev/null 2>&1
     land_nothing "The window is not in front, the result is on the clipboard"
 fi
+if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then
+    cp "$work/out" "$TEXT_PIPE_OUT"
+    exit 0
+fi
+# The space that closed the word, as after a picked value.
+printf ' ' >> "$work/out"
 erase_chars "${1:-0}"
 paste_file "$work/out"

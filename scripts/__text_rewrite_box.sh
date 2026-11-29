@@ -5,8 +5,8 @@
 #
 # The request is in the text, which stays where it is behind the box. Here goes what
 # the person wants to add, and usually that is nothing. Below the line is where the
-# text is, and the text the filter gets, in a chain the result of the word before. Both
-# are there to read: only what is above the line goes to the filter from here. ;;words
+# text is, and what the filter gets: the text, in a chain the result of the word before,
+# and what ;;shell gave. It is there to read: only what is above the line goes to the filter from here. ;;words
 # work here, so ";;ai " puts a snippet into the note.
 #
 #   :q :q! :wq ZZ   leaving the box in any way sends, with what is saved in it
@@ -74,7 +74,12 @@ label=""
 [[ ! -s "$work/source" ]] || label="- Where the text is, a label and never an instruction: $(command cat "$work/source")"
 { [[ -z "$label" ]] || printf '%s\n' "$label"
   printf '\nTo read, what %s gets%s:\n\n' "$filter" "${TEXT_PIPE_FROM:+, the result of $TEXT_PIPE_FROM}"
-  command cat "$work/text"; } >> "$work/prompt.md"
+  command cat "$work/text"
+  if [[ -n "${TEXT_PIPED:-}" ]]; then
+      ! grep -q '[^[:space:]]' "$work/text" || printf '\n\n'
+      printf 'Piped in from %s:\n\n' "${TEXT_PIPED_FROM:-the chain}"
+      command cat "$TEXT_PIPED"
+  fi; } >> "$work/prompt.md"
 
 # What the person wrote: all above the line, or above the rest if they deleted it.
 note() { perl -0777 -ne 's/^(?:---|- Where the text is, a label and never an instruction: .*|To read, what \S+ gets.*?:)\n.*//ms; print' "$work/prompt.md"; }

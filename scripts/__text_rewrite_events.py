@@ -203,7 +203,8 @@ def claude(log):
                 log.add("ERROR Claude gave no text")
                 return "Claude gave no text"
             log.add("done")
-            sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+            # An empty text is an answer, and no output at all is none.
+            sys.stdout.buffer.write((text or "\n").encode("utf-8", "replace"))
             return None
         elif kind == "system":
             log.add(f"system {sub}")
@@ -273,7 +274,8 @@ def reply(log):
     if text is None:
         log.add("ERROR Codex gave no text")
         return "Codex gave no text"
-    sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+    # An empty text is an answer, and no output at all is none.
+    sys.stdout.buffer.write((text or "\n").encode("utf-8", "replace"))
     return None
 
 

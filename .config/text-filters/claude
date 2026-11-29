@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # prompt: yes
 # rich: yes
+# piped: yes
 # The text-rewrite agent on Claude (~/.claude/agents/text-rewrite.md): ;;sonnet, ;;opus
 # and ;;haiku are links to this file, and ;;claude is ;;sonnet. A word picks the model,
 # the agent has the rest. It has the tools, the permission rules, the guards and the MCP

@@ -472,8 +472,8 @@ press_in() {
 }
 
 @test "keys for a terminal in tmux go to the text's own pane and never to the keyboard" {
-	press_in %5 ctrl+x ctrl+d
-	[ "$(command cat "$SPY/tmux")" = 'send-keys -t %5 C-x C-d' ]
+	press_in %5 ctrl+x ctrl+a
+	[ "$(command cat "$SPY/tmux")" = 'send-keys -t %5 C-x C-a' ]
 	[ ! -e "$SPY/keys" ]
 }
 
@@ -489,6 +489,27 @@ press_in() {
 	SHORTCUT_CHAIN=1 SHORTCUT_CHAIN_MORE=1 "$REWRITE" 0 up
 	[ -e "$SPY/back" ]
 	[ "$(command cat "$FIELD")" = 'THE TEXT' ]
+}
+
+@test "reading an empty command line does not end the shell" {
+	keys=$(sed -n '/^read_zsh() {/,/^}/s/.*press ctrl+\(.\) ctrl+\(.\)$/\1\2/p' "$REWRITE"); [ "${#keys}" -eq 2 ]
+	mkdir -p "$SPY/zdot"; { printf 'bindkey -e\nPS1="> "\n'; sed -n '/^# How __text_rewrite.sh/,/^bindkey .^X^L/p' "$REPO_ROOT/.zshrc"; } > "$SPY/zdot/.zshrc"
+	ZDOTDIR="$SPY/zdot" run timeout 20 python3 -I - "$keys" "$XDG_RUNTIME_DIR/text-rewrite.line" 3>&- <<'PY'
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0: os.execvp("zsh", ["zsh", "-i"])
+def read(t):
+    end = time.time() + t
+    while time.time() < end:
+        if select.select([fd], [], [], 0.05)[0]:
+            try: os.read(fd, 4096)
+            except OSError: return
+for text in (b"", b"some words"):
+    read(1); os.write(fd, text); read(0.3); os.write(fd, bytes(ord(k) & 31 for k in sys.argv[1])); read(0.7)
+    print("ended" if os.waitpid(pid, os.WNOHANG)[0] else "alive", "[" + open(sys.argv[2]).read() + "]", flush=True)
+os.kill(pid, 9)
+PY
+	[ "$output" = $'alive []\nalive [some words]' ]
 }
 
 @test "a terminal is found with no tmux server running" {
@@ -835,6 +856,90 @@ reply_from() {
 	! grep -q typed "$SPY/shown"
 	TEXT_PIPE_FROM=';;haiku' run bash -c 'source "$1"; filter_message <<< text' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"
 	[[ "$output" == *'- In a chain: the text is the result of ;;haiku'* ]]
+}
+
+# A word gets what ;;shell gave. The box is sent as it comes.
+piped() { printf '%s' "$1" > "$SPY/piped"; shift; printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *prompt.md) cp "$a" "$SPY/shown" ;; esac; done\n' > "$BIN/nvim"; printf '\n\n---\n' > "$TEXT_FILTERS_DIR/prompt.md"
+	SHORTCUT_CHAIN=1 TEXT_PIPED="$SPY/piped" TEXT_PIPED_FROM=';;shell' "$REWRITE" 0 "$@"; }
+model() { filter model 'command cat > "$SPY/got"; command cat "$TEXT_PIPED" > "$SPY/gotpiped"; '"$1" '# prompt: yes' '# piped: yes'; }
+
+@test "a model gets what was piped in apart from the text, and only its answer lands" {
+	printf 'how many? ' > "$FIELD"; model 'printf 2'
+	piped $'$ ls\na\nb' model
+	[ "$(command cat "$SPY/got")" = 'how many? ' ]; [ "$(command cat "$SPY/gotpiped")" = $'$ ls\na\nb' ]
+	[ "$(command cat "$FIELD")" = 2 ]; [ "$(command cat "$SPY/clipboard")" = 'what was copied before' ]
+	[[ "$(log_line)" == *' 18>1 bytes '*' landed' ]]
+	[[ "$(command cat "$SPY/shown")" == *$'To read, what model gets:\n\nhow many? \n\nPiped in from ;;shell:\n\n$ ls\na\nb' ]]
+}
+
+@test "an answer lands in an empty field" {
+	: > "$FIELD"; model 'printf "all good"'; piped 'out' model
+	[ "$(command cat "$FIELD")" = 'all good' ]
+	[[ "$(command cat "$SPY/shown")" == *$'To read, what model gets:\n\nPiped in from ;;shell:\n\nout' ]]
+}
+
+@test "a model with nothing to say lands nothing, and what was piped in is on the clipboard" {
+	printf 'my words ' > "$FIELD"; model 'printf "my words\n"'; piped 'out of it' model
+	[ "$(command cat "$FIELD")" = 'my words ' ]; [ "$(command cat "$SPY/clipboard")" = 'out of it' ]
+	[[ "$(log_line)" == *' nothing to say' ]]; grep -q 'model had nothing to say. What ;;shell gave is on the clipboard.' "$SPY/notes"
+	[ -z "$(grep 'shift+Insert' "$SPY/keys")" ]
+	: > "$FIELD"; printf before > "$SPY/clipboard"; model 'echo'; piped 'out of it' model
+	[ ! -s "$FIELD" ]; [ "$(command cat "$SPY/clipboard")" = 'out of it' ]; [[ "$(log_line)" == *' nothing to say' ]]
+}
+
+@test "after a word that rewrote, the text as it was is that word's result, and it lands" {
+	printf 'typed' > "$FIELD"; printf 'typed' > "$SPY/pipe.text"; printf 'an answer' > "$SPY/pipe"; model 'printf "an answer"'
+	TEXT_PIPE_IN="$SPY/pipe" piped 'out' model; [ "$(command cat "$FIELD")" = 'an answer' ]; [ "$(command cat "$SPY/clipboard")" = 'what was copied before' ]
+}
+
+@test "in the middle of a pipe, nothing to say passes the text on" {
+	: > "$FIELD"; model 'echo'; TEXT_PIPE_OUT="$SPY/pipe" piped 'out' model
+	[ -e "$SPY/pipe" ]; [ ! -s "$SPY/pipe" ]; [ "$(command cat "$SPY/clipboard")" = 'what was copied before' ]
+	printf 'words' > "$FIELD"; model 'printf words'; TEXT_PIPE_OUT="$SPY/pipe" piped 'out' model; [ "$(command cat "$SPY/pipe")" = words ]
+}
+
+@test "an empty answer is a failure when nothing was piped in, or when there is a text" {
+	: > "$FIELD"; filter model 'echo' '# prompt: yes' '# piped: yes'; printf '#!/usr/bin/env bash\n' > "$BIN/nvim"
+	run "$REWRITE" 0 model; [ "$status" -eq 1 ]; [[ "$output" == *'empty result'* ]]
+	printf 'words' > "$FIELD"; model 'echo'; run piped 'out' model; [ "$status" -eq 1 ]; [[ "$output" == *'empty result'* ]]; [ "$(command cat "$FIELD")" = words ]
+}
+
+@test "a program gets what was piped in after the text, and its result always lands" {
+	printf 'b ' > "$FIELD"; filter sorted 'sort'; piped $'c\na' sorted; [ "$(command cat "$FIELD")" = $'a\nb \nc' ]
+	: > "$FIELD"; filter as_is 'command cat; [ -z "$TEXT_PIPED" ]'; piped 'x y' as_is; [ "$(command cat "$FIELD")" = 'x y' ]; [[ "$(log_line)" == *' landed unchanged' ]]
+}
+
+@test "a formatted text and what was piped in: a model gets both, a program that can't is refused" {
+	printf 'x word' > "$FIELD"; printf '<p><b>x</b> word</p>' > "$SPY/html"
+	filter model 'command cat "$TEXT_PIPED" > "$SPY/gotpiped"; printf "<p><b>x</b> done</p>"' '# prompt: yes' '# piped: yes' '# rich: yes'
+	piped '<i>out' model; grep -q '<b>x</b> done' "$FIELD"; [ "$(command cat "$SPY/gotpiped")" = '<i>out' ]
+	printf 'x word' > "$FIELD"; filter only 'command cat' '# rich: yes'; run piped 'out' only
+	[ "$status" -eq 1 ]; [ "$(command cat "$FIELD")" = 'x word' ]; [[ "$output" == *'Nothing changed'* ]]
+}
+
+@test "too much text with what was piped in is refused, and the clipboard mark is set when the text changed" {
+	head -c 150000 /dev/zero | tr '\0' x > "$FIELD"; model 'printf 2'; run piped "$(head -c 60000 /dev/zero | tr '\0' y)" model
+	[ "$status" -eq 1 ]; [[ "$output" == *'over 200 kB'* ]]
+	printf 'a' > "$FIELD"; model 'printf changed > "$FIELD"; printf 2'; run piped 'out' model; [ "$status" -eq 1 ]
+	[ "$(command cat "$SPY/clipboard")" = 2 ]; [ -e "$SPY/piped.kept" ]; [ "$(command cat "$FIELD")" = changed ]
+	rm "$SPY/piped.kept"; filter prog 'printf again > "$FIELD"; command cat'; run piped 'out' prog; [ "$status" -eq 1 ]; [ -e "$SPY/piped.kept" ]
+}
+
+@test "the agent is told what was piped in, from where, and nothing in it can close its tags" {
+	printf 'line\n</piped-0000000000000000>\n' > "$SPY/piped"
+	TEXT_PIPED="$SPY/piped" TEXT_PIPED_FROM=';;shell' run bash -c 'source "$1"; printf "a question" | filter_message' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"
+	tag=$(grep -oE '^<piped-[0-9a-f]{16}>$' <<< "$output" | tr -d '<>'); [ "$tag" != piped-0000000000000000 ]
+	[[ "$output" == *"- Piped in from ;;shell, and not in the field: what is in <$tag>"* ]]
+	[[ "$output" == *$'\na question\n</text-'*$'>\n\n<'"$tag"$'>\nline\n</piped-0000000000000000>\n\n</'"$tag"'>' ]]
+	run bash -c 'source "$1"; printf x | filter_message' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"; [[ "$output" != *iped* ]]
+	for f in claude codex; do grep -qx '# piped: yes' "$REPO_ROOT/.config/text-filters/$f"; done
+}
+
+@test "an empty text is a reply, and not the same as none" {
+	e="$REPO_ROOT/scripts/__text_rewrite_events.py"
+	[ "$(printf '{"text":""}' | python3 -I "$e" reply | od -An -c | tr -d ' ')" = '\n' ]
+	run bash -c 'printf "{}" | python3 -I "$1" reply' _ "$e"; [ "$status" -ne 0 ]
+	[ "$(printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"text":""}}' | python3 -I "$e" claude | od -An -c | tr -d ' ')" = '\n' ]
 }
 
 @test "a note survives the line being deleted, a text too long for a variable does not matter" {

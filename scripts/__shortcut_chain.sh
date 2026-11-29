@@ -5,11 +5,15 @@
 #   ";;lin;;dot;;claude " adds an issue, adds a path, then Claude gets all of it.
 #
 # Every word takes the text in the field and leaves text in the field, so a word
-# needs to know nothing about the others. Words next to each other that rewrite the
-# text are a pipe: the result of one is the text of the next, and only the last one
-# lands (TEXT_PIPE_OUT and TEXT_PIPE_IN, see __text_rewrite.sh). The entries call this (see
-# manage_shortcut.sh, write_entry_py): AutoKey fires only the last word and
-# erases nothing.
+# needs to know nothing about the others. The entries call this (see manage_shortcut.sh,
+# write_entry_py): AutoKey fires only the last word and erases nothing.
+#
+# Words that rewrite the text are a pipe, and only the last one lands:
+#   - next to each other, the result of one is the text of the next (TEXT_PIPE_OUT and
+#     TEXT_PIPE_IN, see __text_rewrite.sh)
+#   - what ;;shell gives is piped into the next word that rewrites, beside the text and
+#     never into the field (TEXT_PIPED). With no such word after it, it lands.
+# Words that type for the person, a picker or a phrase, type into the text as ever.
 #
 # Nothing is touched until every word is known. The chain stops at a step that
 # is cancelled (a picker's Esc, the box's :cq) or fails, and the text stays as
@@ -64,19 +68,46 @@ done
 # Steps read SHORTCUT_CHAIN to report a cancel as exit 130.
 export SHORTCUT_CHAIN=1 VALUE_PICKER_RESTORE_DELAY="$RESTORE_DELAY"
 
-# Does this word rewrite the text?
-rewrites() {
+# Does the word run this program?
+runs() {
     local argv
     [[ "${kinds[$1]:-}" == script ]] || return 1
     mapfile -d '' -t argv < <(entry_argv "${targets[$1]}")
-    [[ "${argv[0]##*/}" == __text_rewrite.sh ]]
+    [[ "${argv[0]##*/}" == "$2" ]]
+}
+rewrites() { runs "$1" __text_rewrite.sh; }
+gives() { runs "$1" __shell_output.sh; }
+
+# Does a later word take what this one gives?
+passes_on() {
+    local next=$(($1 + 1))
+    if gives "$1"; then
+        while (( next < ${#words[@]} )); do
+            if rewrites "$next"; then return 0; fi
+            next=$((next + 1))
+        done
+        return 1
+    fi
+    rewrites "$1" || return 1
+    while gives "$next"; do next=$((next + 1)); done
+    rewrites "$next"
 }
 
-# The chain stops. What the last finished step wrote is not in the field, so keep it.
+# The chain stops. What is still in the pipe is not in the field, so keep it.
 stop() {
-    if [[ -n "${TEXT_PIPE_IN:-}" && -s "$TEXT_PIPE_IN" && ! -e "$TEXT_PIPE_IN.kept" ]]; then
-        xclip -selection clipboard < "$TEXT_PIPE_IN" > /dev/null 2>&1
-        notify-send "Shortcut chain" "${words[$1]} stopped. The result of ${words[$1 - 1]} is on the clipboard." 2>/dev/null || true
+    local from=""
+    if [[ -s "$result" && ! -e "$result.kept" ]]; then
+        command cat "$result" >> "$pipe/rest"
+        from=$result_from
+    fi
+    if [[ -s "$given" && ! -e "$given.kept" ]]; then
+        [[ -z "$from" ]] || printf '\n\n' >> "$pipe/rest"
+        command cat "$given" >> "$pipe/rest"
+        from="${from:+$from and }$given_from"
+    fi
+    if [[ -n "$from" ]]; then
+        xclip -selection clipboard < "$pipe/rest" > /dev/null 2>&1
+        notify-send "Shortcut chain" "${words[$1]} stopped. The result of $from is on the clipboard." 2>/dev/null || true
     fi
     exit 0
 }
@@ -84,6 +115,8 @@ stop() {
 umask 077
 pipe=$(mktemp -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/shortcut-chain.XXXXXX")
 trap 'rm -rf -- "$pipe"' EXIT
+# What is in the pipe: the result of a word that rewrote, and what ;;shell gave.
+result="" result_from="" given="$pipe/given" given_from=""
 
 erase_chars "$erase"
 for i in "${!words[@]}"; do
@@ -93,9 +126,21 @@ for i in "${!words[@]}"; do
     if [[ "${kinds[i]}" == phrase ]]; then
         paste_file "${targets[i]}"
     else
-        if [[ -n "${TEXT_PIPE_OUT:-}" ]]; then export TEXT_PIPE_IN="$TEXT_PIPE_OUT" TEXT_PIPE_FROM="${words[i - 1]}"; else unset TEXT_PIPE_IN TEXT_PIPE_FROM; fi
-        if rewrites "$i" && rewrites $((i + 1)); then export TEXT_PIPE_OUT="$pipe/$i"; else unset TEXT_PIPE_OUT; fi
+        unset TEXT_PIPE_IN TEXT_PIPE_FROM TEXT_PIPE_OUT TEXT_PIPED TEXT_PIPED_FROM
+        if rewrites "$i"; then
+            [[ -z "$result" ]] || export TEXT_PIPE_IN="$result" TEXT_PIPE_FROM="$result_from"
+            [[ ! -s "$given" ]] || export TEXT_PIPED="$given" TEXT_PIPED_FROM="$given_from"
+        fi
+        if passes_on "$i"; then export TEXT_PIPE_OUT="$pipe/$i"; fi
         mapfile -d '' -t argv < <(entry_argv "${targets[i]}")
         "${argv[@]}" || stop "$i"
+        if rewrites "$i"; then
+            result="${TEXT_PIPE_OUT:-}" result_from="${words[i]}" given_from=""
+            rm -f "$given"
+        elif [[ -n "${TEXT_PIPE_OUT:-}" ]]; then
+            [[ ! -s "$given" ]] || printf '\n\n' >> "$given"
+            command cat "$TEXT_PIPE_OUT" >> "$given"
+            given_from+="${words[i]}"
+        fi
     fi
 done

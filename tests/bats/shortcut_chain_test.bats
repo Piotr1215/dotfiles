@@ -142,3 +142,71 @@ rewriter() {
 	: > "$SPY/log"; rewriter x 1; "$CHAIN" 0 ';;x;;y'
 	! grep -qE 'paste|clipboard' "$SPY/log"
 }
+
+# An entry for ;;NAME that gives text, as __shell_output.sh does: it passes its name on,
+# or types it. It leaves with $2 (0) before that.
+giver() {
+	local dir="$AUTOKEY_DATA_DIR/My Phrases"
+	mkdir -p "$BIN/$1"
+	jq -n --arg t ";;$1" '{type:"script", abbreviation:{abbreviations:[$t]}}' > "$dir/.$1_entry.json"
+	printf 'import subprocess\nif not chain:\n    subprocess.Popen(["%s/%s/__shell_output.sh", erase])\nelse:\n    subprocess.Popen(["wrong"])\n' "$BIN" "$1" > "$dir/$1_entry.py"
+	printf '#!/usr/bin/env bash\n# SHORTCUT_CHAIN\n[ %s = 0 ] || exit %s\nif [ -n "$TEXT_PIPE_OUT" ]; then printf "out of %s" > "$TEXT_PIPE_OUT"; else echo "typed %s" >> "%s/log"; fi\n' "${2:-0}" "${2:-0}" "$1" "$1" "$SPY" > "$BIN/$1/__shell_output.sh"
+	chmod +x "$BIN/$1/__shell_output.sh"
+}
+
+# What was piped into ;;NAME goes to the log as "NAME<piped|from>".
+tell() { for w in "$@"; do sed -i '2a echo "'"$w"'<$(command cat "${TEXT_PIPED:-/dev/null}")|${TEXT_PIPED_FROM-nobody}>" >> "'"$SPY"'/log"' "$BIN/$w/__text_rewrite.sh"; done; }
+steps() { grep -E 'landed|typed|<|^a |^paste|notify' "$SPY/log"; }
+
+@test "what a word gives is piped into the next one that rewrites, and is not typed" {
+	printf text > "$SPY/field"; giver s; rewriter x; tell x
+	"$CHAIN" 0 ';;s;;x'
+	[ "$(steps)" = $'x<out of s|;;s>\nlanded x' ]
+	[ "$(command cat "$SPY/field")" = text-x ]; [ -z "$(command ls -A "$XDG_RUNTIME_DIR")" ]
+}
+
+@test "with no word after it that rewrites, it is typed as ever" {
+	printf text > "$SPY/field"; giver s; rewriter x; tell x
+	"$CHAIN" 0 ';;x;;s'; [ "$(steps)" = $'x<|nobody>\nlanded x\ntyped s' ]
+	: > "$SPY/log"; "$CHAIN" 0 ';;s;;a'; [ "$(steps)" = $'typed s\na set 0 chain=1' ]
+	: > "$SPY/log"; TEXT_PIPED=/etc/hostname TEXT_PIPED_FROM=old TEXT_PIPE_OUT="$SPY/old" "$CHAIN" 0 ';;a;;s'; [ "$(steps)" = $'a set 0 chain=1\ntyped s' ]
+}
+
+@test "only the first word that rewrites gets it: the next one gets that word's result" {
+	printf text > "$SPY/field"; giver s; rewriter x; rewriter y; tell x y
+	"$CHAIN" 0 ';;s;;x;;y'
+	[ "$(steps)" = $'x<out of s|;;s>\ny<|nobody>\nlanded y' ]; [ "$(command cat "$SPY/field")" = text-x-y ]
+}
+
+@test "between two words that rewrite it is piped into the second, and the first does not land" {
+	printf text > "$SPY/field"; giver s; rewriter x; rewriter y; tell x y
+	"$CHAIN" 0 ';;x;;s;;y'
+	[ "$(steps)" = $'x<|nobody>\ny<out of s|;;s>\nlanded y' ]; [ "$(command cat "$SPY/field")" = text-x-y ]
+}
+
+@test "a picker after it types into the text as ever, and what was given waits" {
+	printf text > "$SPY/field"; giver s; rewriter x; tell x
+	"$CHAIN" 0 ';;s;;a;;x'
+	[ "$(steps)" = $'a set 0 chain=1\nx<out of s|;;s>\nlanded x' ]
+}
+
+@test "two words that give are piped in together, in order" {
+	printf text > "$SPY/field"; giver s; giver r; rewriter x; tell x
+	"$CHAIN" 0 ';;s;;r;;x'
+	[ "$(grep -v xdotool "$SPY/log")" = $'x<out of s\n\nout of r|;;s;;r>\nlanded x' ]
+}
+
+@test "when the chain stops, what was given is on the clipboard and the text as it was" {
+	printf text > "$SPY/field"; giver s; rewriter x 130; entry a 130; rewriter y
+	"$CHAIN" 0 ';;s;;x'; [ "$(command cat "$SPY/field")" = text ]
+	grep -qx 'paste out of s' "$SPY/log"; grep -q 'The result of ;;s is on the clipboard' "$SPY/log"
+	: > "$SPY/log"; "$CHAIN" 0 ';;s;;a;;y'; grep -qx 'paste out of s' "$SPY/log"
+	: > "$SPY/log"; "$CHAIN" 0 ';;y;;s;;x'; [ "$(grep -A2 '^paste' "$SPY/log")" = $'paste text-y\n\nout of s' ]
+	grep -q 'The result of ;;y and ;;s is on the clipboard' "$SPY/log"
+	: > "$SPY/log"; giver s 130; "$CHAIN" 0 ';;s;;y'; ! grep -qE 'paste|clipboard|landed' "$SPY/log"
+}
+
+@test "a word that put it on the clipboard itself is not overruled when the chain stops" {
+	printf text > "$SPY/field"; giver s; rewriter x 1; sed -i '2a : > "$TEXT_PIPED.kept"' "$BIN/x/__text_rewrite.sh"
+	"$CHAIN" 0 ';;s;;x'; ! grep -qE 'paste|clipboard' "$SPY/log"
+}
