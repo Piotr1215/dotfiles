@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # prompt: yes
 # rich: yes
-# ;;codex: Codex edits the text. No shell, browser or plugins, no session on disk.
+# ;;codex: Codex edits the text. No shell, browser or plugins, no session on disk. It
+# runs in the folder of the session the text is in, without that folder's AGENTS.md.
 set -eo pipefail
 # shellcheck source=scripts/__lib_text_filter.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/__lib_text_filter.sh"
@@ -16,7 +17,7 @@ for feature in shell_tool unified_exec view_image apps browser_use computer_use 
     off+=(--disable "$feature")
 done
 { printf '%s\n\n' "$FILTER_SYSTEM"; filter_message; } \
-    | filter_clean_env "$bin" exec -m "$model" -s read-only -C "$work/empty" --skip-git-repo-check \
+    | filter_clean_env "$bin" exec -m "$model" -s read-only -C "$(filter_folder "$work/empty")" -c project_doc_max_bytes=0 --skip-git-repo-check \
         --ephemeral --ignore-user-config --ignore-rules "${off[@]}" -o "$work/out" - > "$work/log" 2>&1 \
     || { tail -n 8 "$work/log" >&2; exit 1; }
 command cat "$work/out"

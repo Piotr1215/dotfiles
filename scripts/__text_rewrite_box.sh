@@ -74,9 +74,12 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 if wait "$pid" && [[ -s "$work/raw" ]]; then done_with ok; fi
 
+# Closing the strip is not a cancel: the failure stands, and it is reported.
+printf failed > "$work/status"
+trap 'exit 0' INT TERM HUP
+
 to_corner 90 14
 printf '\n\n  \e[31m%s failed, the text is as it was.\e[0m\n\n' "$filter"
 tail -n 8 "$work/err"
 printf '\n  Any key closes this.'
-read -rsn1 || true
-done_with failed
+read -rsn1 -t 20 || true

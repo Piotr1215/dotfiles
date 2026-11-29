@@ -28,7 +28,11 @@
 #
 # The text is replaced only with a result, and only if it did not change in the
 # meantime; otherwise the result goes to the clipboard. The original is kept in
-# ~/.local/state/text-rewrite/last until the next run.
+# ~/.local/state/text-rewrite/last until the next run, and log next to it has a
+# line for each run: how it ended, how long it took and the sizes, never the text.
+#
+# The filter gets the folder of the shell, the agent or the Neovim the text is in as
+# $TEXT_CWD, empty for a field.
 #
 # Exit: 0 replaced, 130 cancelled, 1 failed. A chain (SHORTCUT_CHAIN) stops at both.
 #
@@ -63,10 +67,16 @@ filter="${2:?filter}"
 
 umask 077
 work=$(mktemp -d "$RUNTIME_DIR/text-rewrite.XXXXXX")
-route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 borrowed="" kind="" rich=""
+route="" window="" tty="" pane="" sock="" buffer="" tick="" first=1 borrowed="" kind="" rich="" ending=""
 
 # Put back what was borrowed, whatever happened.
 finish() {
+    local code=$?
+    if [[ -z "$ending" ]]; then
+        ending="stopped, exit $code"
+        say "$filter stopped before it was done."
+    fi
+    log_run || true
     if [[ -n "$borrowed" ]]; then
         sleep 0.3
         clipboard_restore "$kind" "$work/clipboard" || true
@@ -75,9 +85,29 @@ finish() {
 }
 trap finish EXIT
 
+# One line for this run. A step that ends in silence can't be told from one that never ran.
+log_run() {
+    local size_in size_out model
+    size_in=$(stat -c %s "$work/text" 2>/dev/null || echo 0)
+    size_out=$(stat -c %s "$work/result" 2>/dev/null || echo 0)
+    model=$(head -n 1 "$work/model" 2>/dev/null || true)
+    mkdir -p "$STATE_DIR"
+    { tail -n 499 "$STATE_DIR/log" 2>/dev/null || true
+      printf '%s %s %s %ss %s>%s bytes model=%s chain=%s %s\n' "$(date +%FT%T)" "$filter" "${route:-none}" "$SECONDS" \
+          "$size_in" "$size_out" "${model:--}" "${SHORTCUT_CHAIN:-0}" "${ending//$'\n'/ }"; } > "$STATE_DIR/log.$$"
+    mv "$STATE_DIR/log.$$" "$STATE_DIR/log"
+}
+
 say() { notify-send "Text rewrite" "$1" 2>/dev/null || true; echo "$1" >&2; }
-fail() { leave; say "$1"; exit 1; }
-cancel() { leave; exit 130; }
+fail() { ending="failed: $1"; leave; say "$1"; exit 1; }
+cancel() { ending=cancelled; leave; exit 130; }
+# The result can't be put in place: it goes to the clipboard.
+to_clipboard() {
+    ending="clipboard: $1"
+    xclip -selection clipboard < "$work/result"
+    say "$2"
+    exit 1
+}
 
 # The keyboard's window, also where no window manager reports an active one.
 focused_window() { xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null; }
@@ -163,10 +193,26 @@ find_route() {
 # One short line without control characters or double quotes.
 plain_label() { tr -d '[:cntrl:]"' | iconv -c -f UTF-8 -t UTF-8 | python3 -I -c 'import sys; sys.stdout.write(sys.stdin.read()[:120])'; }
 
+# The process of NAME in the foreground of the terminal.
+foreground() { ps -o pid=,stat=,comm= -t "${tty#/dev/}" | awk -v name="$1" '$2 ~ /\+/ && $3 ~ "^(" name ")$" { print $1, $3; exit }'; }
+
+# The folder of the shell, the agent or the Neovim the text is in. A field has none.
+session_folder() {
+    local pid
+    case "$route" in
+        zsh | agent)
+            read -r pid _ < <(foreground "$([[ "$route" == zsh ]] && echo zsh || echo 'claude|codex')") || return 0
+            readlink "/proc/$pid/cwd" || true
+            ;;
+        nvim) rpc 'getcwd()' ;;
+    esac
+}
+
 # Where the text is, for the prompt. A page writes its own title, so a title only
 # goes in as a quoted label.
 describe_source() {
-    local app title program pid
+    local app title program folder
+    folder=$(session_folder | sed "s#^$HOME#~#" | plain_label)
     case "$route" in
         field)
             app=$(xprop -id "$window" WM_CLASS 2>/dev/null | sed -nE 's/.*"([^"]*)"$/\1/p' | plain_label)
@@ -174,13 +220,12 @@ describe_source() {
             printf '%s' "${app:-an app}${title:+, \"$title\"}"
             ;;
         zsh)
-            pid=$(ps -o pid=,stat=,comm= -t "${tty#/dev/}" | awk '$2 ~ /\+/ && $3 == "zsh" { print $1; exit }')
-            printf 'a zsh command line in "%s"' "$(readlink "/proc/$pid/cwd" | sed "s#^$HOME#~#" | plain_label)"
+            printf 'a zsh command line in "%s"' "$folder"
             ;;
         nvim) printf 'Neovim, file "%s", type "%s"' "$(rpc 'expand("%:~")' | plain_label)" "$(rpc '&filetype' | plain_label)" ;;
         agent)
-            program=$(ps -o stat=,comm= -t "${tty#/dev/}" | awk '$1 ~ /\+/ && $2 ~ /^(claude|codex)$/ { print $2; exit }')
-            printf 'the prompt a person is writing for the coding agent %s' "${program:-in a terminal}"
+            read -r _ program < <(foreground 'claude|codex') || true
+            printf 'the prompt a person is writing for the coding agent %s in "%s"' "${program:-of a terminal}" "$folder"
             ;;
     esac
 }
@@ -335,7 +380,7 @@ run_filter() {
         POPUP_LINES=$BOX_LINES TEXT_WINDOW=$window alacritty_popup text-rewrite "$SCRIPT_DIR/__text_rewrite_box.sh" "$work" "$FILTERS_DIR" "$filter" || true
         case "$(command cat "$work/status" 2>/dev/null)" in
             ok) ;;
-            failed) fail "$filter gave no result. Your text is as it was." ;;
+            failed) fail "$filter failed: $(tail -n 1 "$work/err" | cut -c 1-160). Your text is as it was." ;;
             *) cancel ;;
         esac
     else
@@ -371,27 +416,30 @@ cp "$work/plain" "$STATE_DIR/last"
 
 [[ "$route" != field ]] || let_go
 describe_source > "$work/source" || true
+TEXT_CWD=$(session_folder) || TEXT_CWD=""
+export TEXT_CWD
 run_filter
 clean_result || fail "$filter gave an empty result. Your text is as it was."
+same=""
+if cmp -s "$work/text" "$work/result"; then same=" unchanged"; fi
 if [[ -n "$rich" ]] && ! "$SCRIPT_DIR/__text_rewrite_rich.py" unpack "$work/result" "$work/kept" "$work/unpacked"; then
     fail "$filter dropped an image. Your text is as it was."
 fi
 [[ -z "$rich" ]] || mv "$work/unpacked" "$work/result"
 
 if ! reachable && ! wait_in_front "$filter is done. The text lands when you are back."; then
-    xclip -selection clipboard < "$work/result"
-    say "The result of $filter is on the clipboard."
-    exit 1
+    to_clipboard "never in front" "The result of $filter is on the clipboard."
 fi
 if ! unchanged; then
     leave
     borrowed=""
-    xclip -selection clipboard < "$work/result"
-    say "The text changed while $filter worked. The result is on the clipboard."
-    exit 1
+    to_clipboard "the text changed" "The text changed while $filter worked. The result is on the clipboard."
 fi
 write_text "$work/result"
+ending="landed$same"
+# A program may well have nothing to change, an answer to a request should have.
+if [[ -n "$same" ]] && grep -qx '# prompt: yes' "$FILTERS_DIR/$filter"; then say "$filter sent the text back unchanged."; fi
 # The paste is asynchronous: the result has to stay on the clipboard for it.
 [[ "$route" != field ]] || sleep 0.5
 # The next word of a chain types where the keyboard is.
-[[ -z "${SHORTCUT_CHAIN_MORE:-}" ]] || wait_in_front "$filter is done. The chain goes on when you are back." || exit 1
+[[ -z "${SHORTCUT_CHAIN_MORE:-}" ]] || wait_in_front "$filter is done. The chain goes on when you are back." || { ending="$ending, the chain waited in vain"; exit 1; }

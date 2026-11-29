@@ -392,7 +392,7 @@ reference() { printf "# $(bar 3) Claude's last response (for reference; removed 
 label() {
 	printf 'the text' > "$FIELD"
 	filter ask 'printf "%s" "$PROMPT" > "$SPY/prompt"; command cat' '# prompt: yes'
-	WINDOW_TITLE="$1" PROMPT_TYPED=x "$REWRITE" 0 ask > /dev/null
+	WINDOW_TITLE="$1" PROMPT_TYPED=x "$REWRITE" 0 ask > /dev/null 2>&1
 	tail -n 1 "$SPY/prompt"
 }
 
@@ -485,4 +485,165 @@ press_in() {
 	chmod +x "$BIN/tmux" "$BIN/pgrep" "$BIN/ps"
 	run bash -c "set -eo pipefail; $(sed -n '/^window_tty() {/,/^}/p' "$REWRITE"); xdotool() { echo 1; }; read -r tty pane < <(window_tty 42); echo \"\$tty,\$pane\""
 	[ "$output" = '/dev/pts/9,' ]
+}
+
+lib() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"; }
+
+@test "the request and the rules are told apart, so a request to append can't mean the rules" {
+	run lib $'append to this\n\n---\n\nHow to treat the text:\n- rule one'
+	[[ "$output" == *$'<request>\nappend to this\n</request>'* ]]
+	[[ "$output" == *$'<rules>\nHow to treat the text:\n- rule one\n</rules>'* ]]
+	[[ "$output" != *---* ]]
+}
+
+@test "a prompt without the rule line is all request" {
+	run lib $'be brief\n- and kind'
+	[[ "$output" == *$'<request>\nbe brief\n- and kind\n</request>'* ]]
+	[[ "$output" != *'<rules>'* ]]
+}
+
+# Run a filter's own file with a stand-in that records its folder, arguments and environment.
+call_of() {
+	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > /dev/null\necho "{\\"type\\":\\"result\\",\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$SPY/args"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\n' > "$BIN/codex-stub"
+	chmod +x "$BIN/claude-stub" "$BIN/codex-stub"
+	printf 'text' | PROMPT=p TEXT_FILTER_CODEX_MODEL=m CLAUDE_BIN="$BIN/claude-stub" CODEX_BIN="$BIN/codex-stub" "$REPO_ROOT/.config/text-filters/$1" > /dev/null
+}
+
+after_arg() { grep -xF -A1 -- "$1" "$SPY/args" | tail -n 1; }
+
+@test "an AI word runs in the folder of the session, without the rules and memory kept for it" {
+	mkdir "$SPY/project"
+	for word in claude opus; do
+		TEXT_CWD="$SPY/project" call_of "$word"
+		[ "$(command cat "$SPY/folder")" = "$SPY/project" ]
+		[ "$(grep -cxE 'CLAUDE_CODE_DISABLE_(CLAUDE_MDS|AUTO_MEMORY|GIT_INSTRUCTIONS)=1' "$SPY/env")" -eq 3 ]
+	done
+	TEXT_CWD="$SPY/project" call_of codex
+	[ "$(after_arg -C)" = "$SPY/project" ]
+	grep -qxF 'project_doc_max_bytes=0' "$SPY/args"
+}
+
+@test "without a session folder, or with one that is gone, an AI word runs in an empty one" {
+	for folder in '' "$SPY/gone"; do
+		TEXT_CWD="$folder" call_of claude
+		[[ "$(command cat "$SPY/folder")" == */tmp.* && ! -e "$(command cat "$SPY/folder")" ]]
+		TEXT_CWD="$folder" call_of codex
+		[[ "$(after_arg -C)" == */empty ]]
+	done
+}
+
+@test "sonnet thinks at high, opus at xhigh, and a pinned sonnet at high too" {
+	call_of claude; [ "$(after_arg --model) $(after_arg --effort)" = 'sonnet high' ]
+	call_of opus; [ "$(after_arg --model) $(after_arg --effort)" = 'opus xhigh' ]
+	TEXT_FILTER_CLAUDE_MODEL=claude-sonnet-5-5 call_of claude; [ "$(after_arg --effort)" = high ]
+	! grep -q MAX_THINKING_TOKENS "$SPY/env"
+}
+
+# The folder and the label for a route, with a made-up process in the foreground.
+of_route() {
+	(cd "$SPY/project"; exec sleep 5) 3>&- > /dev/null 2>&1 & local pid=$!
+	sleep 0.2; printf '#!/usr/bin/env bash\necho "%s S+ %s"\n' "$pid" "$2" > "$BIN/ps"; chmod +x "$BIN/ps"
+	bash -c "set -eo pipefail; $(sed -n '/^plain_label() {/p;/^foreground() {/p;/^session_folder() {/,/^}/p;/^describe_source() {/,/^}/p' "$REWRITE"); rpc() { echo \"$SPY/project\"; }; route=$1; tty=/dev/pts/9; session_folder; describe_source"
+}
+
+@test "the session folder is the one of the shell, the agent or Neovim, and a field has none" {
+	mkdir "$SPY/project"
+	run of_route zsh zsh; [ "${lines[0]}" = "$SPY/project" ]
+	run of_route agent claude; [ "${lines[0]}" = "$SPY/project" ]
+	[ "${lines[1]}" = "the prompt a person is writing for the coding agent claude in \"$SPY/project\"" ]
+	run of_route nvim nvim; [ "${lines[0]}" = "$SPY/project" ]
+	WINDOW_TITLE='' run of_route field slack; [ "${lines[0]}" = slack ]
+}
+
+@test "the filter learns the session folder and a field gives it none" {
+	printf 'the text' > "$FIELD"
+	filter where 'printf "%s" "${TEXT_CWD-unset}" > "$SPY/where"; command cat'
+	TEXT_CWD=/inherited "$REWRITE" 0 where
+	[ "$(command cat "$SPY/where")" = '' ]
+}
+
+@test "a word with the box that changes nothing says so" {
+	printf 'the text' > "$FIELD"
+	filter ask 'command cat' '# prompt: yes'
+	PROMPT_TYPED=x run "$REWRITE" 0 ask
+	[ "$status" -eq 0 ]
+	grep -q 'ask sent the text back unchanged' "$SPY/notes"
+	filter keep 'command cat'; rm -f "$SPY/notes"
+	"$REWRITE" 0 keep
+	[ ! -e "$SPY/notes" ]
+}
+
+@test "a failure in the box is reported with its reason" {
+	printf 'the text' > "$FIELD"
+	filter ask 'echo "first line" >&2; echo "the model said no" >&2; exit 1' '# prompt: yes'
+	PROMPT_TYPED=x run "$REWRITE" 0 ask < /dev/null
+	[ "$status" -eq 1 ]
+	grep -q 'ask failed: the model said no' "$SPY/notes"
+	[ "$(command cat "$FIELD")" = "the text" ]
+}
+
+@test "a failed box stays a failure however it is closed" {
+	for signal in INT HUP TERM; do
+		work="$SPY/work.$signal"; mkdir "$work"; : > "$work/text"
+		filter ask 'exit 1' '# prompt: yes'
+		mkfifo "$work/keys"; sleep 20 > "$work/keys" 3>&- & holder=$!
+		PROMPT_TYPED=x env --default-signal=INT "$REPO_ROOT/scripts/__text_rewrite_box.sh" "$work" "$TEXT_FILTERS_DIR" ask < "$work/keys" > "$work/screen" 2>&1 3>&- & box=$!
+		for i in {1..50}; do grep -q 'failed' "$work/screen" && break; sleep 0.1; done
+		sleep 0.3; kill -"$signal" "$box"; for i in {1..30}; do kill -0 "$box" 2>/dev/null || break; sleep 0.1; done
+		kill -9 "$box" "$holder" 2>/dev/null || true
+		[ "$(command cat "$work/status")" = failed ]
+	done
+}
+
+log_line() { tail -n 1 "$XDG_STATE_HOME/text-rewrite/log"; }
+
+@test "every ending is logged, with sizes and no text" {
+	export PROMPT_TYPED=x SHORTCUT_CHAIN=1
+	printf 'secret words' > "$FIELD"
+	filter ask 'echo m-1 > "$TEXT_MODEL_FILE"; tr a-z A-Z; printf 123' '# prompt: yes'
+	"$REWRITE" 0 ask > /dev/null
+	[[ "$(log_line)" == *' ask field '*' 12>15 bytes model=m-1 chain=1 landed' ]]
+	filter same 'command cat' '# prompt: yes'; "$REWRITE" 0 same > /dev/null 2>&1
+	[[ "$(log_line)" == *' landed unchanged' ]]
+	filter bad 'echo "the model said no" >&2; exit 1' '# prompt: yes'; run "$REWRITE" 0 bad < /dev/null
+	[[ "$(log_line)" == *' failed: bad failed: the model said no'* ]]
+	filter move 'printf "other" > "$FIELD"; echo R'; run "$REWRITE" 0 move
+	[[ "$(log_line)" == *' clipboard: the text changed' ]]
+	unset PROMPT_TYPED; run "$REWRITE" 0 ask
+	[[ "$(log_line)" == *' cancelled' ]]
+	[ "$(wc -l < "$XDG_STATE_HOME/text-rewrite/log")" -eq 5 ]
+	! grep -qi 'secret' "$XDG_STATE_HOME/text-rewrite/log"
+	[ "$(stat -c %a "$XDG_STATE_HOME/text-rewrite/log")" = 600 ]
+}
+
+@test "a run that breaks off says so instead of ending in silence" {
+	printf 'the text' > "$FIELD"
+	printf '#!/usr/bin/env bash\ncase "$*" in *"ctrl+a shift+Insert") exit 7 ;; esac\nexec "%s" "$@"\n' "$BIN/xdotool.real" > "$SPY/xdotool"
+	mv "$BIN/xdotool" "$BIN/xdotool.real"; mv "$SPY/xdotool" "$BIN/xdotool"; chmod +x "$BIN/xdotool"
+	filter up 'tr a-z A-Z'
+	run "$REWRITE" 0 up
+	[ "$status" -ne 0 ]
+	grep -q 'up stopped before it was done' "$SPY/notes"
+	[[ "$(log_line)" == *' stopped, exit 7' ]]
+}
+
+@test "the log keeps the last runs only" {
+	mkdir -p "$XDG_STATE_HOME/text-rewrite"; seq 1 900 > "$XDG_STATE_HOME/text-rewrite/log"
+	printf 'the text' > "$FIELD"; filter up 'tr a-z A-Z'
+	"$REWRITE" 0 up
+	[ "$(wc -l < "$XDG_STATE_HOME/text-rewrite/log")" -eq 500 ]
+	[[ "$(log_line)" == *' up field '*landed ]]
+}
+
+@test "the shipped rules fit the box, start empty and follow the style they ask for" {
+	rules="$REPO_ROOT/.config/text-filters/prompt.md"
+	[ "$(head -n 1 "$rules")" = "" ]
+	[ "$(grep -cx -- --- "$rules")" -eq 1 ]
+	[ "$(wc -l < "$rules")" -lt 17 ]
+	[ "$(LC_ALL=C.UTF-8 grep -cP '\x{2013}|\x{2014}|\*\*' "$rules")" -eq 0 ]
+	[ "$(printf 'a \u2014 b\n' | LC_ALL=C.UTF-8 grep -cP '\x{2013}|\x{2014}|\*\*')" -eq 1 ]
+	columns=$(sed -n 's/^POPUP_COLUMNS="${POPUP_COLUMNS:-\([0-9]*\)}"$/\1/p' "$REPO_ROOT/scripts/__lib_alacritty_popup.sh")
+	[ "$(awk -v room="$((columns - 8))" 'length($0) > room' "$rules")" = "" ]
+	grep -q 'no em-dashes' "$rules"
 }
