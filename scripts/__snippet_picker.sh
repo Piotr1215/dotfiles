@@ -32,6 +32,8 @@ USAGE_LOG="${AI_SNIPPETS_USAGE_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-sni
 
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/__lib_rofi_theme.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/__lib_clipboard.sh"
 
 # Rows are NUL-separated so a row can span several lines: rofi shows the label
 # plus an excerpt of the body, which is the whole point of the wide window.
@@ -43,6 +45,10 @@ die() {
     echo "$1" >&2
     exit 1
 }
+
+# Leave with nothing pasted. Only a chain (SHORTCUT_CHAIN, set by
+# __shortcut_chain.sh) tells that from a pick: it stops there.
+land_nothing() { [[ -z "${SHORTCUT_CHAIN:-}" ]] || exit 130; exit 0; }
 
 # Snippet files, sorted. Dotfiles and directories are skipped.
 # -L because the directory is itself a symlink (~/.config/ai-snippets points at
@@ -128,17 +134,12 @@ for m in re.finditer(r"(?<!\S)[a-z0-9]: (\S+)", line):
 # after any UI has closed keeps it from racing AutoKey's own key injection, and
 # pasting (never typing) keeps newlines from landing as real Enters.
 paste_snippet() {
-    local file="$1" erase="$2" saved i backspaces=()
-    if [[ "$erase" =~ ^[0-9]+$ ]] && (( erase > 0 )); then
-        for ((i = 0; i < erase; i++)); do backspaces+=(BackSpace); done
-        xdotool key --clearmodifiers "${backspaces[@]}"
-    fi
-    saved="$(xclip -selection clipboard -o 2>/dev/null || true)"
-    reflow "$file" | xclip -selection clipboard
-    xdotool key --clearmodifiers shift+Insert
-    # Restore is delayed because the paste is asynchronous. A shortcut that
-    # silently eats whatever was copied before is worse than no shortcut.
-    ( sleep 1; printf '%s' "$saved" | xclip -selection clipboard ) >/dev/null 2>&1 &
+    local file="$1" body
+    erase_chars "$2"
+    body=$(mktemp "${TMPDIR:-/tmp}/snippet.XXXXXX")
+    reflow "$file" > "$body"
+    paste_file "$body"
+    rm -f "$body"
     log_use "$file"
 }
 
@@ -217,10 +218,10 @@ if index=$(for f in "${files[@]}"; do build_row "$f"; printf '\0'; done | rofi_p
 else
     # rofi exits 10 for kb-custom-1 (Ctrl+E) and still prints the selection.
     # Read $? first, before any other command clobbers it.
-    [[ $? -eq 10 ]] && edit=1 || exit 0
+    if [[ $? -eq 10 ]]; then edit=1; else land_nothing; fi
 fi
 
-[[ "$index" =~ ^[0-9]+$ ]] || exit 0
+[[ "$index" =~ ^[0-9]+$ ]] || land_nothing
 file="$SNIPPETS_DIR/${files[$index]}"
 [[ -f "$file" ]] || die "Snippet vanished: $file"
 
@@ -231,7 +232,7 @@ if (( edit )); then
     for term in alacritty ghostty x-terminal-emulator; do
         if command -v "$term" >/dev/null 2>&1; then
             setsid "$term" -e "$editor" "$file" >/dev/null 2>&1 &
-            exit 0
+            land_nothing
         fi
     done
     die "No terminal found to run $editor"

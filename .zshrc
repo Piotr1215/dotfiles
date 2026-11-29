@@ -350,6 +350,21 @@ copy-line-to-clipboard() {
 zle -N copy-line-to-clipboard
 bindkey '^Y' copy-line-to-clipboard       # Ctrl+Y: Copies line to clipboard
 
+# How __text_rewrite.sh (;;claude, ;;codex) reads and replaces the command line,
+# byte for byte: Ctrl+Y's echo turns a backslash-t in the line into a tab.
+text-rewrite-dump() { print -rn -- "$BUFFER" >| "${XDG_RUNTIME_DIR:-/run/user/$UID}/text-rewrite.line"; }
+text-rewrite-load() {
+  local new="${XDG_RUNTIME_DIR:-/run/user/$UID}/text-rewrite.new"
+  [[ -r $new ]] || return 1
+  BUFFER="$(<$new)"
+  CURSOR=$#BUFFER
+  command rm -f -- "$new"
+}
+zle -N text-rewrite-dump
+zle -N text-rewrite-load
+bindkey '^X^D' text-rewrite-dump          # Ctrl+X Ctrl+D: Writes the line out for ;;claude
+bindkey '^X^L' text-rewrite-load          # Ctrl+X Ctrl+L: Takes the rewritten line
+
 # A pipe alias binds only to the last command, so `a; b C` copies b alone.
 # Wrap a line of several commands that ends in C or CC in braces before running
 # it, so the alias gets the whole line. The group runs in a subshell: a cd or

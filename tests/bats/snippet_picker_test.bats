@@ -18,6 +18,7 @@ setup() {
 	# apart from the restore that follows a second later.
 	cat > "$STUB_BIN/xclip" <<-STUB
 		#!/usr/bin/env bash
+		case "\$*" in *"-t TARGETS"*) printf 'TARGETS\nUTF8_STRING\n'; exit 0 ;; esac
 		for a in "\$@"; do [ "\$a" = "-o" ] && { cat "$SPY/clipboard" 2>/dev/null; exit 0; }; done
 		tee "$SPY/clipboard" >> "$SPY/clipboard.log"
 	STUB

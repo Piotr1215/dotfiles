@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# prompt: yes
+# rich: yes
+# ;;claude: Claude edits the text. No tools, no settings, no session on disk.
+# The model comes from the file's name, so a word for another one is a link to
+# this file (opus, haiku) and an AutoKey entry.
+set -eo pipefail
+# shellcheck source=scripts/__lib_text_filter.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/__lib_text_filter.sh"
+case "$(basename "$0")" in
+    opus | haiku | fable) model=$(basename "$0") ;;
+    *) model="${TEXT_FILTER_CLAUDE_MODEL:-sonnet}" ;;
+esac
+empty=$(mktemp -d)
+trap 'rmdir "$empty"' EXIT
+filter_message | (cd "$empty" && filter_clean_env MAX_THINKING_TOKENS=0 "${CLAUDE_BIN:-$HOME/.local/bin/claude}" \
+    -p --model "$model" --tools "" --setting-sources "" --strict-mcp-config \
+    --disable-slash-commands --no-session-persistence --system-prompt "$FILTER_SYSTEM")

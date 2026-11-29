@@ -13,6 +13,9 @@
 #
 # Env: VALUE_PICKER_RESTORE_DELAY  seconds before the clipboard is put back (1)
 #
+#      SHORTCUT_CHAIN              set by __shortcut_chain.sh: a pick that lands
+#                                  nothing exits 130, so the chain stops there
+#
 # Usage:
 #   __value_picker.sh <set>   pick a value from <set>
 #   __value_picker.sh         pick the set first (menu of all sets), then a value
@@ -23,6 +26,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/__lib_rofi_theme.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/__lib_clipboard.sh"
 
 # Control+a is rebound from kb-move-front to kb-custom-1 so it exits with code 10,
 # our "copy the whole list to the clipboard" signal (handled by the caller).
@@ -52,23 +57,6 @@ display_lines() {
 # What gets typed for a line: VALUE before a tab, else the text before " | ".
 value_of() {
     if [[ "$1" == *$'\t'* ]]; then printf '%s' "${1%%$'\t'*}"; else printf '%s' "${1%% | *}"; fi
-}
-
-# What the clipboard holds, as the target to save before a pick borrows it:
-# "text" for text, an image/* target for an image, empty when nothing is on it.
-# Fails for copied files (a file manager copy also offers text, and restoring
-# only that would turn the copy into a path), so the caller types instead.
-clipboard_kind() {
-    local targets image
-    targets=$(xclip -selection clipboard -t TARGETS -o 2>/dev/null) || return 0
-    if grep -qxE 'x-special/gnome-copied-files|text/uri-list' <<< "$targets"; then
-        return 1
-    fi
-    if grep -qxE 'UTF8_STRING|STRING|TEXT|text/plain(;charset=utf-8)?' <<< "$targets"; then
-        printf 'text'
-    elif image=$(grep -m1 '^image/' <<< "$targets"); then
-        printf '%s' "$image"
-    fi
 }
 
 # Put a value where the cursor is by pasting, not typing. Typed keys go through
@@ -118,6 +106,9 @@ wait_for_origin() {
     done
 }
 
+# Leave with nothing pasted. Only a chain tells that from a pick.
+land_nothing() { [[ -z "${SHORTCUT_CHAIN:-}" ]] || exit 130; exit 0; }
+
 # Names of all available sets (filenames in SETS_DIR).
 list_sets() {
     [[ -d "$SETS_DIR" ]] || return 0
@@ -148,8 +139,8 @@ set_name="$1"
 
 # No set given: choose one from the menu of all sets.
 if [[ -z "$set_name" ]]; then
-    set_name=$(list_sets | rofi_pick "set") || exit 0
-    [[ -z "$set_name" ]] && exit 0
+    set_name=$(list_sets | rofi_pick "set") || land_nothing
+    [[ -z "$set_name" ]] && land_nothing
 fi
 
 # If a set resolves to exactly one value, there is nothing to choose: skip rofi
@@ -167,7 +158,7 @@ mapfile -t lines < "$set_file"
 
 # A live set with nothing to offer (;;session outside Claude or Codex) opens no
 # menu and erases nothing, so the trigger stays as typed.
-(( ${#lines[@]} == 0 )) && exit 0
+(( ${#lines[@]} == 0 )) && land_nothing
 
 # The window the trigger was typed in, read before rofi takes focus, so the
 # erase and the paste can wait for it to come back (wait_for_origin).
@@ -189,19 +180,14 @@ elif picked=$(display_lines < "$set_file" | rofi_pick "$set_name" -format 'i s')
 else
     # rofi exits 10 for kb-custom-1 (Control+a) = "type the whole list".
     # Anything else (1 = Esc) is a cancel. Read $? first, before any command.
-    [[ $? -eq 10 ]] && dump_all=1 || exit 0
+    if [[ $? -eq 10 ]]; then dump_all=1; else land_nothing; fi
 fi
 
 # Erase the trigger that launched us (e.g. autokey's ";;awsid"): $2 = char count.
 # Backspaces only, after rofi has closed, so it never races autokey's own key
 # injection (which left ";;aws" behind / ate the value). This is always safe.
 wait_for_origin "$origin"
-erase="${2:-0}"
-if [[ "$erase" =~ ^[0-9]+$ ]] && (( erase > 0 )); then
-    backspaces=()
-    for ((i = 0; i < erase; i++)); do backspaces+=(BackSpace); done
-    xdotool key --clearmodifiers "${backspaces[@]}"
-fi
+erase_chars "${2:-0}"
 
 # Ctrl+A (dump-all): copy the WHOLE list (value + label, one per line) to the
 # clipboard. Deliberately NEVER typed: xdotool would inject a real Enter at every
@@ -211,12 +197,12 @@ if (( dump_all )); then
     printf '%s\n' "${lines[@]}" | sed 's/\t/ | /' | xclip -selection clipboard
     command -v notify-send >/dev/null 2>&1 &&
         notify-send "Value picker" "Copied ${#lines[@]} items to clipboard"
-    exit 0
+    land_nothing
 fi
 
 # Normal pick: paste the single VALUE (text before " | "). One line, no Enter, so
 # nothing executes. Multi-line content is never pasted (see dump-all above).
 # A space follows the value: the trigger was closed with one, AutoKey erased it,
 # and without it the next word lands flush against the value.
-[[ -z "$selection" ]] && exit 0
+[[ -z "$selection" ]] && land_nothing
 deliver "$(value_of "$selection") "

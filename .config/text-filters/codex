@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# prompt: yes
+# rich: yes
+# ;;codex: Codex edits the text. No shell, browser or plugins, no session on disk.
+set -eo pipefail
+# shellcheck source=scripts/__lib_text_filter.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/__lib_text_filter.sh"
+bin="${CODEX_BIN:-$(command -v codex || echo "$HOME/.npm-global/bin/codex")}"
+model="${TEXT_FILTER_CODEX_MODEL:-$("$HOME/.claude/scripts/__models.sh" get codex-terra)}"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/empty"
+off=()
+for feature in shell_tool unified_exec view_image apps browser_use computer_use plugins multi_agent image_generation hooks memories; do
+    off+=(--disable "$feature")
+done
+{ printf '%s\n\n' "$FILTER_SYSTEM"; filter_message; } \
+    | filter_clean_env "$bin" exec -m "$model" -s read-only -C "$work/empty" --skip-git-repo-check \
+        --ephemeral --ignore-user-config --ignore-rules "${off[@]}" -o "$work/out" - > "$work/log" 2>&1 \
+    || { tail -n 8 "$work/log" >&2; exit 1; }
+command cat "$work/out"

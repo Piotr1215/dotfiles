@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# PROJECT: value-picker
+# Runs a chain of ";;" words typed with no space between them, left to right, as
+# if each had been typed and closed with its own space:
+#   ";;lin;;dot;;claude " adds an issue, adds a path, then Claude gets all of it.
+#
+# Every word takes the text in the field and leaves text in the field, so a word
+# needs to know nothing about the others. The entries call this (see
+# manage_shortcut.sh, write_entry_py): AutoKey fires only the last word and
+# erases nothing.
+#
+# Nothing is touched until every word is known. The chain stops at a step that
+# is cancelled (a picker's Esc, the box's :cq) or fails, and the text stays as
+# the last finished step left it.
+#
+# Usage: __shortcut_chain.sh <chars to erase> <;;a;;b;;c>
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/__lib_clipboard.sh
+source "$SCRIPT_DIR/__lib_clipboard.sh"
+# shellcheck source=scripts/__lib_shortcut_entry.sh
+source "$SCRIPT_DIR/__lib_shortcut_entry.sh"
+
+erase="${1:?chars to erase}"
+chain="${2:?chain}"
+
+# A picker restores the clipboard in the background. The wait between steps is
+# longer, so one step's restore can't replace what the next one just copied.
+RESTORE_DELAY=0.3
+STEP_DELAY="${SHORTCUT_CHAIN_STEP_DELAY:-0.6}"
+
+refuse() {
+    notify-send "Shortcut chain" "$1" 2>/dev/null || true
+    echo "$1" >&2
+    exit 1
+}
+
+mapfile -t words < <(grep -oE ';;[^;[:space:]]+' <<< "$chain")
+if (( ${#words[@]} < 2 )) || [[ "$(printf '%s' "${words[@]}")" != "$chain" ]]; then
+    refuse "Not a chain: $chain"
+fi
+
+kinds=()
+targets=()
+for word in "${words[@]}"; do
+    json=$(entry_json "$word") || refuse "No shortcut $word, nothing changed"
+    if [[ "$(jq -r '.type // "phrase"' "$json")" == phrase ]]; then
+        target=$(entry_phrase "$json")
+        [[ -f "$target" ]] || refuse "$word has no text, nothing changed"
+        kinds+=(phrase)
+    else
+        target=$(entry_file "$json" py)
+        if ! { entry_chainable "$target" && entry_argv "$target" > /dev/null; }; then
+            refuse "$word can't be part of a chain, nothing changed"
+        fi
+        kinds+=(script)
+    fi
+    targets+=("$target")
+done
+
+# Steps read SHORTCUT_CHAIN to report a cancel as exit 130.
+export SHORTCUT_CHAIN=1 VALUE_PICKER_RESTORE_DELAY="$RESTORE_DELAY"
+
+erase_chars "$erase"
+for i in "${!words[@]}"; do
+    (( i == 0 )) || sleep "$STEP_DELAY"
+    if [[ "${kinds[i]}" == phrase ]]; then
+        paste_file "${targets[i]}"
+    else
+        mapfile -d '' -t argv < <(entry_argv "${targets[i]}")
+        "${argv[@]}" || exit 0
+    fi
+done
