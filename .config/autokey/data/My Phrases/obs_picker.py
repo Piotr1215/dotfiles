@@ -1,4 +1,6 @@
+import re
 import subprocess
+import sys
 # backspace:false in the .json: the command erases ";;obs" and the space.
 # AutoKey erased that space with a key GTK apps drop; typing it back the same
 # way leaves ";;obs " in every app before the command starts.
@@ -11,4 +13,11 @@ try:
     queue.join()
 except Exception:
     erase = "5"
-subprocess.Popen(["/home/decoder/dev/dotfiles/scripts/__value_picker.sh", "obs", erase])
+# Several words with no space between them are a chain: __shortcut_chain.sh.
+typed = sys._getframe(1).f_locals.get("buffer") or ""
+chain = re.search(r"(?:;;[^\s;]+){2,}(?=\s$)", typed)
+if not chain:
+    subprocess.Popen(["/home/decoder/dev/dotfiles/scripts/__value_picker.sh", "obs", erase])
+else:
+    extra = int(erase) - len(";;obs")
+    subprocess.Popen(["/home/decoder/dev/dotfiles/scripts/__shortcut_chain.sh", str(len(chain.group()) + extra), chain.group()])
