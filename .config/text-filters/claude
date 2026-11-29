@@ -1,28 +1,23 @@
 #!/usr/bin/env bash
 # prompt: yes
 # rich: yes
-# ;;claude: Claude edits the text. No tools, no settings, no session on disk. It runs
-# in the folder of the session the text is in, without the rules, the memory and the
-# git status kept for that folder.
-# The model comes from the file's name, so a word for another one is a link to
-# this file (opus, haiku) and an AutoKey entry.
+# The text-rewrite agent on Claude (~/.claude/agents/text-rewrite.md): ;;sonnet, ;;opus
+# and ;;haiku are links to this file, and ;;claude is ;;sonnet. A word picks the model,
+# the agent has the rest. It has the tools, the permission rules, the guards and the MCP
+# servers of a regular session, and runs in the folder of the session the text is in,
+# without the rules, the memory and the git status kept for that folder.
 set -eo pipefail
 # shellcheck source=scripts/__lib_text_filter.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/__lib_text_filter.sh"
-case "$(basename "$0")" in
-    opus | haiku | fable) model=$(basename "$0") ;;
-    *) model="${TEXT_FILTER_CLAUDE_MODEL:-sonnet}" ;;
-esac
-case "$model" in
-    *sonnet*) think=(--effort high) ;;
-    *opus*) think=(--effort xhigh) ;;
-    *) think=() ;;
-esac
-empty=$(mktemp -d)
-trap 'rmdir "$empty"' EXIT
-filter_message | (cd "$(filter_folder "$empty")" && filter_clean_env \
-    CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 \
+model=${0##*/}
+[[ "$model" != claude ]] || model=sonnet
+work=$(filter_work)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/empty"
+effort=$(filter_clean_env "$FILTER_SCRIPTS/__text_rewrite_agent.py" claude "$work")
+filter_message | (cd "$(filter_folder "$work/empty")" && filter_clean_env \
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 MCP_CONNECTION_NONBLOCKING=1 \
     "${CLAUDE_BIN:-$HOME/.local/bin/claude}" \
-    -p --model "$model" "${think[@]}" --tools "" --setting-sources "" --strict-mcp-config \
-    --disable-slash-commands --no-session-persistence --system-prompt "$FILTER_SYSTEM" \
-    --output-format stream-json --verbose) | filter_reply
+    -p --agents "$(command cat "$work/agent.json")" --agent text-rewrite --model "$model" --effort "$effort" \
+    --setting-sources "" --settings "$work/settings.json" --mcp-config "$work/mcp.json" --permission-mode auto --no-session-persistence \
+    --output-format stream-json --verbose --include-partial-messages --thinking-display summarized) | filter_events claude | filter_reply

@@ -28,8 +28,9 @@
 #
 # The text is replaced only with a result, and only if it did not change in the
 # meantime; otherwise the result goes to the clipboard. The original is kept in
-# ~/.local/state/text-rewrite/last until the next run, and log next to it has a
-# line for each run: how it ended, how long it took and the sizes, never the text.
+# ~/.local/state/text-rewrite/last until the next run, and so is what the strip
+# showed (last.events). log next to them has a line for each run: how it ended, how
+# long it took and the sizes, never the text.
 #
 # The filter gets the folder of the shell, the agent or the Neovim the text is in as
 # $TEXT_CWD, empty for a field.
@@ -42,6 +43,8 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/__lib_clipboard.sh
 source "$SCRIPT_DIR/__lib_clipboard.sh"
+# shellcheck source=scripts/__lib_focus.sh
+source "$SCRIPT_DIR/__lib_focus.sh"
 # shellcheck source=scripts/__lib_alacritty_popup.sh
 source "$SCRIPT_DIR/__lib_alacritty_popup.sh"
 
@@ -87,14 +90,16 @@ trap finish EXIT
 
 # One line for this run. A step that ends in silence can't be told from one that never ran.
 log_run() {
-    local size_in size_out model
+    local size_in size_out model asked=-
     size_in=$(stat -c %s "$work/text" 2>/dev/null || echo 0)
     size_out=$(stat -c %s "$work/result" 2>/dev/null || echo 0)
     model=$(head -n 1 "$work/model" 2>/dev/null || true)
+    [[ ! -e "$work/prompt.md" ]] || asked=$(perl -CSD -0777 -ne 's/^---\n.*//ms; s/\A\s+|\s+\z//g; print length' "$work/prompt.md")
     mkdir -p "$STATE_DIR"
+    [[ ! -s "$work/events" ]] || cp "$work/events" "$STATE_DIR/last.events"
     { tail -n 499 "$STATE_DIR/log" 2>/dev/null || true
-      printf '%s %s %s %ss %s>%s bytes model=%s chain=%s %s\n' "$(date +%FT%T)" "$filter" "${route:-none}" "$SECONDS" \
-          "$size_in" "$size_out" "${model:--}" "${SHORTCUT_CHAIN:-0}" "${ending//$'\n'/ }"; } > "$STATE_DIR/log.$$"
+      printf '%s %s %s %ss %s>%s bytes note=%s model=%s chain=%s %s\n' "$(date +%FT%T)" "$filter" "${route:-none}" "$SECONDS" \
+          "$size_in" "$size_out" "$asked" "${model:--}" "${SHORTCUT_CHAIN:-0}" "${ending//$'\n'/ }"; } > "$STATE_DIR/log.$$"
     mv "$STATE_DIR/log.$$" "$STATE_DIR/log"
 }
 
@@ -107,22 +112,6 @@ to_clipboard() {
     xclip -selection clipboard < "$work/result"
     say "$2"
     exit 1
-}
-
-# The keyboard's window, also where no window manager reports an active one.
-focused_window() { xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null; }
-
-# The terminal a window runs, or inside tmux the pane its client shows and its id.
-window_tty() {
-    local pid child name="" shown
-    pid=$(xdotool getwindowpid "$1" 2>/dev/null) || return 1
-    for child in $(pgrep -P "$pid"); do
-        name=$(ps -o tty= -p "$child" | tr -d ' ')
-        [[ -n "$name" && "$name" != "?" ]] && break
-    done
-    [[ -n "$name" && "$name" != "?" ]] || return 1
-    shown=$(tmux list-clients -F '#{client_tty} #{pane_tty} #{pane_id}' 2>/dev/null | awk -v t="/dev/$name" '$1 == t { print $2, $3; exit }') || true
-    printf '%s\n' "${shown:-/dev/$name}"
 }
 
 # Press keys (ctrl+g) in the text's terminal: in its tmux pane, else in its window.

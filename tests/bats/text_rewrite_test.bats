@@ -53,13 +53,27 @@ setup() {
 		[ -n "${PROMPT_TYPED+x}" ] || exit 1
 		for a in "$@"; do case "$a" in *prompt.md) prompt="$a" ;; esac; done
 		printf '%s\n' "$PROMPT_TYPED" | command cat - "$prompt" > "$prompt.new" && mv "$prompt.new" "$prompt"
-		: > "$(dirname "$prompt")/sent"
 	STUB
 	printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/clear"
 	chmod +x "$BIN"/*
 	export PATH="$BIN:$PATH"
 	printf 'what was copied before' > "$SPY/clipboard"
 	printf -- - > "$SPY/target"
+}
+
+# A home with the agent for both programs, and settings and servers for both accounts.
+agent_home() {
+	export HOME="$BATS_TEST_TMPDIR/home"
+	mkdir -p "$HOME/.claude/agents" "$HOME/.claude-work" "$HOME/.codex/agents"
+	printf -- '---\nname: text-rewrite\ndescription: the agent\nmodel: sonnet\neffort: high\ndisallowedTools: Agent, Monitor\ncolor: cyan\n---\n\nYou are the agent.\n--- and more\n' > "$HOME/.claude/agents/text-rewrite.md"
+	printf "model_reasoning_effort = \"high\"\ndeveloper_instructions = \'\'\'\nYou are \"the\" agent.\nLine two.\n\'\'\'\n" > "$HOME/.codex/agents/text-rewrite.toml"
+	for account in "$HOME/.claude" "$HOME/.claude-work"; do
+		printf '{"permissions":{"allow":["Read"],"deny":["Bash(rm:*)"],"defaultMode":"auto"},"model":"opus","env":{"X":"1"},"deniedMcpServers":[{"serverName":"blocked"}],"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"~/.claude/scripts/__rm_gate.sh"},{"type":"command","command":"~/.claude/scripts/__git_context.sh"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"~/.claude/scripts/__injection_guard.sh hook"}]}],"Stop":[{"hooks":[{"type":"command","command":"~/.claude/scripts/__at_the_end.sh"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"~/.claude/scripts/__rm_exec_guard_env.sh"},{"type":"command","command":"~/.claude/scripts/__greet.sh"}]}]}}' > "$account/settings.json"
+	done
+	printf '{"mcpServers":{"notes":{"command":"n","env":{"KEY":"home-secret"}},"blocked":{"command":"b"}}}' > "$HOME/.claude.json"
+	printf '{"mcpServers":{"linear":{"command":"l","env":{"KEY":"work-secret"}}}}' > "$HOME/.claude-work/.claude.json"
+	printf '#!/usr/bin/env bash\necho "model-of-$2"\n' > "$BIN/models-stub"; chmod +x "$BIN/models-stub"
+	export CLAUDE_BIN="$BIN/claude-stub" CODEX_EXEC="$BIN/codex-stub" CODEX_MODELS="$BIN/models-stub"
 }
 
 # A filter NAME running BODY, with the given header lines before it.
@@ -122,14 +136,15 @@ same() { cmp "$1" "$2"; }
 	[ "$(command cat "$FIELD")" = "the text" ]
 }
 
-@test "quitting the box without saving is a cancel" {
-	printf 'the text' > "$FIELD"
+@test "leaving the box without a note sends the text, with no note" {
+	printf 'keep' > "$FIELD"
+	filter ask 'printf "%s" "$PROMPT" > "$SPY/prompt"; tr a-z A-Z' '# prompt: yes'
+	printf '\n\n---\n' > "$TEXT_FILTERS_DIR/prompt.md"
 	printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/nvim"
-	filter ask 'touch "$SPY/ran"; echo other' '# prompt: yes'
 	run "$REWRITE" 0 ask
-	[ "$status" -eq 130 ]
-	[ ! -e "$SPY/ran" ]
-	[ "$(command cat "$FIELD")" = "the text" ]
+	[ "$status" -eq 0 ]
+	[ "$(command cat "$FIELD")" = KEEP ]
+	[ "$(sed '/^---$/,$d' "$SPY/prompt" | tr -d '[:space:]')" = '' ]
 }
 
 @test "a cancel drops the selection, so the next key replaces nothing" {
@@ -272,27 +287,24 @@ rich() { printf 'a bold word' > "$FIELD"; printf '<meta charset="utf-8"><p>a <b>
 # The filters' own files run with stand-ins for the model, which print the
 # account they were given.
 account_of() {
-	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CLAUDE_CONFIG_DIR:-home}" > "$SPY/account"\ncommand cat > /dev/null\necho "{\\"type\\":\\"result\\",\\"is_error\\":false,\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
-	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CODEX_HOME:-home}" > "$SPY/account"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\n' > "$BIN/codex-stub"
+	agent_home
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CLAUDE_CONFIG_DIR:-home} $AGENT_ACCOUNT $AGENT_LAUNCH" > "$SPY/account"\ncommand cat > /dev/null\necho "{\\"type\\":\\"result\\",\\"is_error\\":false,\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CODEX_HOME:-home} $AGENT_ACCOUNT $AGENT_LAUNCH" > "$SPY/account"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
 	chmod +x "$BIN/claude-stub" "$BIN/codex-stub"
-	printf 'text' | PROMPT=p TEXT_FILTER_CODEX_MODEL=m CLAUDE_BIN="$BIN/claude-stub" CODEX_BIN="$BIN/codex-stub" \
-		"$REPO_ROOT/.config/text-filters/$1" > /dev/null
+	printf 'text' | PROMPT=p "$REPO_ROOT/.config/text-filters/$1" > /dev/null
 	command cat "$SPY/account"
 }
 
 @test "in ufp work every AI word uses the work account" {
-	export TIMEOFF_MODE_FILE="$SPY/timeoff" CLAUDE_CONFIG_DIR="$HOME/.claude" CODEX_HOME="$HOME/.codex"
-	[ "$(account_of claude)" = "$HOME/.claude-work" ]
-	[ "$(account_of opus)" = "$HOME/.claude-work" ]
-	[ "$(account_of codex)" = "$HOME/.codex-work" ]
+	export TIMEOFF_MODE_FILE="$SPY/timeoff" CLAUDE_CONFIG_DIR="$HOME/.claude" CODEX_HOME="$HOME/.codex" AGENT_ACCOUNT=home
+	for word in claude sonnet opus haiku; do [ "$(account_of $word)" = "$BATS_TEST_TMPDIR/home/.claude-work work 1" ]; done
+	for word in codex sol terra luna; do [ "$(account_of $word)" = "$BATS_TEST_TMPDIR/home/.codex-work work 1" ]; done
 }
 
 @test "in ufp home every AI word uses the home account, whatever AutoKey inherited" {
-	export TIMEOFF_MODE_FILE="$SPY/timeoff" CLAUDE_CONFIG_DIR="$HOME/.claude-work" CODEX_HOME="$HOME/.codex-work"
+	export TIMEOFF_MODE_FILE="$SPY/timeoff" CLAUDE_CONFIG_DIR="$HOME/.claude-work" CODEX_HOME="$HOME/.codex-work" AGENT_ACCOUNT=work
 	touch "$TIMEOFF_MODE_FILE"
-	[ "$(account_of claude)" = home ]
-	[ "$(account_of opus)" = home ]
-	[ "$(account_of codex)" = home ]
+	for word in claude sonnet opus haiku codex sol terra luna; do [ "$(account_of $word)" = 'home home 1' ]; done
 }
 
 @test "a ufp switch counts from the next call on" {
@@ -311,7 +323,7 @@ account_of() {
 	filter ask 'tr a-z A-Z' '# prompt: yes'
 	PROMPT_TYPED=x run "$REWRITE" 0 ask
 	[ "$status" -eq 0 ]
-	[ "$(grep -c '/' "$SPY/nvim")" = "$(grep -c '/prompt\.md$\|/sent' "$SPY/nvim")" ]
+	[ "$(grep -c '/' "$SPY/nvim")" = "$(grep -c '/prompt\.md$' "$SPY/nvim")" ]
 	! grep -q split "$SPY/nvim"
 }
 
@@ -331,10 +343,11 @@ account_of() {
 
 # Run the claude filter's own file on a stream of events, one argument a line.
 claude_says() {
+	agent_home
 	printf '%s\n' "$@" > "$SPY/events"
 	printf '#!/usr/bin/env bash\ncommand cat > /dev/null\ncommand cat "$SPY/events"\n' > "$BIN/claude-stub"
 	chmod +x "$BIN/claude-stub"
-	printf 'text' | PROMPT=p TEXT_MODEL_FILE="$SPY/model" CLAUDE_BIN="$BIN/claude-stub" "$REPO_ROOT/.config/text-filters/claude" > "$SPY/reply" 2> "$SPY/reason"
+	printf 'text' | PROMPT=p TEXT_MODEL_FILE="$SPY/model" "$REPO_ROOT/.config/text-filters/claude" > "$SPY/reply" 2> "$SPY/reason"
 }
 
 @test "claude's reply arrives as it was written and its real model is reported" {
@@ -359,8 +372,8 @@ claude_says() {
 
 @test "codex reports the model it is started with" {
 	export TEXT_MODEL_FILE="$SPY/model"
-	account_of codex > /dev/null
-	[ "$(command cat "$SPY/model")" = m ]
+	account_of codex > /dev/null; [ "$(command cat "$SPY/model")" = model-of-codex-terra ]
+	account_of sol > /dev/null; [ "$(command cat "$SPY/model")" = model-of-codex-sol ]
 }
 
 # The line TEXT_START gives for a file, in a real Neovim.
@@ -483,31 +496,27 @@ press_in() {
 	printf '#!/usr/bin/env bash\necho 77\n' > "$BIN/pgrep"
 	printf '#!/usr/bin/env bash\necho pts/9\n' > "$BIN/ps"
 	chmod +x "$BIN/tmux" "$BIN/pgrep" "$BIN/ps"
-	run bash -c "set -eo pipefail; $(sed -n '/^window_tty() {/,/^}/p' "$REWRITE"); xdotool() { echo 1; }; read -r tty pane < <(window_tty 42); echo \"\$tty,\$pane\""
+	run bash -c "set -eo pipefail; $(sed -n '/^window_tty() {/,/^}/p' "$REPO_ROOT/scripts/__lib_focus.sh"); xdotool() { echo 1; }; read -r tty pane < <(window_tty 42); echo \"\$tty,\$pane\""
 	[ "$output" = '/dev/pts/9,' ]
 }
 
 lib() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"; }
 
-@test "the request and the rules are told apart, so a request to append can't mean the rules" {
-	run lib $'append to this\n\n---\n\nHow to treat the text:\n- rule one'
-	[[ "$output" == *$'<request>\nappend to this\n</request>'* ]]
-	[[ "$output" == *$'<rules>\nHow to treat the text:\n- rule one\n</rules>'* ]]
-	[[ "$output" != *---* ]]
-}
-
-@test "a prompt without the rule line is all request" {
+@test "a note from the box and the label of the text are told apart" {
+	run lib $'append to this\n\n---\n\n- Where the text is: slack'
+	[[ "$output" == *$'<note>\nappend to this\n</note>'* ]]
+	[[ "$output" == *$'- Where the text is: slack\n</metadata>\n\n<note>'* && "$output" != *---* ]]
 	run lib $'be brief\n- and kind'
-	[[ "$output" == *$'<request>\nbe brief\n- and kind\n</request>'* ]]
-	[[ "$output" != *'<rules>'* ]]
+	[[ "$output" == *$'<note>\nbe brief\n- and kind\n</note>'* ]]
 }
 
 # Run a filter's own file with a stand-in that records its folder, arguments and environment.
 call_of() {
-	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > /dev/null\necho "{\\"type\\":\\"result\\",\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
-	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$SPY/args"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\n' > "$BIN/codex-stub"
+	agent_home
+	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > "$SPY/message"\nfor a in "$@"; do case "$a" in /*.json) cp "$a" "$SPY/"; stat -c %%a "$a" "${a%%/*}" >> "$SPY/modes" ;; esac; done\necho "{\\"type\\":\\"result\\",\\"result\\":\\"r\\"}"\n' > "$BIN/claude-stub"
+	printf '#!/usr/bin/env bash\npwd > "$SPY/folder"; printf "%%s\\n" "$@" > "$SPY/args"; env > "$SPY/env"\ncommand cat > "$SPY/message"\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' > "$BIN/codex-stub"
 	chmod +x "$BIN/claude-stub" "$BIN/codex-stub"
-	printf 'text' | PROMPT=p TEXT_FILTER_CODEX_MODEL=m CLAUDE_BIN="$BIN/claude-stub" CODEX_BIN="$BIN/codex-stub" "$REPO_ROOT/.config/text-filters/$1" > /dev/null
+	printf 'text' | PROMPT="${NOTE-p}" "$REPO_ROOT/.config/text-filters/$1" > /dev/null
 }
 
 after_arg() { grep -xF -A1 -- "$1" "$SPY/args" | tail -n 1; }
@@ -520,24 +529,69 @@ after_arg() { grep -xF -A1 -- "$1" "$SPY/args" | tail -n 1; }
 		[ "$(grep -cxE 'CLAUDE_CODE_DISABLE_(CLAUDE_MDS|AUTO_MEMORY|GIT_INSTRUCTIONS)=1' "$SPY/env")" -eq 3 ]
 	done
 	TEXT_CWD="$SPY/project" call_of codex
-	[ "$(after_arg -C)" = "$SPY/project" ]
+	[ "$(after_arg -C) $(command cat "$SPY/folder")" = "$SPY/project $SPY/project" ]
 	grep -qxF 'project_doc_max_bytes=0' "$SPY/args"
 }
 
 @test "without a session folder, or with one that is gone, an AI word runs in an empty one" {
 	for folder in '' "$SPY/gone"; do
 		TEXT_CWD="$folder" call_of claude
-		[[ "$(command cat "$SPY/folder")" == */tmp.* && ! -e "$(command cat "$SPY/folder")" ]]
+		[[ "$(command cat "$SPY/folder")" == "$XDG_RUNTIME_DIR"/text-agent.*/empty ]]
 		TEXT_CWD="$folder" call_of codex
-		[[ "$(after_arg -C)" == */empty ]]
+		[[ "$(after_arg -C)" == "$XDG_RUNTIME_DIR"/text-agent.*/empty ]]
 	done
 }
 
-@test "sonnet thinks at high, opus at xhigh, and a pinned sonnet at high too" {
-	call_of claude; [ "$(after_arg --model) $(after_arg --effort)" = 'sonnet high' ]
-	call_of opus; [ "$(after_arg --model) $(after_arg --effort)" = 'opus xhigh' ]
-	TEXT_FILTER_CLAUDE_MODEL=claude-sonnet-5-5 call_of claude; [ "$(after_arg --effort)" = high ]
-	! grep -q MAX_THINKING_TOKENS "$SPY/env"
+@test "a word is the same agent on another model, thinking at what the agent says" {
+	for pair in claude=sonnet sonnet=sonnet opus=opus haiku=haiku; do
+		call_of "${pair%=*}"
+		[ "$(after_arg --model) $(after_arg --effort) $(after_arg --agent)" = "${pair#*=} high text-rewrite" ]
+		[ "$(jq -r '.["text-rewrite"].prompt' <<< "$(after_arg --agents | sed '/^--agent$/d')")" = $'You are the agent.\n--- and more' ]
+	done
+	for pair in codex=terra sol=sol terra=terra luna=luna; do
+		call_of "${pair%=*}"
+		[ "$(after_arg --tier)" = "${pair#*=}" ]
+		grep -qxF 'model_reasoning_effort="high"' "$SPY/args"
+		grep -qxF 'developer_instructions="You are \"the\" agent.\nLine two.\n"' "$SPY/args"
+	done
+	sed -i 's/^effort: high/effort: low/' "$HOME/.claude/agents/text-rewrite.md"
+	printf 'text' | PROMPT=p "$REPO_ROOT/.config/text-filters/opus" > /dev/null; [ "$(after_arg --effort)" = low ]
+}
+
+@test "the shipped words are the six models and the two programs, all the same two files" {
+	cd "$REPO_ROOT/.config/text-filters"
+	for word in sonnet opus haiku; do [ "$(readlink $word)" = claude ]; done
+	for word in sol terra luna; do [ "$(readlink $word)" = codex ]; done
+}
+
+@test "a word gets the account's servers and permission rules, and the guards but no other hook" {
+	export TIMEOFF_MODE_FILE="$SPY/timeoff"; touch "$TIMEOFF_MODE_FILE"; call_of opus
+	[ "$(jq -c '.mcpServers | keys' "$SPY/mcp.json")" = '["notes"]' ]
+	[ "$(jq -c '[.permissions.deny, .permissions.defaultMode, (keys | map(select(. == "model" or . == "env")))]' "$SPY/settings.json")" = '[["Bash(rm:*)"],"auto",[]]' ]
+	[ "$(jq -c '[.hooks | to_entries[] | .key, (.value[].hooks[].command | split("/")[-1])]' "$SPY/settings.json")" = '["PreToolUse","__rm_gate.sh","PostToolUse","__injection_guard.sh hook","SessionStart","__rm_exec_guard_env.sh"]' ]
+	[ "$(after_arg --permission-mode)" = auto ]
+	! grep -qx -- --tools "$SPY/args"
+	rm "$TIMEOFF_MODE_FILE"; call_of opus
+	[ "$(jq -c '.mcpServers | keys' "$SPY/mcp.json")" = '["linear"]' ]
+}
+
+@test "a key of a server is in a private file that is gone afterwards, and never in an argument" {
+	export TIMEOFF_MODE_FILE="$SPY/timeoff"; touch "$TIMEOFF_MODE_FILE"; call_of opus
+	grep -q home-secret "$SPY/mcp.json"
+	[ "$(sort -u "$SPY/modes" | tr '\n' ' ')" = '600 700 ' ]
+	! grep -q home-secret "$SPY/args"
+	[ -z "$(find "$XDG_RUNTIME_DIR" -name 'text-agent.*')" ]
+}
+
+@test "without its guards or its definition a word does not run" {
+	for broken in '.claude/settings.json' '.claude/agents/text-rewrite.md' '.claude.json'; do
+		call_of opus; rm -f "$SPY/args"; printf '{"permissions":{"deny":[]},"hooks":{"Stop":[]}}' > "$HOME/$broken"; [[ "$broken" != .claude.json ]] || printf 'no json' > "$HOME/$broken"
+		touch "$SPY/timeoff.on"; run bash -c 'printf text | TIMEOFF_MODE_FILE="$2" "$1"' _ "$REPO_ROOT/.config/text-filters/opus" "$SPY/timeoff.on"
+		[ "$status" -ne 0 ]; [ ! -e "$SPY/args" ]; [[ "$output" == *"can't start"* ]]; rm -f "$SPY/timeoff.on"
+	done
+	call_of sol; rm -f "$SPY/args" "$HOME/.codex/agents/text-rewrite.toml"
+	run bash -c 'printf text | "$1"' _ "$REPO_ROOT/.config/text-filters/sol"
+	[ "$status" -ne 0 ]; [ ! -e "$SPY/args" ]
 }
 
 # The folder and the label for a route, with a made-up process in the foreground.
@@ -603,7 +657,7 @@ log_line() { tail -n 1 "$XDG_STATE_HOME/text-rewrite/log"; }
 	printf 'secret words' > "$FIELD"
 	filter ask 'echo m-1 > "$TEXT_MODEL_FILE"; tr a-z A-Z; printf 123' '# prompt: yes'
 	"$REWRITE" 0 ask > /dev/null
-	[[ "$(log_line)" == *' ask field '*' 12>15 bytes model=m-1 chain=1 landed' ]]
+	[[ "$(log_line)" == *' ask field '*' 12>15 bytes note='*' model=m-1 chain=1 landed' ]]
 	filter same 'command cat' '# prompt: yes'; "$REWRITE" 0 same > /dev/null 2>&1
 	[[ "$(log_line)" == *' landed unchanged' ]]
 	filter bad 'echo "the model said no" >&2; exit 1' '# prompt: yes'; run "$REWRITE" 0 bad < /dev/null
@@ -636,14 +690,223 @@ log_line() { tail -n 1 "$XDG_STATE_HOME/text-rewrite/log"; }
 	[[ "$(log_line)" == *' up field '*landed ]]
 }
 
-@test "the shipped rules fit the box, start empty and follow the style they ask for" {
-	rules="$REPO_ROOT/.config/text-filters/prompt.md"
-	[ "$(head -n 1 "$rules")" = "" ]
-	[ "$(grep -cx -- --- "$rules")" -eq 1 ]
-	[ "$(wc -l < "$rules")" -lt 17 ]
-	[ "$(LC_ALL=C.UTF-8 grep -cP '\x{2013}|\x{2014}|\*\*' "$rules")" -eq 0 ]
-	[ "$(printf 'a \u2014 b\n' | LC_ALL=C.UTF-8 grep -cP '\x{2013}|\x{2014}|\*\*')" -eq 1 ]
-	columns=$(sed -n 's/^POPUP_COLUMNS="${POPUP_COLUMNS:-\([0-9]*\)}"$/\1/p' "$REPO_ROOT/scripts/__lib_alacritty_popup.sh")
-	[ "$(awk -v room="$((columns - 8))" 'length($0) > room' "$rules")" = "" ]
-	grep -q 'no em-dashes' "$rules"
+@test "the shipped box starts empty: the agent holds the rules, the box is for a note" {
+	[ "$(command cat "$REPO_ROOT/.config/text-filters/prompt.md")" = $'\n\n---' ]
+}
+
+# The message a filter named NAME builds for what is in the box.
+asked() { PROMPT="$1" bash -c 'source "$1"; printf "the text" | filter_message' "${2:-/x/codex}" "$REPO_ROOT/scripts/__lib_text_filter.sh"; }
+
+@test "with nothing written in the box, the agent gets the text and no empty note" {
+	for prompt in $'\n\n---\n\n- label' $'  \n\t\n---\n- label' $'---\n- label' ''; do
+		run asked "$prompt"
+		[[ "$output" == *$'>\nthe text\n</text-'* && "$output" != *note* ]]
+		[[ "$prompt" != *label* || "$output" == *'- label'* ]]
+	done
+}
+
+@test "formatted text stays HTML, with and without a note" {
+	TEXT_KIND=html run asked $'\n---\n- rule'
+	[[ "$output" == *'- Format: HTML'* ]]
+	TEXT_KIND=html run asked $'be brief\n---\n- rule'; [[ "$output" == *'- Format: HTML'* ]]
+	run asked $'be brief\n---\n- rule'; [[ "$output" != *HTML* ]]
+}
+
+@test "only what is between the tags lands, the last pair when there are two" {
+	a='<text-0123456789abcdef>' z='</text-0123456789abcdef>'
+	reply() { printf '%s' "$1" | bash -c 'source "$1"; filter_reply' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"; printf .; }
+	[ "$(reply "Sure, here it is: $a"$'\n  one\n\ntwo\n'"$z and that is all")" = $'  one\n\ntwo.' ]
+	[ "$(reply "$a one $z no, better: $a two $z")" = ' two .' ]
+	[ "$(reply $'no tags\nat all')" = $'no tags\nat all.' ]
+	[ "$(reply "$a never closed")" = ' never closed.' ]
+	[ "$(reply "$a keep </text> and <text-x> é $z")" = ' keep </text> and <text-x> é .' ]
+	claude_says '{"type":"result","is_error":false,"result":"Done! '"$a"'new'"$z"'"}'; [ "$(command cat "$SPY/reply")" = new ]
+	call_of sol; printf '#!/usr/bin/env bash\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho "Done! %snew%s" > "$2"\necho "{\\"type\\":\\"turn.completed\\"}"\n' "$a" "$z" > "$BIN/codex-stub"
+	[ "$(printf text | "$REPO_ROOT/.config/text-filters/sol")" = new ]
+}
+
+@test "a word knows the name it is called by" {
+	run asked 'p' /x/opus; [[ "$output" == *'- Called with: ;;opus'* ]]
+	run asked '' /x/codex; [[ "$output" == *'- Called with: ;;codex'* ]]
+}
+
+# The box's own Neovim commands in a real Neovim, left with the keys KEYS.
+leave_box() {
+	local args=() a
+	printf 'the text' > "$FIELD"; filter ask 'command cat' '# prompt: yes'
+	PROMPT_TYPED=x "$REWRITE" 0 ask > /dev/null 2>&1
+	mkdir -p "$SPY/wk"; printf '\n\n---\n' > "$SPY/wk/prompt.md"
+	while IFS= read -r a; do case "$a" in */prompt.md) a="$SPY/wk/prompt.md" ;; esac; args+=("$a"); done < "$SPY/nvim"
+	PATH="${PATH#"$BIN:"}" APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 nvim --clean --headless "${args[@]}" -c stopinsert -c "${2:-echo}" -c "$1" -c 'cq 7' > /dev/null 2>&1
+}
+
+@test "leaving the box in any way sends, with or without a note, and only :cq cancels" {
+	for keys in q 'q!' qa wq x 'normal! ZZ' 'normal! ZQ'; do
+		run leave_box "$keys"; [ "$status" -eq 0 ]
+		[ "$(command cat "$SPY/wk/prompt.md")" = $'\n\n---' ]
+	done
+	for keys in wq x 'normal! ZZ'; do
+		run leave_box "$keys" 'call setline(1, "a note")'; [ "$status" -eq 0 ]
+		[ "$(head -n 1 "$SPY/wk/prompt.md")" = 'a note' ]
+	done
+	run leave_box 'q!' 'call setline(1, "a note")'; [ "$status" -eq 0 ]
+	[ "$(command cat "$SPY/wk/prompt.md")" = $'\n\n---' ]
+	run leave_box cq; [ "$status" -ne 0 ]
+}
+
+@test "an empty box reaches the filter, and the log says nothing was asked" {
+	printf 'the text' > "$FIELD"
+	filter ask 'printf "%s" "$PROMPT" > "$SPY/prompt"; tr a-z A-Z' '# prompt: yes'
+	printf '\n---\n- rule\n' > "$TEXT_FILTERS_DIR/prompt.md"
+	PROMPT_TYPED='' run "$REWRITE" 0 ask
+	[ "$status" -eq 0 ]
+	[ "$(command cat "$FIELD")" = 'THE TEXT' ]
+	[[ "$(log_line)" == *' note=0 '* ]]
+	PROMPT_TYPED='hej på' run "$REWRITE" 0 ask
+	[[ "$(log_line)" == *' note=6 '* ]]
+}
+
+@test "the session folder reaches a filter that inherits none" {
+	printf 'the text' > "$FIELD"
+	filter where 'printf "%s" "${TEXT_CWD-unset}" > "$SPY/where"; command cat'
+	env -u TEXT_CWD "$REWRITE" 0 where
+	[ "$(command cat "$SPY/where")" = '' ]
+}
+
+# What the event reader of PROVIDER makes of a stream, one argument a line.
+events() {
+	local provider="$1"; shift; rm -f "$SPY/events.log" "$SPY/model"
+	printf '%s\n' "$@" | TEXT_LOG_FILE="$SPY/events.log" TEXT_MODEL_FILE="$SPY/model" python3 -I "$REPO_ROOT/scripts/__text_rewrite_events.py" "$provider" > "$SPY/reply" 2> "$SPY/reason"
+}
+lines_of() { sed -E 's/^ *[0-9]+\.[0-9]s  //' "$SPY/events.log"; }
+D='{"type":"stream_event","event":{"type":"content_block_delta","delta":'
+init='{"type":"system","subtype":"init","model":"claude-x-5"}'
+done_ok='{"type":"result","is_error":false,"result":"ok"}'
+
+@test "claude's stream is logged as it happens: connected, thinking, writing, the text, the tokens" {
+	events claude "$init" '{"type":"system","subtype":"status","status":"requesting"}' \
+		'{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":800,"cache_read_input_tokens":53}}}}' \
+		'{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}' \
+		'{"type":"system","subtype":"thinking_tokens","estimated_tokens":250}' "$D"'{"type":"thinking_delta","thinking":""}}}' \
+		'{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}' \
+		"$D"'{"type":"text_delta","text":"first li"}}}' "$D"'{"type":"text_delta","text":"ne\nsecond"}}}' \
+		'{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":460,"output_tokens_details":{"thinking_tokens":368}}}}' \
+		'{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.36},"seven_day":{"utilization":0.06}}}}' "$done_ok"
+	[ "$(lines_of)" = $'connected, claude-x-5\nrequest sent\nthe model reads 855 tokens\nthinking\nthinking, about 250 tokens\nwriting\n  first line\n  second\nend_turn, 460 tokens written, 368 of them thinking\ndone' ]
+	[ "$(command cat "$SPY/reply")" = ok ]
+}
+
+@test "a retry, a limit, an error and an event nobody expected all show" {
+	run events claude "$init" '{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1500,"error_status":529,"error":"overloaded"}' \
+		'{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}}' '{"type":"system","subtype":"brand_new"}' 'plain words' \
+		'{"type":"result","is_error":true,"result":"Not logged in"}'
+	[ "$status" -ne 0 ]
+	[ "$(lines_of)" = $'connected, claude-x-5\nERROR retry 2 of 10 in 1.5s: 529 overloaded\nERROR limit rejected: five_hour\nsystem brand_new\n! plain words\nERROR Not logged in' ]
+	grep -q 'Not logged in' "$SPY/reason"; [ ! -s "$SPY/reply" ]
+}
+
+@test "codex's stream is logged, its error is the reason, and its reply is left to -o" {
+	events codex '{"type":"thread.started"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"reasoning","text":"weighing it"}}' \
+		'{"type":"item.completed","item":{"type":"agent_message","text":"one\ntwo"}}' '{"type":"turn.completed","usage":{"input_tokens":29224,"output_tokens":112,"reasoning_output_tokens":40}}'
+	[ "$(lines_of)" = $'connected\nrequest sent\nthinking\n  weighing it\nwriting\n  one\n  two\ndone, 29224 tokens read, 112 written, 40 of them thinking' ]
+	[ ! -s "$SPY/reply" ]
+	for bad in '{"type":"turn.failed","error":{"message":"no such model"}}' '{"type":"error","message":"no such model"}'; do
+		run events codex '{"type":"thread.started"}' "$bad"
+		[ "$status" -ne 0 ]; grep -q 'ERROR no such model' "$SPY/events.log"; grep -q 'no such model' "$SPY/reason"
+	done
+	run events codex '{"type":"thread.started"}'; [ "$status" -ne 0 ]
+}
+
+@test "a codex error it recovers from is shown and is no failure" {
+	run events codex '{"type":"error","message":"reconnecting 1/5"}' '{"type":"item.completed","item":{"type":"error","message":"a warning"}}' '{"type":"turn.completed","usage":{}}'
+	[ "$status" -eq 0 ]
+	grep -q 'ERROR reconnecting 1/5' "$SPY/events.log"; grep -q 'ERROR a warning' "$SPY/events.log"
+}
+
+@test "nothing the model writes can steer the terminal, and no line is wider than the strip" {
+	events claude '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}' \
+		"$D"'{"type":"text_delta","text":"a\u001b[31mb\u0007\u009bc\r\n'"$(printf 'é%.0s' {1..300})"'\n"}}}' "$done_ok"
+	[ "$(LC_ALL=C.UTF-8 grep -cP '[\x00-\x08\x0b-\x1f\x7f\x{80}-\x{9f}]' "$SPY/events.log")" -eq 0 ]
+	[ "$(python3 -c 'import sys; print(max(len(l.rstrip("\n")) for l in open(sys.argv[1], encoding="utf-8")))' "$SPY/events.log")" -le 78 ]
+	[ "$(LC_ALL=C.UTF-8 grep -o é "$SPY/events.log" | wc -l)" -eq 300 ]
+}
+
+@test "the strip scrolls the log and what the filter says on stderr" {
+	printf 'the text' > "$FIELD"
+	filter ask 'seq -f "step %g" 60 >> "$TEXT_LOG_FILE"; printf "a \033[31mcomplaint\n" >&2; sleep 1; tr a-z A-Z' '# prompt: yes'
+	PROMPT_TYPED=x LINES=20 run "$REWRITE" 0 ask
+	[[ "$output" == *'step 60'* && "$output" == *'a [31mcomplaint'* ]]
+	[[ "$output" != *'step 3 '* && "$output" != *$'step 3\e'* ]]
+}
+
+@test "the strip is as wide as before, taller, and never taller than the screen" {
+	printf 'size = 16\n' > "$SPY/font.toml"; filter ask 'tr a-z A-Z' '# prompt: yes'
+	for screen in 1000x2000 1000x500; do
+		printf 'the text' > "$FIELD"; rm -f "$SPY/keys"
+		printf '#!/usr/bin/env bash\necho "dimensions: %s pixels"\n' "$screen" > "$BIN/xdpyinfo"; printf '#!/usr/bin/env bash\nexit 1\n' > "$BIN/xrandr"; cp "$BIN/xrandr" "$BIN/wmctrl"; chmod +x "$BIN"/*
+		ALACRITTY_FONT_FILE="$SPY/font.toml" WINDOWID=7 PROMPT_TYPED=x run "$REWRITE" 0 ask
+		read -r _ _ width height _ < <(grep '^windowsize 7' "$SPY/keys" | head -n 1)
+		[ "$width" -eq $((80 * 13 + 10)) ]
+		[ "$height" -gt $((14 * 29)) ] || [ "$screen" = 1000x500 ]
+		[ "$height" -le "$((${screen#*x} - 40))" ]
+	done
+}
+
+@test "the last run's log is kept for reading, by its owner only" {
+	printf 'the text' > "$FIELD"
+	filter ask 'echo "step one" >> "$TEXT_LOG_FILE"; tr a-z A-Z' '# prompt: yes'
+	PROMPT_TYPED=x "$REWRITE" 0 ask > /dev/null
+	grep -q 'step one' "$XDG_STATE_HOME/text-rewrite/last.events"
+	[ "$(stat -c %a "$XDG_STATE_HOME/text-rewrite/last.events")" = 600 ]
+}
+
+@test "the claude and codex words stream their events" {
+	call_of claude; grep -qx -- '--include-partial-messages' "$SPY/args"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$SPY/args"\ncommand cat > /dev/null\necho "{\\"type\\":\\"turn.failed\\",\\"error\\":{\\"message\\":\\"no such model\\"}}"; exit 1\n' > "$BIN/codex-stub"
+	run bash -c 'printf text | PROMPT=p "$1"' _ "$REPO_ROOT/.config/text-filters/codex"
+	[ "$status" -ne 0 ]; [[ "$output" == *'no such model'* ]]
+	grep -qx -- '--json' "$SPY/args"
+}
+
+@test "a codex that never starts says why" {
+	call_of sol; printf '#!/usr/bin/env bash\ncommand cat > /dev/null\nprintf "=== codex exit 1, stderr tail ===\\nNot logged in\\n"; exit 1\n' > "$BIN/codex-stub"
+	run bash -c 'printf text | "$1"' _ "$REPO_ROOT/.config/text-filters/sol"
+	[ "$status" -ne 0 ]; [[ "$output" == *'Not logged in'* ]]
+}
+
+@test "the strip shows each tool, what it was asked and whether it failed" {
+	events claude '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Read"}}}' \
+		'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/a/b"}},{"type":"tool_use","name":"mcp__notes__search-vault","input":{"limit":4,"q":"x"}},{"type":"text","text":"hi"}]}}' \
+		'{"type":"user","message":{"content":[{"type":"tool_result","content":"one\ntwo"},{"type":"tool_result","is_error":true,"content":[{"type":"text","text":"no such\nfile"}]}]}}' '{"type":"user","message":{"content":"plain"}}' "$done_ok"
+	[ "$(lines_of)" = $'Read /a/b\nnotes search-vault {"limit": 4, "q": "x"}\n  2 lines back\nERROR no such file\ndone' ]
+	events codex '{"type":"item.started","item":{"type":"command_execution","command":"ls -l"}}' '{"type":"item.completed","item":{"type":"command_execution","command":"ls -l","aggregated_output":"a\nb\nc","exit_code":0}}' \
+		'{"type":"item.completed","item":{"type":"command_execution","command":"x","aggregated_output":"not found","exit_code":127}}' \
+		'{"type":"item.started","item":{"type":"mcp_tool_call","server":"notes","tool":"read","arguments":{"path":"a.md"}}}' '{"type":"item.completed","item":{"type":"mcp_tool_call","result":{"content":[{"type":"text","text":"l"}]},"status":"completed"}}' \
+		'{"type":"item.completed","item":{"type":"mcp_tool_call","error":{"message":"denied"},"status":"failed"}}' \
+		'{"type":"item.started","item":{"type":"web_search","query":""}}' '{"type":"item.completed","item":{"type":"web_search","query":"rhine"}}' '{"type":"turn.completed","usage":{}}'
+	[ "$(lines_of | head -n -1)" = $'ls -l\n  3 lines back\nERROR not found\nnotes read a.md\n  1 lines back\nERROR denied\nweb search rhine' ]
+}
+
+@test "a cancel also ends what the agent started" {
+	printf 'the text' > "$FIELD"; work="$SPY/work"; mkdir "$work"; : > "$work/text"
+	filter ask 'sleep 300 & echo $! > "$SPY/child"; wait' '# prompt: yes'
+	PROMPT_TYPED=x "$REPO_ROOT/scripts/__text_rewrite_box.sh" "$work" "$TEXT_FILTERS_DIR" ask > /dev/null 2>&1 < /dev/null 3>&- & box=$!
+	for i in {1..50}; do [ ! -s "$SPY/child" ] || break; sleep 0.1; done
+	kill -TERM "$box"; for i in {1..30}; do kill -0 "$(command cat "$SPY/child")" 2>/dev/null || break; sleep 0.1; done
+	run kill -0 "$(command cat "$SPY/child")"; [ "$status" -ne 0 ]
+	[ "$(command cat "$work/status")" = cancelled ]
+}
+
+@test "claude's thinking shows as it comes, and a limit only when it is near or reached" {
+	events claude '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}' \
+		"$D"'{"type":"thinking_delta","thinking":"weighing it"}}}' '{"type":"stream_event","event":{"type":"content_block_stop"}}' \
+		'{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"seven_day"}}' "$done_ok"
+	[ "$(lines_of)" = $'thinking\n  weighing it\nlimit allowed_warning: seven_day\ndone' ]
+	call_of claude; grep -qx summarized "$SPY/args"
+}
+
+@test "a long line shows as soon as it fills the strip, cut between words" {
+	events claude "$D"'{"type":"text_delta","text":"'"$(printf 'word %.0s' {1..40})"'"}}}' "$done_ok"
+	[ "$(grep -c word "$SPY/events.log")" -ge 3 ]
+	[ "$(grep -o word "$SPY/events.log" | wc -l)" -eq 40 ]
 }

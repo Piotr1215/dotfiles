@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
 # prompt: yes
 # rich: yes
-# ;;codex: Codex edits the text. No shell, browser or plugins, no session on disk. It
-# runs in the folder of the session the text is in, without that folder's AGENTS.md.
+# The text-rewrite agent on Codex (~/.codex/agents/text-rewrite.toml): ;;sol, ;;terra and
+# ;;luna are links to this file, and ;;codex is ;;terra. A word picks the model, the
+# agent has the rest. It starts like any headless Codex here, with the tools, the guards
+# and the MCP servers of a regular session, and runs in the folder of the session the
+# text is in, without that folder's AGENTS.md.
 set -eo pipefail
 # shellcheck source=scripts/__lib_text_filter.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/__lib_text_filter.sh"
-bin="${CODEX_BIN:-$(command -v codex || echo "$HOME/.npm-global/bin/codex")}"
-model="${TEXT_FILTER_CODEX_MODEL:-$("$HOME/.claude/scripts/__models.sh" get codex-terra)}"
-work=$(mktemp -d)
+tier=${0##*/}
+[[ "$tier" != codex ]] || tier=terra
+work=$(filter_work)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/empty"
-filter_model "$model"
-off=()
-for feature in shell_tool unified_exec view_image apps browser_use computer_use plugins multi_agent image_generation hooks memories; do
-    off+=(--disable "$feature")
-done
-{ printf '%s\n\n' "$FILTER_SYSTEM"; filter_message; } \
-    | filter_clean_env "$bin" exec -m "$model" -s read-only -C "$(filter_folder "$work/empty")" -c project_doc_max_bytes=0 --skip-git-repo-check \
-        --ephemeral --ignore-user-config --ignore-rules "${off[@]}" -o "$work/out" - > "$work/log" 2>&1 \
-    || { tail -n 8 "$work/log" >&2; exit 1; }
-command cat "$work/out"
+filter_model "$("${CODEX_MODELS:-$HOME/.claude/scripts/__models.sh}" get "codex-$tier")"
+filter_clean_env "$FILTER_SCRIPTS/__text_rewrite_agent.py" codex > "$work/args"
+mapfile -d '' -t agent < "$work/args"
+folder=$(filter_folder "$work/empty")
+filter_message | (cd "$folder" && filter_clean_env "${CODEX_EXEC:-$HOME/.claude/scripts/__codex_exec.sh}" --tier "$tier" "${agent[@]}" \
+    -C "$folder" -c project_doc_max_bytes=0 -c model_reasoning_summary=detailed -c 'web_search="live"' \
+    --skip-git-repo-check --ephemeral --json -o "$work/out" -) | filter_events codex
+filter_reply < "$work/out"
