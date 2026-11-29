@@ -95,6 +95,7 @@ phrase() {
 
 @test "every word but the last is told that more of the chain is to come" {
 	for word in a b c; do printf '#!/usr/bin/env bash\necho "%s ${SHORTCUT_CHAIN_MORE:-last}" >> "%s/more"\n' "$word" "$SPY" > "$BIN/run_$word"; done
+	env -u SHORTCUT_CHAIN_MORE "$CHAIN" 10 ';;a;;b;;c'
 	SHORTCUT_CHAIN_MORE=1 "$CHAIN" 10 ';;a;;b;;c'
-	[ "$(command cat "$SPY/more")" = $'a 1\nb 1\nc last' ]
+	[ "$(command cat "$SPY/more")" = $'a 1\nb 1\nc last\na 1\nb 1\nc last' ]
 }
