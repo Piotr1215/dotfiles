@@ -266,3 +266,40 @@ rich() { printf 'a bold word' > "$FIELD"; printf '<meta charset="utf-8"><p>a <b>
 	[[ "$output" == *KEEP=1* ]]
 	[[ "$output" != *ANTHROPIC_API_KEY* && "$output" != *CLAUDECODE* && "$output" != *CODEX_HOME_X* ]]
 }
+
+# The filters' own files run with stand-ins for the model, which print the
+# account they were given.
+account_of() {
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CLAUDE_CONFIG_DIR:-home}" > "$SPY/account"\ncommand cat > /dev/null\n' > "$BIN/claude-stub"
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${CODEX_HOME:-home}" > "$SPY/account"\ncommand cat > /dev/null\nwhile [ "$1" != -o ]; do shift; done\necho done > "$2"\n' > "$BIN/codex-stub"
+	chmod +x "$BIN/claude-stub" "$BIN/codex-stub"
+	printf 'text' | PROMPT=p TEXT_FILTER_CODEX_MODEL=m CLAUDE_BIN="$BIN/claude-stub" CODEX_BIN="$BIN/codex-stub" \
+		"$REPO_ROOT/.config/text-filters/$1" > /dev/null
+	command cat "$SPY/account"
+}
+
+@test "in ufp work every AI word uses the work account" {
+	export TIMEOFF_MODE_FILE="$SPY/timeoff" CLAUDE_CONFIG_DIR="$HOME/.claude" CODEX_HOME="$HOME/.codex"
+	[ "$(account_of claude)" = "$HOME/.claude-work" ]
+	[ "$(account_of opus)" = "$HOME/.claude-work" ]
+	[ "$(account_of codex)" = "$HOME/.codex-work" ]
+}
+
+@test "in ufp home every AI word uses the home account, whatever AutoKey inherited" {
+	export TIMEOFF_MODE_FILE="$SPY/timeoff" CLAUDE_CONFIG_DIR="$HOME/.claude-work" CODEX_HOME="$HOME/.codex-work"
+	touch "$TIMEOFF_MODE_FILE"
+	[ "$(account_of claude)" = home ]
+	[ "$(account_of opus)" = home ]
+	[ "$(account_of codex)" = home ]
+}
+
+@test "a ufp switch counts from the next call on" {
+	export TIMEOFF_MODE_FILE="$SPY/timeoff"
+	run bash -c 'source "$1"; show() { filter_clean_env bash -c "echo \${CLAUDE_CONFIG_DIR:-home}"; }; show; touch "$TIMEOFF_MODE_FILE"; show; rm "$TIMEOFF_MODE_FILE"; show' _ "$REPO_ROOT/scripts/__lib_text_filter.sh"
+	[ "${lines[*]}" = "$HOME/.claude-work home $HOME/.claude-work" ]
+}
+
+@test "without TIMEOFF_MODE_FILE the flag is the one ufp writes" {
+	grep -q '"${TIMEOFF_MODE_FILE:-/tmp/timeoff_mode}"' "$REPO_ROOT/scripts/__lib_text_filter.sh"
+	grep -q 'mode_file="${TIMEOFF_MODE_FILE:-/tmp/timeoff_mode}"' "$REPO_ROOT/.zsh_functions"
+}
