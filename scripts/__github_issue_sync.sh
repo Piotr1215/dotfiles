@@ -114,6 +114,16 @@ sanitize_description() {
         -e 's/  */ /g' -e 's/^ //' -e 's/ $//'
 }
 
+# Keep Taskwarrior descriptions within the task title limit.
+shorten_linear_title() {
+    local title="$1" short_title
+    if (( ${#title} <= 60 )); then printf '%s' "$title"; return; fi
+    short_title="${title:0:60}"
+    [[ "${title:60:1}" =~ [[:space:]] ]] || short_title="${short_title%[[:space:]]*}"
+    [[ -n "$short_title" ]] || short_title="${title:0:60}"
+    printf '%s' "${short_title%"${short_title##*[![:space:]]}"}"
+}
+
 # Function to trim leading and trailing whitespace (hardened against command injection)
 trim_whitespace() {
     local input="$1"
@@ -1186,6 +1196,7 @@ create_and_annotate_task() {
     local issue_pr_url="${11}"
     local issue_slack_urls="${12}"
     local issue_link_urls="${13}"
+    local full_title="${14:-$issue_description}"
 
     log "Creating new task for issue: $issue_description"
     
@@ -1206,6 +1217,7 @@ create_and_annotate_task() {
     
     if [[ -n "$task_uuid" ]]; then
         annotate_task "$task_uuid" "$issue_url"
+        (( ${#full_title} > 60 )) && annotate_task "$task_uuid" "linear-title: $full_title"
         attach_pr_link "$task_uuid" "$issue_pr_url" "$issue_status"
         attach_link_annotations "$task_uuid" "slack" "$issue_slack_urls"
         attach_link_annotations "$task_uuid" "link" "$issue_link_urls"
@@ -1379,11 +1391,14 @@ PY
 # Synchronize a single issue with Taskwarrior
 sync_to_taskwarrior() {
     local issue_line="$1"
+    local full_title
     local issue_id issue_description issue_repo_name issue_url task_uuid issue_number project_name issue_status issue_due_date issue_priority cycle_number issue_updated_at last_actor_id last_actor_at pr_url slack_urls link_urls
 
     issue_id=$(echo "$issue_line" | jq -r '.id')
     issue_description=$(echo "$issue_line" | jq -r '.description')
+    full_title="$issue_description"
     issue_description=$(sanitize_description "$issue_description")
+    issue_description=$(shorten_linear_title "$issue_description")
     issue_repo_name=$(echo "$issue_line" | jq -r '.repository' | awk -F/ '{print $NF}')
     issue_url=$(echo "$issue_line" | jq -r '.html_url')
     issue_number=$(echo "$issue_line" | jq -r '.issue_id')
@@ -1498,7 +1513,7 @@ sync_to_taskwarrior() {
 
     if [[ -z "$task_uuid" || "$task_uuid" == "null" ]]; then
         log "No valid existing task found - creating new task"
-        create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls"
+        create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title"
         if [[ -n "$issue_number" ]]; then
             local created_task_uuid
             created_task_uuid=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r '.[0].uuid // empty' 2>/dev/null)
@@ -1517,6 +1532,9 @@ sync_to_taskwarrior() {
         task_json=$(task "$task_uuid" export 2>/dev/null)
         # Capture before this sync attaches its own link annotations.
         latest_annotation=$(echo "$task_json" | jq -r '[.[0].annotations[]?.entry // empty] | max // empty')
+        if (( ${#full_title} > 60 )) && ! jq -e --arg marker "linear-title: $full_title" 'any(.[0].annotations[]?; .description == $marker)' <<<"$task_json" >/dev/null; then
+            annotate_task "$task_uuid" "linear-title: $full_title"
+        fi
         if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]] && ! jq -e --arg marker "$uuid_marker" 'any(.[0].annotations[]?; .description == $marker)' <<<"$task_json" >/dev/null; then
             annotate_task "$task_uuid" "$uuid_marker"
         fi

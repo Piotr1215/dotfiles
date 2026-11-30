@@ -4727,3 +4727,16 @@ SH
     [ "$status" -ne 0 ]
     [[ "$output" == *'Linear API returned errors'* ]]
 }
+
+@test "long Linear title is shortened and retained as a note" {
+    title='recognize ops-dependency-updater[bot] wherever renovate[bot] is trusted'
+    short='recognize ops-dependency-updater[bot] wherever renovate[bot]'
+    [ "$(shorten_linear_title "$title")" = "$short" ]
+    create_task() { printf '%s' "$1" > "$TEST_DIR/created_title"; echo test-uuid-123; }
+    annotate_task() { printf '%s\n' "$2" >> "$TEST_DIR/notes"; }
+    attach_pr_link() { :; }; attach_link_annotations() { :; }; manage_project_settings() { :; }
+    update_task_status() { :; }; mark_closable_issue() { :; }
+    create_and_annotate_task "$short" linear https://linear.app/test DEVOPS-42 admin Todo '' '' '' '' '' '' '' "$title"
+    [ "$(cat "$TEST_DIR/created_title")" = "$short" ]
+    grep -Fx "linear-title: $title" "$TEST_DIR/notes"
+}
