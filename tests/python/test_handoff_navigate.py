@@ -30,7 +30,7 @@ def task(*annotations, tags=None):
             "annotations": [{"description": text} for text in annotations]}
 
 
-def test_agent_kind_spawns_and_switches_session(monkeypatch, tmp_path):
+def test_agent_kind_spawns_in_background(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     definition = tmp_path / ".claude/agents/code-writer.md"
     definition.parent.mkdir(parents=True)
@@ -45,7 +45,7 @@ def test_agent_kind_spawns_and_switches_session(monkeypatch, tmp_path):
     assert calls[0][1:] == ["--name", "aa476008-handoff", "--cwd", str(Path.home() / "loft"),
                             "--origin", "piotr", "--task", UUID, "--prompt", "exact prompt",
                             "--json", "--agent", "code-writer"]
-    assert calls[-1] == ["tmux", "switch-client", "-t", "=aa476008-handoff"]
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("note", ["agent: existing-worker", "tmux session existing-worker"])
@@ -90,7 +90,7 @@ def test_agent_kind_with_command_uses_command_path(monkeypatch):
     assert calls == [(UUID, "resurrect-agent example")]
 
 
-def test_spawn_command_runs_directly_and_switches(monkeypatch):
+def test_spawn_command_runs_directly_in_background(monkeypatch):
     calls = []
     monkeypatch.setattr(nav, "live_agent_session", lambda row: "")
     monkeypatch.setattr(nav, "attach_agent_session", lambda name: calls.append(("attach", name)))
@@ -103,7 +103,7 @@ def test_spawn_command_runs_directly_and_switches(monkeypatch):
     assert nav.act_on_kind(row) == "agent"
     assert calls[0][-3:] == ["--prompt", "hello world", "--json"]
     assert calls[1] == [str(Path.home() / ".claude/scripts/__tw.sh"), "note", UUID, "tmux session worker"]
-    assert calls[2] == ("attach", "worker")
+    assert len(calls) == 2
 
 
 def test_live_session_checks_command_name_and_handoff_fallback(monkeypatch):
