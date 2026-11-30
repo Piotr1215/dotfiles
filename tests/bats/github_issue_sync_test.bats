@@ -1133,6 +1133,14 @@ EOF
 # FRESH TAG HANDLING TESTS
 # ====================================================
 
+@test "new Linear task carries its id on creation" {
+    create_task() { printf '%s\n' "$@" > "${TEST_DIR}/create_args"; }
+    run create_and_annotate_task "Issue title" "linear" "https://linear.app/test/issue/DEVOPS-42" "DEVOPS-42" "admin" "Todo" "" ""
+    [ "$status" -eq 0 ]
+    grep -Fx "Issue title" "${TEST_DIR}/create_args"
+    grep -Fx "linear_issue_id:DEVOPS-42" "${TEST_DIR}/create_args"
+}
+
 @test "create_and_annotate_task adds fresh tag to new tasks" {
     # Override task command to capture tags
     cat > "${TEST_DIR}/task" << 'EOF'
@@ -4166,6 +4174,7 @@ https://x.slack.com/archives/C3/p1000000000000003"
     cat > "${TEST_DIR}/task" << 'EOF2'
 #!/bin/bash
 if [[ "$1" == "add" ]]; then
+    echo "$*" > "${TEST_DIR}/repo_create_args"
     echo "Created task test-uuid-repo."
 elif [[ "$1" == "rc.confirmation=no" ]]; then
     echo "MOCK: task $*" >> "${TEST_DIR}/task_commands.log"
@@ -4179,7 +4188,7 @@ EOF2
 
     run create_and_annotate_task "Repo issue" "linear" "https://linear.app/test/issue/ENG-5" "ENG-5" "operations" "Todo" "" "" "" "2026-06-26T09:00:00Z"
     [ "$status" -eq 0 ]
-    grep -Eq 'modify test-uuid-repo linear_issue_id:ENG-5( rc\.context=none)?$' "${TEST_DIR}/task_commands.log"
+    grep -F 'linear_issue_id:ENG-5' "${TEST_DIR}/repo_create_args"
     ! grep -Eq 'modify test-uuid-repo.* repo:' "${TEST_DIR}/task_commands.log"
 }
 

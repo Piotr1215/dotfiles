@@ -1202,7 +1202,7 @@ create_and_annotate_task() {
     [[ "$issue_repo_name" != "linear" ]] && tag_args+=("+$issue_repo_name")
     [[ -n "$fresh_tag" ]] && tag_args+=("$fresh_tag")
     [[ "${SELECTED_SYNC:-0}" == 1 ]] && tag_args+=("+work")
-    task_uuid=$(create_task "$issue_description" "${tag_args[@]}" "project:$project_name")
+    task_uuid=$(create_task "$issue_description" "${tag_args[@]}" "project:$project_name" "linear_issue_id:$issue_number")
     
     if [[ -n "$task_uuid" ]]; then
         annotate_task "$task_uuid" "$issue_url"
@@ -1212,7 +1212,6 @@ create_and_annotate_task() {
         log "Task created and annotated for: $issue_description"
         # Keep the default until the issue's repository is known. The hook can
         # derive a repository from the Linear ID when the value is no-repo.
-        task rc.confirmation=no modify "$task_uuid" linear_issue_id:"$issue_number"
         
         # Manage project settings
         manage_project_settings "$task_uuid" "$project_name" "$issue_number"
