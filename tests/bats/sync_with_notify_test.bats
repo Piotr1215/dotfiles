@@ -47,3 +47,18 @@ setup() {
   [ "$(wc -l < "$SYNC_LOG_FILE")" -le 1000 ]
   grep -q 'FAILED: line 1815: asses: command not found' "$SYNC_LOG_FILE"
 }
+
+@test "a notification waiting for an action does not hold a failed cron job open" {
+  printf '#!/usr/bin/env bash\nsleep 30\n' > "$bin_dir/dunstify"
+  run timeout 3 bash -o pipefail -c '"$0" | cat' "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAILED: ERROR: boom"* ]]
+}
+
+@test "missing environment does not wait for a notification action" {
+  rm "$HOME/.envrc"
+  printf '#!/usr/bin/env bash\nsleep 30\n' > "$bin_dir/dunstify"
+  run timeout 3 bash -o pipefail -c '"$0" | cat' "$SCRIPT"
+  [ "$status" -eq 1 ]
+  grep -q 'ERROR - .*envrc not found' "$SYNC_LOG_FILE"
+}

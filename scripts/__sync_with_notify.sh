@@ -19,14 +19,14 @@ if [[ -f "$HOME/.envrc" ]]; then
     source "$HOME/.envrc"
 else
     echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: ERROR - ~/.envrc not found" >> "$LOG_FILE"
-    dunstify -u critical -A "view,View Log" "✗ Sync failed" "$HOME/.envrc not found\nLog: $LOG_FILE"
+    dunstify -u critical -A "view,View Log" "✗ Sync failed" "$HOME/.envrc not found\nLog: $LOG_FILE" </dev/null >/dev/null 2>&1 &
     exit 1
 fi
 
 # Validate required environment variables
 if [[ -z "$LINEAR_API_KEY" ]] || [[ -z "$LINEAR_USER_ID" ]]; then
     echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: ERROR - Required environment variables not set" >> "$LOG_FILE"
-    dunstify -u critical -A "view,View Log" "✗ Sync failed" "LINEAR_API_KEY or LINEAR_USER_ID not set\nLog: $LOG_FILE"
+    dunstify -u critical -A "view,View Log" "✗ Sync failed" "LINEAR_API_KEY or LINEAR_USER_ID not set\nLog: $LOG_FILE" </dev/null >/dev/null 2>&1 &
     exit 1
 fi
 
@@ -54,32 +54,34 @@ if [ "$sync_rc" -ne 0 ]; then
     [[ -n "$error_msg" ]] || error_msg="sync exited with status $sync_rc: $(printf '%s\n' "$error_context" | tail -n 1)"
     printf '[%s]: FAILED: %s\n' "$(date +'%Y-%m-%dT%H:%M:%S%z')" "$error_msg" | tee -a "$LOG_FILE"
 
-    # Show notification with action to view full log
-    action=$(dunstify -u critical \
-        -A "view,View Full Log" \
-        -A "tail,Tail Log" \
-        "✗ Sync failed" \
-        "$error_msg\n\nLog: file://$LOG_FILE")
+    # Notification actions can wait indefinitely; detach them from the cron job.
+    (
+        action=$(dunstify -u critical \
+            -A "view,View Full Log" \
+            -A "tail,Tail Log" \
+            "✗ Sync failed" \
+            "$error_msg\n\nLog: file://$LOG_FILE")
 
-    # Handle user action. Viewers get their own stdio: cron pipes this script
-    # into the job log, and a viewer that inherits the pipe keeps the job
-    # "running" until it closes. cosmic-edit did that for the whole 2026-10-14
-    # morning and wrote its theme errors into the cron log as it went.
-    case "$action" in
-        view)
-            # Open log in default text editor or less
-            if command -v xdg-open &> /dev/null; then
-                xdg-open "$LOG_FILE" >/dev/null 2>&1 &
-            else
-                # Fallback: open in terminal with less
-                x-terminal-emulator -e less "$LOG_FILE" >/dev/null 2>&1 &
-            fi
-            ;;
-        tail)
-            # Open terminal tailing the log
-            x-terminal-emulator -e bash -c "tail -f '$LOG_FILE'; exec bash" >/dev/null 2>&1 &
-            ;;
-    esac
+        # Handle user action. Viewers get their own stdio: cron pipes this script
+        # into the job log, and a viewer that inherits the pipe keeps the job
+        # "running" until it closes. cosmic-edit did that for the whole 2026-10-14
+        # morning and wrote its theme errors into the cron log as it went.
+        case "$action" in
+            view)
+                # Open log in default text editor or less
+                if command -v xdg-open &> /dev/null; then
+                    xdg-open "$LOG_FILE" >/dev/null 2>&1 &
+                else
+                    # Fallback: open in terminal with less
+                    x-terminal-emulator -e less "$LOG_FILE" >/dev/null 2>&1 &
+                fi
+                ;;
+            tail)
+                # Open terminal tailing the log
+                x-terminal-emulator -e bash -c "tail -f '$LOG_FILE'; exec bash" >/dev/null 2>&1 &
+                ;;
+        esac
+    ) </dev/null >/dev/null 2>&1 &
 
     exit 1
 fi
