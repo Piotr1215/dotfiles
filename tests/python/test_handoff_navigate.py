@@ -44,7 +44,7 @@ def test_agent_kind_spawns_in_background(monkeypatch, tmp_path):
     assert nav.act_on_kind(row) == "agent"
     assert calls[0][1:] == ["--name", "aa476008-handoff", "--cwd", str(Path.home() / "loft"),
                             "--origin", "piotr", "--task", UUID, "--prompt", "exact prompt",
-                            "--json", "--agent", "code-writer"]
+                            "--json", "--runner", "claude", "--agent", "code-writer"]
     assert len(calls) == 1
 
 
@@ -101,7 +101,8 @@ def test_spawn_command_runs_directly_in_background(monkeypatch):
     monkeypatch.setattr(nav, "run", run)
     row = dict(task("cmd: ~/.claude/scripts/__spawn_agent.sh --name worker --prompt 'hello world'"), kind="agent")
     assert nav.act_on_kind(row) == "agent"
-    assert calls[0][-3:] == ["--prompt", "hello world", "--json"]
+    assert calls[0][-4:] == ["--runner", "claude", "--origin", "piotr"]
+    assert calls[0][calls[0].index("--prompt") + 1] == "hello world"
     assert calls[1] == [str(Path.home() / ".claude/scripts/__tw.sh"), "note", UUID, "tmux session worker"]
     assert len(calls) == 2
 
@@ -1491,3 +1492,34 @@ def test_spawned_command_session_is_available_to_key_zero(monkeypatch, tmp_path)
     result = subprocess.run([str(PATH.parent / "__tui_dispatch.sh"), "0", UUID], env=env, text=True, capture_output=True)
     assert result.returncode == 0
     assert result.stdout.strip() == "switch-client -t %42"
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_provider_kind_controls_both_spawn_paths(monkeypatch, provider):
+    calls = []
+    monkeypatch.setattr(nav, "live_agent_session", lambda row: "")
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '{"session":"worker"}')
+    monkeypatch.setattr(nav, "run", run)
+    row = dict(task("agent-brief: do work"), kind=provider)
+    assert nav.act_on_kind(row) == "agent"
+    assert calls[0][calls[0].index("--runner") + 1] == provider
+    assert calls[0][calls[0].index("--origin") + 1] == "piotr"
+    calls.clear()
+    row = dict(task("cmd: ~/.claude/scripts/__spawn_agent.sh --runner other --origin gordon --prompt hello"), kind=provider)
+    assert nav.act_on_kind(row) == "agent"
+    assert calls[0].count("--runner") == calls[0].count("--origin") == 1
+    assert calls[0][calls[0].index("--runner") + 1] == provider
+    assert calls[0][calls[0].index("--origin") + 1] == "piotr"
+    assert len(calls) == 2
+
+
+def test_provider_kinds_are_registered_and_handoff_reports_show_kind():
+    config = (PATH.parents[1] / ".taskrc").read_text()
+    lines = dict(line.split("=", 1) for line in config.splitlines()
+                 if "=" in line and not line.lstrip().startswith("#"))
+    assert {"agent", "claude", "codex"} <= set(lines["uda.kind.values"].split(","))
+    for report in ("handoffs", "handoffs-kind", "handoffs-issue", "handoffs-area"):
+        assert "kind" in lines[f"report.{report}.columns"].split(",")
+        assert "Kind" in lines[f"report.{report}.labels"].split(",")

@@ -340,7 +340,7 @@ def live_agent_session(task):
             sessions.append(argv[argv.index("--name") + 1])
     except (ValueError, IndexError):
         pass
-    if (task_kind(task) == "agent" or sessions) and UUID.fullmatch(task.get("uuid", "")):
+    if (task_kind(task) in AGENT_KINDS or sessions) and UUID.fullmatch(task.get("uuid", "")):
         sessions.append(task["uuid"][:8] + "-handoff")
     for session in dict.fromkeys(sessions):
         if any(ord(char) < 32 or ord(char) == 127 for char in session):
@@ -403,7 +403,8 @@ def cmd_page(task):
     return ""
 
 
-KINDS = {"slack", "command", "pr", "ack", "other", "agent"}
+AGENT_KINDS = {"agent", "claude", "codex"}
+KINDS = {"slack", "command", "pr", "ack", "email", "other"} | AGENT_KINDS
 # The fixed line puts the row's command in the next editing buffer, unsubmitted,
 # and arms a one-shot hook: the first command Piotr runs there that exits 0
 # calls `verify` (Piotr, 11 Nov: "once command is ran verify it and close task").
@@ -578,11 +579,25 @@ def act_on_kind(task, slack=False):
     # annotation_urls already opened a cmd_page, so it needs no window.
     runnable = not cmd_page(task) and (command or kind == "command")
     try:
-        if (command or kind == "agent") and (session := live_agent_session(task)):
+        if (command or kind in AGENT_KINDS) and (session := live_agent_session(task)):
             attach_agent_session(session)
             return "agent"
         spawn_argv = spawn_command(command) if command else None
         if spawn_argv:
+            if kind in AGENT_KINDS:
+                provider = "claude" if kind == "agent" else kind
+                # The row is authoritative even when a saved command has an old runner.
+                filtered = []
+                index = 0
+                while index < len(spawn_argv):
+                    if spawn_argv[index] in ("--runner", "--origin"):
+                        if index + 1 >= len(spawn_argv):
+                            raise ValueError("spawn option needs a value")
+                        index += 2
+                        continue
+                    filtered.append(spawn_argv[index])
+                    index += 1
+                spawn_argv = filtered + ["--runner", provider, "--origin", "piotr"]
             try:
                 result = run(spawn_argv, timeout=120, capture_output=True, text=True)
             except subprocess.CalledProcessError as error:
@@ -596,7 +611,7 @@ def act_on_kind(task, slack=False):
             run([str(Path.home() / ".claude/scripts/__tw.sh"), "note", task["uuid"],
                  "tmux session " + session], capture_output=True, text=True)
             return "agent"
-        if kind == "agent" and not command:
+        if kind in AGENT_KINDS and not command:
             uuid = task["uuid"]
             if not UUID.fullmatch(uuid):
                 raise ValueError("invalid task UUID")
@@ -610,6 +625,7 @@ def act_on_kind(task, slack=False):
             spawn = os.environ.get("HANDOFF_SPAWN_COMMAND", str(Path.home() / ".claude/scripts/__spawn_agent.sh"))
             argv = [spawn, "--name", uuid[:8] + "-handoff", "--cwd", str(Path.home() / "loft"),
                     "--origin", "piotr", "--task", uuid, "--prompt", brief, "--json"]
+            argv += ["--runner", "claude" if kind == "agent" else kind]
             agent = newest_note(task, "agent")
             if re.fullmatch(r"[a-zA-Z0-9_-]+", agent) and any(
                 (Path.home() / directory / (agent + suffix)).is_file()
@@ -873,9 +889,9 @@ def main(argv=None):
         if not task.get("start") and not blocked:
             return 0
         command = newest_note(task, "cmd")
-        if task_kind(task) == "agent" or (command and spawn_command(command)) or agent_sessions(task):
+        if task_kind(task) in AGENT_KINDS or (command and spawn_command(command)) or agent_sessions(task):
             record_start(uuid)
-        if (task_kind(task) == "agent" and not command) or (command and spawn_command(command)):
+        if (task_kind(task) in AGENT_KINDS and not command) or (command and spawn_command(command)):
             act_on_kind(task)
             return 0
         if uuid.lower() == MERGE_ROW and "standing" in task.get("tags", []):
