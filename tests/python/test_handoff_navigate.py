@@ -1521,3 +1521,16 @@ def test_provider_kinds_are_registered_and_handoff_reports_show_kind():
     for report in ("handoffs", "handoffs-kind", "handoffs-issue", "handoffs-area"):
         assert "kind" in lines[f"report.{report}.columns"].split(",")
         assert "Kind" in lines[f"report.{report}.labels"].split(",")
+
+
+def test_provider_override_preserves_flag_shaped_prompt(monkeypatch):
+    calls = []
+    monkeypatch.setattr(nav, "live_agent_session", lambda row: "")
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '{"session":"worker"}')
+    monkeypatch.setattr(nav, "run", run)
+    row = dict(task("cmd: ~/.claude/scripts/__spawn_agent.sh --prompt '--runner'"), kind="codex")
+    assert nav.act_on_kind(row) == "agent"
+    assert calls[0][calls[0].index("--prompt") + 1] == "--runner"
+    assert calls[0][-4:] == ["--runner", "codex", "--origin", "piotr"]
