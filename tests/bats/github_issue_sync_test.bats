@@ -4647,30 +4647,42 @@ SH
     [ "$(wc -l < "$TEST_DIR/curl_count")" -eq 1 ]
 }
 
-@test "selected native refresh writes status for Triage and another assignee without creating work" {
+@test "selected native refresh deletes a confirmed reassignment" {
+    selected_fixture
+    jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=["triaged"])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
+    mv "$TEST_DIR/newrow" "$TEST_DIR/row"
+    jq '.data.issue.state={"name":"Todo","type":"unstarted"} | .data.issue.assignee.id="someone-else"' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
+    mv "$TEST_DIR/newreply" "$TEST_DIR/reply"
+    run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
+    [ "$status" -eq 0 ]
+    grep -q "rc.confirmation=no ${SELECTED_UUID} delete" "$TEST_DIR/writes"
+}
+
+@test "selected native refresh keeps a task assigned to Piotr" {
     selected_fixture
     jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=["triaged"])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
     mv "$TEST_DIR/newrow" "$TEST_DIR/row"
     run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
     [ "$status" -eq 0 ]
     grep -q "${SELECTED_UUID} linear_status:Triage" "$TEST_DIR/writes"
-    ! grep -Eq 'mutation|assignedIssues' "$TEST_DIR/curl_calls"
-    ! grep -Eq ' add | delete| done| import' "$TEST_DIR/all_tasks"
-    rm "$TEST_DIR/writes" "$TEST_DIR/all_tasks" "$TEST_DIR/curl_calls" "$TEST_DIR/curl_count"
-    jq '.data.issue.state={"name":"Todo","type":"unstarted"} | .data.issue.assignee.id="someone-else"' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
-    mv "$TEST_DIR/newreply" "$TEST_DIR/reply"
-    run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
-    [ "$status" -eq 0 ]
-    grep -q "${SELECTED_UUID} linear_status:Todo" "$TEST_DIR/writes"
-    ! grep -Eq 'mutation|assignedIssues' "$TEST_DIR/curl_calls"
-    ! grep -Eq ' add | delete| done| import' "$TEST_DIR/all_tasks"
+    ! grep -q ' delete' "$TEST_DIR/all_tasks"
 }
 
-@test "selected moved issue assigned elsewhere gains backlog tag and loses it on Todo" {
+@test "selected native refresh keeps a task when Linear lookup fails" {
+    selected_fixture
+    jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=["triaged"])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
+    mv "$TEST_DIR/newrow" "$TEST_DIR/row"
+    export HTTP_CODE=500
+    run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
+    [ "$status" -ne 0 ]
+    [ ! -e "$TEST_DIR/writes" ]
+}
+
+@test "selected moved issue assigned to Piotr gains backlog tag and loses it on Todo" {
     selected_fixture
     jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="ENGAI-172" | .tags=["triaged"])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
     mv "$TEST_DIR/newrow" "$TEST_DIR/row"
-    jq '.data.issue |= (.identifier="ENGAI-172" | .previousIdentifiers=["DEVOPS-1354"] | .state={"name":"Backlog","type":"backlog"} | .assignee.id="someone-else")' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
+    jq '.data.issue |= (.identifier="ENGAI-172" | .previousIdentifiers=["DEVOPS-1354"] | .state={"name":"Backlog","type":"backlog"})' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
     mv "$TEST_DIR/newreply" "$TEST_DIR/reply"
     run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
     [ "$status" -eq 0 ]

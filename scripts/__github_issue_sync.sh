@@ -1926,6 +1926,11 @@ selected_sync() {
         if [[ "$is_view" == true ]]; then task rc.confirmation=no "$uuid" "done"; else handle_task_completion "$uuid" "$(jq -r '.description' <<<"$row")" complete; fi
         return
     fi
+    if [[ "$is_view" != true && "$assignee" != "$LINEAR_USER_ID" ]]; then
+        log "Issue is confirmed unassigned from me. Deleting task from Taskwarrior."
+        task rc.confirmation=no "$uuid" delete
+        return
+    fi
     if [[ "$assignee" != "$LINEAR_USER_ID" || "$state" == Triage || "$(jq -r '.state.type' <<<"$issue")" == triage ]]; then
         log "Issue $key remains in $state or is assigned elsewhere; retained selected row"
         return 0
