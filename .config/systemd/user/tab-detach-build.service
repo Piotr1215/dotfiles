@@ -1,0 +1,17 @@
+[Unit]
+Description=Rebuild the tab-detach browser extension when its build is missing
+Documentation=file:///home/decoder/dev/tab-detach/README.md
+# Chrome loads tab-detach unpacked from dist/chrome, gitignored build output.
+# A reclone or restore drops it, Chrome then cannot load the extension and
+# Ctrl+D falls back to bookmarking, with no error anywhere. Rebuild at login,
+# before the browser starts; a build that is already there is left alone.
+ConditionPathExists=%h/dev/tab-detach/build.mjs
+ConditionPathExists=!%h/dev/tab-detach/dist/chrome/manifest.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/tab-detach
+ExecStart=/usr/bin/node build.mjs
+
+[Install]
+WantedBy=default.target
