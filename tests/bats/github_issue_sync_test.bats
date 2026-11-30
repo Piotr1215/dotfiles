@@ -3341,7 +3341,7 @@ EOF
     sync_issues_to_taskwarrior() { echo "SYNC" >> "${TEST_DIR}/calls.log"; }
 
     run main
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 2 ]
     [[ "$output" =~ "SKIPPING find_and_clean_reassigned_tasks" ]]
     [[ "$output" =~ "SKIPPING compare_and_clean_tasks" ]]
     grep -q "SYNC" "${TEST_DIR}/calls.log"
@@ -3461,7 +3461,7 @@ EOF
     sync_issues_to_taskwarrior() { SYNC_NEW_ISSUE_IDS=("DEVOPS-101"); }
 
     run main
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [[ "$output" =~ "Skipping issue prep trigger" ]]
     [ "$(cat "$ISSUE_PREP_SYNC_STATE_DIR/pending-issue-ids")" = "DEVOPS-101" ]
     [[ ! "$output" =~ "Issue prep IDs queued for test" ]]
@@ -3477,7 +3477,7 @@ EOF
     sync_issues_to_taskwarrior() { SYNC_NEW_ISSUE_IDS=("DEVOPS-101"); return 1; }
 
     run main
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [[ "$output" =~ "Skipping issue prep trigger" ]]
     [ "$(cat "$ISSUE_PREP_SYNC_STATE_DIR/pending-issue-ids")" = "DEVOPS-101" ]
     [[ ! "$output" =~ "Issue prep IDs queued for test" ]]
@@ -4791,4 +4791,47 @@ SH
     create_and_annotate_task "$short" linear https://linear.app/test DEVOPS-42 admin Todo '' '' '' '' '' '' '' "$title"
     [ "$(cat "$TEST_DIR/created_title")" = "$short" ]
     grep -Fx "linear-title: $title" "$TEST_DIR/notes"
+}
+
+@test "sync failure reports the issue and returns failure" {
+    export HOME="$TEST_DIR"
+    get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-2079"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    sync_to_taskwarrior() { log "Conflicting task identities for DEVOPS-2079; leaving both unchanged"; return 1; }
+    run main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ERROR: Linear sync failed for DEVOPS-2079"* ]]
+    [[ "$output" == *"Skipping issue prep trigger"* ]]
+    [[ "$output" != *"Synchronization completed successfully"* ]]
+}
+
+@test "main fails when issue prep cannot be queued" {
+    export HOME="$TEST_DIR"
+    export ISSUE_PREP_SYNC_STATE_DIR="$TEST_DIR/prep-state"
+    get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-101"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    sync_issues_to_taskwarrior() { SYNC_NEW_ISSUE_IDS=(DEVOPS-101); SYNC_FAILED_ISSUE_IDS=(); }
+    queue_issue_prep_ids() { return 1; }
+    run main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ERROR: Linear sync failed for DEVOPS-101"* ]]
+}
+
+@test "real identity conflict names its cause and leaves both tasks intact" {
+    use_real_task_in_sandbox
+    task add "current" linear_issue_id:DEVOPS-2079 >/dev/null
+    task add "old" linear_issue_id:OLD-1 >/dev/null
+    local old
+    old=$(task linear_issue_id:OLD-1 export | jq -r '.[0].uuid')
+    task "$old" annotate -- 'linear uuid: f6b427d4-8af5-4241-888a-a5c762f75959' >/dev/null
+    get_linear_issues() { printf '%s\n' '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-2079","description":"current","repository":"linear","html_url":"https://linear.app/issue/DEVOPS-2079","project":"p","status":"Backlog"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    export HOME="$TEST_DIR"
+    run main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DEVOPS-2079: conflicting task identities"* ]]
+    [ "$(task status:pending count)" = 2 ]
 }

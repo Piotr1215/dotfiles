@@ -62,3 +62,13 @@ setup() {
   [ "$status" -eq 1 ]
   grep -q 'ERROR - .*envrc not found' "$SYNC_LOG_FILE"
 }
+
+@test "a sync conflict identifies the issue in the failure notice" {
+  printf '#!/usr/bin/env bash\necho "ERROR: Linear sync failed for DEVOPS-2079; issue prep skipped"\nexit 1\n' > "$SYNC_SCRIPT"
+  printf '#!/usr/bin/env bash\nprintf "%%s\n" "$*" > "$HOME/notification"\n' > "$bin_dir/dunstify"
+  run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAILED: ERROR: Linear sync failed for DEVOPS-2079"* ]]
+  for _ in {1..50}; do [[ -s "$HOME/notification" ]] && break; sleep 0.02; done
+  grep -q 'DEVOPS-2079' "$HOME/notification"
+}

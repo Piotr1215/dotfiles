@@ -1471,6 +1471,7 @@ sync_to_taskwarrior() {
         if [[ -n "$uuid_match" ]]; then
             if [[ -n "$existing_task_uuid" && "$existing_task_uuid" != null && "$existing_task_uuid" != "$uuid_match" ]]; then
                 log "Conflicting task identities for $issue_number; leaving both unchanged"
+                SYNC_FAILURE_REASON="conflicting task identities"
                 return 1
             fi
             existing_task_uuid="$uuid_match"
@@ -1694,8 +1695,15 @@ sync_issues_to_taskwarrior() {
     local issues="$1"
     local sync_status=0
     SYNC_NEW_ISSUE_IDS=()
+    SYNC_FAILED_ISSUE_IDS=()
     while IFS= read -r line; do
-        sync_to_taskwarrior "$line" || sync_status=$?
+        SYNC_FAILURE_REASON=""
+        if sync_to_taskwarrior "$line"; then
+            :
+        else
+            sync_status=$?
+            SYNC_FAILED_ISSUE_IDS+=("$(jq -r '.issue_id // "unknown"' <<<"$line")${SYNC_FAILURE_REASON:+: $SYNC_FAILURE_REASON}")
+        fi
     done < <(echo "$issues" | jq -c '.')
     return "$sync_status"
 }
@@ -2007,8 +2015,11 @@ main() {
     [[ -s "$prep_state_dir/pending-issue-ids" ]] && pending_prep=true
     compgen -G "$prep_state_dir/snapshot.*" >/dev/null && pending_prep=true
     if [[ "$fetch_status" -eq 0 && "$sync_status" -eq 0 && ( -n "$prep_ids" || "$pending_prep" == true ) ]]; then
-        queue_issue_prep_ids "$(printf '%s\n' "${SYNC_NEW_ISSUE_IDS[@]}" | sort -u)" || \
-            log "WARN: could not queue new issue IDs for prep"
+        if ! queue_issue_prep_ids "$(printf '%s\n' "${SYNC_NEW_ISSUE_IDS[@]}" | sort -u)"; then
+            sync_status=1
+            SYNC_FAILED_ISSUE_IDS+=("${SYNC_NEW_ISSUE_IDS[@]}")
+            log "ERROR: could not queue issue IDs for prep"
+        fi
     elif [[ "$fetch_status" -ne 0 || "$sync_status" -ne 0 ]]; then
         if [[ -n "$prep_ids" ]]; then
             queue_issue_prep_ids "$prep_ids" no || log "WARN: could not queue new issue IDs for prep"
@@ -2029,6 +2040,14 @@ main() {
         compare_and_clean_tasks "$all_descriptions" "$all_issue_ids"
     else
         log "GUARD: SKIPPING compare_and_clean_tasks — Linear fetch incomplete/errored (status $fetch_status); tasks left untouched."
+    fi
+
+    if [[ "$fetch_status" -ne 0 || "$sync_status" -ne 0 ]]; then
+        local failed_ids
+        failed_ids=$(printf '%s\n' "${SYNC_FAILED_ISSUE_IDS[@]}" | paste -sd, -)
+        log "ERROR: Linear sync failed${failed_ids:+ for $failed_ids} (fetch status $fetch_status, sync status $sync_status); issue prep skipped"
+        if [[ "$fetch_status" -ne 0 ]]; then return "$fetch_status"; fi
+        return "$sync_status"
     fi
 
     log "Synchronization completed successfully"
