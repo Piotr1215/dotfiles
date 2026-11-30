@@ -586,18 +586,8 @@ def act_on_kind(task, slack=False):
         if spawn_argv:
             if kind in AGENT_KINDS:
                 provider = "claude" if kind == "agent" else kind
-                # The row is authoritative even when a saved command has an old runner.
-                filtered = []
-                index = 0
-                while index < len(spawn_argv):
-                    if spawn_argv[index] in ("--runner", "--origin"):
-                        if index + 1 >= len(spawn_argv):
-                            raise ValueError("spawn option needs a value")
-                        index += 2
-                        continue
-                    filtered.append(spawn_argv[index])
-                    index += 1
-                spawn_argv = filtered + ["--runner", provider, "--origin", "piotr"]
+                # The launcher uses the last occurrence, so leave literal arguments intact.
+                spawn_argv += ["--runner", provider, "--origin", "piotr"]
             try:
                 result = run(spawn_argv, timeout=120, capture_output=True, text=True)
             except subprocess.CalledProcessError as error:

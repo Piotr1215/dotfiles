@@ -1509,9 +1509,7 @@ def test_provider_kind_controls_both_spawn_paths(monkeypatch, provider):
     calls.clear()
     row = dict(task("cmd: ~/.claude/scripts/__spawn_agent.sh --runner other --origin gordon --prompt hello"), kind=provider)
     assert nav.act_on_kind(row) == "agent"
-    assert calls[0].count("--runner") == calls[0].count("--origin") == 1
-    assert calls[0][calls[0].index("--runner") + 1] == provider
-    assert calls[0][calls[0].index("--origin") + 1] == "piotr"
+    assert calls[0][-4:] == ["--runner", provider, "--origin", "piotr"]
     assert len(calls) == 2
 
 
