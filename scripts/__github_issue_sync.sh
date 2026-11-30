@@ -1209,7 +1209,7 @@ create_and_annotate_task() {
     
     local task_uuid
     # Don't add +linear tag - it's redundant with linear_issue_id field
-    local tag_args=("+linear_sync_owned")
+    local tag_args=()
     [[ "$issue_repo_name" != "linear" ]] && tag_args+=("+$issue_repo_name")
     [[ -n "$fresh_tag" ]] && tag_args+=("$fresh_tag")
     [[ "${SELECTED_SYNC:-0}" == 1 ]] && tag_args+=("+work")
@@ -1704,14 +1704,14 @@ sync_issues_to_taskwarrior() {
 # PHASE 5: CLEANUP AND MAINTENANCE
 # ====================================================
 
-# Delete only tasks created by this sync, never Gordon's or Piotr's handoffs.
+# Keep Gordon and Piotr handoffs when a linked issue is reassigned.
 delete_reassigned_task() {
     local task_json="$1" task_uuid="$2"
-    if jq -e '((.tags // []) | index("linear_sync_owned") != null and index("gordon") == null and index("piotr") == null)' <<<"$task_json" >/dev/null; then
-        log "Issue is confirmed unassigned from me. Deleting sync-owned task."
+    if jq -e '((.tags // []) | index("gordon") == null and index("piotr") == null)' <<<"$task_json" >/dev/null; then
+        log "Issue is confirmed unassigned from me. Deleting linked task."
         task rc.confirmation=no "$task_uuid" delete
     else
-        log "Issue is confirmed unassigned from me. Keeping task without eligible sync ownership."
+        log "Issue is confirmed unassigned from me. Keeping handoff task."
     fi
 }
 
