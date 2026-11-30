@@ -1209,7 +1209,7 @@ create_and_annotate_task() {
     
     local task_uuid
     # Don't add +linear tag - it's redundant with linear_issue_id field
-    local tag_args=()
+    local tag_args=("+linear_sync_owned")
     [[ "$issue_repo_name" != "linear" ]] && tag_args+=("+$issue_repo_name")
     [[ -n "$fresh_tag" ]] && tag_args+=("$fresh_tag")
     [[ "${SELECTED_SYNC:-0}" == 1 ]] && tag_args+=("+work")
@@ -1704,6 +1704,17 @@ sync_issues_to_taskwarrior() {
 # PHASE 5: CLEANUP AND MAINTENANCE
 # ====================================================
 
+# Delete only tasks created by this sync, never Gordon's or Piotr's handoffs.
+delete_reassigned_task() {
+    local task_json="$1" task_uuid="$2"
+    if jq -e '((.tags // []) | index("linear_sync_owned") != null and index("gordon") == null and index("piotr") == null)' <<<"$task_json" >/dev/null; then
+        log "Issue is confirmed unassigned from me. Deleting sync-owned task."
+        task rc.confirmation=no "$task_uuid" delete
+    else
+        log "Issue is confirmed unassigned from me. Keeping task without eligible sync ownership."
+    fi
+}
+
 # Compare existing Taskwarrior tasks with current issues and mark as completed if not present
 #
 # $2 is the feed's Linear issue ids, one per line. A task whose id is in the
@@ -1784,8 +1795,7 @@ compare_and_clean_tasks() {
                     log "Issue is completed (Released/Canceled/Done/Ready for Release). Marking task as done."
                     handle_task_completion "$task_uuid" "$trimmed_desc" "complete"
                 elif [[ "$issue_status" == "unassigned" ]]; then
-                    log "Issue is confirmed unassigned from me. Deleting task from Taskwarrior."
-                    task rc.confirmation=no "$task_uuid" delete
+                    delete_reassigned_task "$task_json" "$task_uuid"
                 else
                     log "Issue $linear_issue_id is absent from the feed but still assigned to me or unverifiable. Keeping task."
                 fi
@@ -1857,8 +1867,7 @@ find_and_clean_reassigned_tasks() {
                 log "Issue is completed (Released/Canceled/Done/Ready for Release). Marking task as done."
                 handle_task_completion "$task_uuid" "$task_description" "complete"
             elif [[ "$issue_status" == "unassigned" ]]; then
-                log "Issue is confirmed unassigned from me. Deleting task from Taskwarrior."
-                task rc.confirmation=no "$task_uuid" delete
+                delete_reassigned_task "$task_data" "$task_uuid"
             else
                 log "Issue $linear_issue_id is absent from the feed but still assigned to me or unverifiable. Keeping task."
             fi
@@ -1927,8 +1936,7 @@ selected_sync() {
         return
     fi
     if [[ "$is_view" != true && "$assignee" != "$LINEAR_USER_ID" ]]; then
-        log "Issue is confirmed unassigned from me. Deleting task from Taskwarrior."
-        task rc.confirmation=no "$uuid" delete
+        delete_reassigned_task "$(jq -c '.[0]' <<<"$current_row")" "$uuid"
         return
     fi
     if [[ "$assignee" != "$LINEAR_USER_ID" || "$state" == Triage || "$(jq -r '.state.type' <<<"$issue")" == triage ]]; then

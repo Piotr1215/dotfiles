@@ -237,7 +237,7 @@ write_stale_title_task_mock() {
 #!/bin/bash
 case "\$1" in
     "linear_issue_id.any:")
-        echo '[{"uuid":"stale-uuid","description":"old title","status":"pending","linear_issue_id":"${linear_id}"}]'
+        echo '[{"uuid":"stale-uuid","description":"old title","status":"pending","linear_issue_id":"${linear_id}","tags":["linear_sync_owned"]}]'
         ;;
     "_get")
         [[ "\$2" == *".status" ]] && echo "pending"
@@ -296,6 +296,19 @@ EOF
     run find_and_clean_reassigned_tasks '{"issue_id":"DEVOPS-7"}'
     [ "$status" -eq 0 ]
     grep -q "stale-uuid delete" "${TEST_DIR}/task_commands.log"
+}
+
+@test "reassignment deletion retains handoffs and unmarked tasks across both cleanup paths" {
+    for tags in '["gordon"]' '["piotr"]' '["linear_sync_owned","gordon"]' '["linear_sync_owned","piotr"]' '[]'; do
+        write_stale_title_task_mock "DEVOPS-1708"
+        sed -i "s/\[\"linear_sync_owned\"\]/$tags/" "$TEST_DIR/task"
+        : > "$TEST_DIR/task_commands.log"
+        run find_and_clean_reassigned_tasks '{"issue_id":"DEVOPS-7"}'
+        [ "$status" -eq 0 ]
+        run compare_and_clean_tasks "new title" "DEVOPS-7"
+        [ "$status" -eq 0 ]
+        ! grep -q ' delete' "$TEST_DIR/task_commands.log"
+    done
 }
 
 @test "check_linear_issue_status returns active for an open issue assigned to me" {
@@ -1139,6 +1152,7 @@ EOF
     [ "$status" -eq 0 ]
     grep -Fx "Issue title" "${TEST_DIR}/create_args"
     grep -Fx "linear_issue_id:DEVOPS-42" "${TEST_DIR}/create_args"
+    grep -Fx "+linear_sync_owned" "${TEST_DIR}/create_args"
 }
 
 @test "create_and_annotate_task adds fresh tag to new tasks" {
@@ -4649,13 +4663,27 @@ SH
 
 @test "selected native refresh deletes a confirmed reassignment" {
     selected_fixture
-    jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=["triaged"])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
+    jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=["triaged","linear_sync_owned"])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
     mv "$TEST_DIR/newrow" "$TEST_DIR/row"
     jq '.data.issue.state={"name":"Todo","type":"unstarted"} | .data.issue.assignee.id="someone-else"' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
     mv "$TEST_DIR/newreply" "$TEST_DIR/reply"
     run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
     [ "$status" -eq 0 ]
     grep -q "rc.confirmation=no ${SELECTED_UUID} delete" "$TEST_DIR/writes"
+}
+
+@test "selected refresh retains reassigned handoffs and unmarked tasks" {
+    for tags in '["gordon"]' '["piotr"]' '["linear_sync_owned","gordon"]' '["linear_sync_owned","piotr"]' '[]'; do
+        selected_fixture
+        jq --argjson tags "$tags" '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=$tags)' "$TEST_DIR/row" > "$TEST_DIR/newrow"
+        mv "$TEST_DIR/newrow" "$TEST_DIR/row"
+        jq '.data.issue.state={"name":"Todo","type":"unstarted"} | .data.issue.assignee.id="someone-else"' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
+        mv "$TEST_DIR/newreply" "$TEST_DIR/reply"
+        : > "$TEST_DIR/all_tasks"
+        run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
+        [ "$status" -eq 0 ]
+        ! grep -q ' delete' "$TEST_DIR/all_tasks"
+    done
 }
 
 @test "selected native refresh keeps a task assigned to Piotr" {
