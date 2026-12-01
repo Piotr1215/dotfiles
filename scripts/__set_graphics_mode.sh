@@ -46,12 +46,20 @@ apply_graphics() {
   sudo system76-power graphics "${graphics}"
 }
 
-# Set power profile. No sudo required.
+# Set power profile. No sudo required. system76-power applies the profile and still
+# exits 1 when a SCSI host has no link power policy file, as every USB disk does, so a
+# read-back that matches the target counts as set.
 # Arg: $1 = battery|balanced|performance
 apply_profile() {
-  local profile="$1"
+  local profile="$1" expected="${1^}" err current
   echo ">>> system76-power profile ${profile}"
-  system76-power profile "${profile}"
+  err=$(system76-power profile "${profile}" 2>&1) && return 0
+  current=$(system76-power profile 2>/dev/null) || current=""
+  current="${current%%$'\n'*}"
+  current="${current#Power Profile: }"
+  [[ "$current" == "$expected" ]] && return 0
+  printf '%s\n' "$err" "power profile is ${current:-unknown}, expected ${expected}" >&2
+  return 1
 }
 
 # Set what closing the lid does, on battery and plugged in alike: a talk usually runs on

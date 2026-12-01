@@ -49,6 +49,9 @@ if [[ \$# -eq 1 && \$1 == graphics ]]; then
     echo "\${GRAPHICS:-nvidia}"
 elif [[ \$# -eq 1 && \$1 == profile ]]; then
     echo "Power Profile: \${PROFILE:-Balanced}"
+elif [[ \$1 == profile && -n "\${PROFILE_ERROR:-}" ]]; then
+    echo "\$PROFILE_ERROR" >&2
+    exit 1
 fi
 exit 0
 EOF
@@ -307,6 +310,34 @@ EOF
     [ "$status" -eq 0 ]
     [ "$(tail -1 "$log")" == "sudo reboot" ]
     ! grep -q 'sudo poweroff' "$log"
+}
+
+@test "speak goes on to the lid and reboot when the profile lands but system76-power fails" {
+    export PROFILE=Battery PROFILE_ERROR='failed to set scsi host profiles: host0'
+    run "$script" speak --yes --reboot
+    [ "$status" -eq 0 ]
+    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
+    [ "$(tail -1 "$log")" == "sudo reboot" ]
+    [[ "$output" != *'scsi host'* ]]
+}
+
+@test "base goes on to the lid and shutdown when the profile lands but system76-power fails" {
+    export PROFILE=Balanced PROFILE_ERROR='failed to set scsi host profiles: host0'
+    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
+    run "$script" base --yes
+    [ "$status" -eq 0 ]
+    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
+    [ "$(tail -1 "$log")" == "sudo poweroff" ]
+}
+
+@test "a profile that did not land stops before the lid and the reboot, and shows the error" {
+    export PROFILE=Balanced PROFILE_ERROR='daemon is down'
+    run "$script" speak --yes --reboot
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'daemon is down'* ]]
+    [[ "$output" == *'power profile is Balanced, expected Battery'* ]]
+    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
+    ! grep -qE 'sudo (poweroff|reboot)' "$log"
 }
 
 @test "--no-shutdown leaves the machine on" {
