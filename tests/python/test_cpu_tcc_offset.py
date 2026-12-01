@@ -171,6 +171,33 @@ class CpuTccOffsetTest(unittest.TestCase):
             self.assertIn(target, after)
             self.assertIn(target, wanted_by)
 
+    def run_condition(self, graphics):
+        match = re.search(r"(?m)^ExecCondition=/bin/sh -c '([^']*)'$", self.unit)
+        self.assertIsNotNone(match, 'could not extract ExecCondition')
+        marker = self.root / 'prime-discrete'
+        if graphics is not None:
+            marker.write_text(graphics)
+        self.assertIn('/etc/prime-discrete', match.group(1))
+        script = match.group(1).replace('$$', '$').replace('/etc/prime-discrete', str(marker))
+        return subprocess.run(['/bin/sh', '-c', script], env=self.env,
+                              capture_output=True, text=True, timeout=10).returncode
+
+    def test_speak_mode_skips_the_service(self):
+        # systemd skips the unit on 1 to 254 and fails it on 255.
+        self.assertEqual(self.run_condition('on-demand\n'), 1)
+
+    def test_base_mode_runs_the_service(self):
+        self.assertEqual(self.run_condition('on\n'), 0)
+
+    def test_other_or_unknown_graphics_run_the_service(self):
+        for graphics in ('off\n', 'not-on-demand\n', '', None):
+            with self.subTest(graphics=graphics):
+                self.assertEqual(self.run_condition(graphics), 0)
+
+    def test_plug_events_cannot_trip_the_start_limit(self):
+        unit_section = self.unit.split('[Service]')[0].split('[Unit]')[1]
+        self.assertRegex(unit_section, r'(?m)^StartLimitIntervalSec=0$')
+
     def test_shell_syntax_and_shellcheck(self):
         script = self.root / 'execstart.sh'
         script.write_text(self.script + '\n')

@@ -2,6 +2,11 @@
 # supply is online. Otherwise use the firmware's 44 W limit, including when a
 # power bank powers the laptop at talks. The udev rule reapplies the limit when
 # the barrel charger or a USB-C supply is plugged or unplugged.
+# Skipped in speak mode (hybrid graphics, /etc/prime-discrete says on-demand), and
+# back in base mode: a USB-C bank sets AC online while both USB-C supplies read
+# offline, so it passes for the barrel charger and a talk would get 160 W. The
+# firmware's 44 W from boot stays. Plug events come in bursts, so there is no start
+# limit: a limited unit left 160 W set on battery (1 Dec 2026).
 # Keep TCC offset at 13, the firmware default of 92C with TjMax 105C. Piotr
 # wants to "remove any artificial blockages on the chip":
 # "I have good cooling and I need as much power as I can get" (26 Nov 2026).
@@ -18,10 +23,12 @@
 [Unit]
 Description=Apply serval CPU power limit for the power source and TCC offset 13
 After=systemd-modules-load.service suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=no
+ExecCondition=/bin/sh -c '! grep -qx on-demand /etc/prime-discrete'
 Environment=TCC_OFFSET=13
 Environment=PL1_UW=160000000
 Environment=PL1_BATTERY_UW=44000000
