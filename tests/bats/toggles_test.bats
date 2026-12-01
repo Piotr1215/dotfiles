@@ -9,6 +9,38 @@ setup() {
   write_conf
 }
 
+@test "arnold dm toggle reads rule state and sets explicit targets" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/intake" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1 $2" = "rules list" ]; then
+  cat "$BATS_TEST_TMPDIR/rules.json"
+else
+  printf '%s\n' "$*" >> "$BATS_TEST_TMPDIR/actions"
+fi
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/intake"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  export TOGGLES_CONF="${BATS_TEST_DIRNAME}/../../scripts/__toggles.conf"
+  printf '[{"id":"arnold-dm-skip","enabled":true}]\n' > "$BATS_TEST_TMPDIR/rules.json"
+  run "$SCRIPT" __preview arnold-dm-skip
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"state:  skip"* ]]
+  run "$SCRIPT" __run arnold-dm-skip off
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$BATS_TEST_TMPDIR/actions")" == 'rules disable events-slack arnold-dm-skip --by gordon --why toggle board' ]]
+  printf '[{"id":"arnold-dm-skip","enabled":false}]\n' > "$BATS_TEST_TMPDIR/rules.json"
+  run "$SCRIPT" __preview arnold-dm-skip
+  [[ "$output" == *"state:  deliver"* ]]
+  run "$SCRIPT" __run arnold-dm-skip on
+  [ "$status" -eq 0 ]
+  [[ "$(tail -n 1 "$BATS_TEST_TMPDIR/actions")" == 'rules enable events-slack arnold-dm-skip --by gordon --why toggle board' ]]
+  printf '[]\n' > "$BATS_TEST_TMPDIR/rules.json"
+  run "$SCRIPT" __flip arnold-dm-skip
+  [[ "$(wc -l < "$BATS_TEST_TMPDIR/actions")" -eq 2 ]]
+  [[ "$(cat "$TOGGLES_STATE_DIR/arnold-dm-skip.last")" == *refused* ]]
+}
+
 # Fake toggles only: flag files under the test tmpdir, never the real seeds,
 # never a real tmux, never /tmp/timeoff_mode.
 write_conf() {
