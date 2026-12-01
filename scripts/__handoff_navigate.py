@@ -535,6 +535,13 @@ def attach_handoff_session(task, session):
          "s: attached to live session " + session], capture_output=True, text=True)
 
 
+def open_sign_split(session, sign_id):
+    """Run the signer directly in the agent session for Piotr to use."""
+    tmux = os.environ.get("HANDOFF_TMUX_COMMAND", "tmux")
+    signer = Path.home() / ".claude/gh-admin/bin/gh-admin-approve"
+    run([tmux, "split-window", "-t", "=" + session + ":", str(signer), sign_id])
+
+
 def report_spawn_failure(task, reason):
     """Show the spawn error and leave it on the task for Gordon."""
     reason = " ".join(reason.split()) or "spawn failed without an error message"
@@ -581,11 +588,18 @@ def act_on_kind(task, slack=False):
     # annotation_urls already opened a cmd_page, so it needs no window.
     runnable = not cmd_page(task) and (command or kind == "command")
     try:
+        sign_notes = any(re.match(r"^\s*sign:", a.get("description", ""), re.I)
+                         for a in task.get("annotations", []))
+        sign_id = newest_note(task, "sign") if kind == "agent" and newest_note(task, "agent") == "gh-admin" and sign_notes else None
+        if sign_id is not None and not re.fullmatch(r"[0-9a-f]{32}", sign_id):
+            raise ValueError("invalid sign id: expected 32 lowercase hex characters")
         if kind in AGENT_KINDS and not command and not newest_note(task, "agent-brief"):
             report_spawn_failure(task, "add a cmd: or agent-brief: note before starting this agent")
             return "failed"
         if (command or kind in AGENT_KINDS) and (session := live_agent_session(task)):
             attach_agent_session(session)
+            if sign_id is not None:
+                open_sign_split(session, sign_id)
             return "agent"
         spawn_argv = spawn_command(command) if command else None
         if spawn_argv:
@@ -605,6 +619,9 @@ def act_on_kind(task, slack=False):
             # Record the returned name here so key 0 can find it later.
             run([str(Path.home() / ".claude/scripts/__tw.sh"), "note", task["uuid"],
                  "tmux session " + session], capture_output=True, text=True)
+            if sign_id is not None:
+                open_sign_split(session, sign_id)
+                attach_agent_session(session)
             return "agent"
         if kind in AGENT_KINDS and not command:
             uuid = task["uuid"]
@@ -613,6 +630,8 @@ def act_on_kind(task, slack=False):
             session = uuid[:8] + "-handoff"
             if live_agent_session({"annotations": [{"description": "tmux session " + session}]}):
                 attach_handoff_session(task, session)
+                if sign_id is not None:
+                    open_sign_split(session, sign_id)
                 return "agent"
             brief = newest_note(task, "agent-brief")
             if not brief:
@@ -633,6 +652,8 @@ def act_on_kind(task, slack=False):
                 held = re.search(r"task ([0-9a-fA-F-]+) is already held by live tmux session '([a-zA-Z0-9_-]+)'", error.stderr or "")
                 if held and uuid.lower().startswith(held.group(1).lower()):
                     attach_handoff_session(task, held.group(2))
+                    if sign_id is not None:
+                        open_sign_split(held.group(2), sign_id)
                     return "agent"
                 report_spawn_failure(task, (error.stderr or "").strip() or f"exit {error.returncode}")
                 raise
@@ -642,6 +663,9 @@ def act_on_kind(task, slack=False):
             session = json.loads(result.stdout.splitlines()[-1])["session"]
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", session):
                 raise ValueError("spawn returned an invalid session")
+            if sign_id is not None:
+                open_sign_split(session, sign_id)
+                attach_agent_session(session)
             return "agent"
         if slack:
             draft = newest_note(task, "draft")
