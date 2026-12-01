@@ -4835,3 +4835,34 @@ SH
     [[ "$output" == *"DEVOPS-2079: conflicting task identities"* ]]
     [ "$(task status:pending count)" = 2 ]
 }
+
+@test "UUID lookup reports task export failure and preserves stderr" {
+    task() {
+        if [[ "$1" == 'linear_issue_id.any:' ]]; then echo 'task export broke' >&2; return 42; fi
+        echo '[]'
+    }
+    run sync_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"test","status":"Todo"}'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'task export broke'* ]]
+    [[ "$output" == *'Task export failed for DEVOPS-42 (exit status 42)'* ]]
+}
+
+@test "UUID lookup reports empty task export" {
+    task() { [[ "$1" == 'linear_issue_id.any:' ]] || echo '[]'; }
+    run sync_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"test","status":"Todo"}'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Empty task export for DEVOPS-42'* ]]
+}
+
+@test "UUID lookup reports duplicate annotations and preserves jq stderr" {
+    task() {
+        if [[ "$1" == 'linear_issue_id.any:' ]]; then
+            echo '[{"uuid":"one","annotations":[{"description":"linear uuid: f6b427d4-8af5-4241-888a-a5c762f75959"}]},{"uuid":"two","annotations":[{"description":"linear uuid: f6b427d4-8af5-4241-888a-a5c762f75959"}]}]'
+        else echo '[]'; fi
+    }
+    run sync_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"test","status":"Todo"}'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'duplicate Linear UUID'* ]]
+    [[ "$output" == *'Task UUID lookup failed for DEVOPS-42 (jq exit status'* ]]
+    [[ "$output" == *'duplicate UUID is ambiguous'* ]]
+}

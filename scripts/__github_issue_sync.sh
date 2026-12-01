@@ -1467,7 +1467,25 @@ sync_to_taskwarrior() {
     fi
 
     if [[ "${SELECTED_SYNC:-0}" != 1 && "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
-        uuid_match=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r --arg marker "$uuid_marker" '[.[] | select(any(.annotations[]?; .description == $marker)) | .uuid] | if length > 1 then error("duplicate Linear UUID") else .[0] // empty end') || { log "Ambiguous task UUID for $issue_number"; return 1; }
+        local uuid_export uuid_status
+        if uuid_export=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export); then
+            :
+        else
+            uuid_status=$?
+            log "Task export failed for $issue_number (exit status $uuid_status)"
+            return 1
+        fi
+        if [[ -z "$uuid_export" ]]; then
+            log "Empty task export for $issue_number"
+            return 1
+        fi
+        if uuid_match=$(jq -r --arg marker "$uuid_marker" '[.[] | select(any(.annotations[]?; .description == $marker)) | .uuid] | if length > 1 then error("duplicate Linear UUID") else .[0] // empty end' <<<"$uuid_export"); then
+            :
+        else
+            uuid_status=$?
+            log "Task UUID lookup failed for $issue_number (jq exit status $uuid_status; duplicate UUID is ambiguous)"
+            return 1
+        fi
         if [[ -n "$uuid_match" ]]; then
             if [[ -n "$existing_task_uuid" && "$existing_task_uuid" != null && "$existing_task_uuid" != "$uuid_match" ]]; then
                 log "Conflicting task identities for $issue_number; leaving both unchanged"
