@@ -337,10 +337,12 @@ def live_agent_session(task):
     try:
         argv = shlex.split(command)
         if argv and Path(argv[0]).name == "__spawn_agent.sh" and "--name" in argv:
-            sessions.append(argv[argv.index("--name") + 1])
+            sessions = [argv[len(argv) - 1 - argv[::-1].index("--name") + 1]]
+        elif argv and Path(argv[0]).name == "__spawn_agent.sh":
+            sessions = []
     except (ValueError, IndexError):
-        pass
-    if (task_kind(task) in AGENT_KINDS or sessions) and UUID.fullmatch(task.get("uuid", "")):
+        sessions = [] if command else sessions
+    if not command and (task_kind(task) in AGENT_KINDS or sessions) and UUID.fullmatch(task.get("uuid", "")):
         sessions.append(task["uuid"][:8] + "-handoff")
     for session in dict.fromkeys(sessions):
         if any(ord(char) < 32 or ord(char) == 127 for char in session):
@@ -579,6 +581,9 @@ def act_on_kind(task, slack=False):
     # annotation_urls already opened a cmd_page, so it needs no window.
     runnable = not cmd_page(task) and (command or kind == "command")
     try:
+        if kind in AGENT_KINDS and not command and not newest_note(task, "agent-brief"):
+            report_spawn_failure(task, "add a cmd: or agent-brief: note before starting this agent")
+            return "failed"
         if (command or kind in AGENT_KINDS) and (session := live_agent_session(task)):
             attach_agent_session(session)
             return "agent"
@@ -879,6 +884,11 @@ def main(argv=None):
         if not task.get("start") and not blocked:
             return 0
         command = newest_note(task, "cmd")
+        if task_kind(task) in AGENT_KINDS and not command and not newest_note(task, "agent-brief"):
+            act_on_kind(task)
+            run([task_bin, "rc.context=none", "rc.hooks=off", "rc.confirmation=no", uuid, "stop"],
+                capture_output=True, text=True)
+            return 1
         if task_kind(task) in AGENT_KINDS or (command and spawn_command(command)) or agent_sessions(task):
             record_start(uuid)
         if (task_kind(task) in AGENT_KINDS and not command) or (command and spawn_command(command)):

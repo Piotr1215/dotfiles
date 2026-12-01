@@ -107,15 +107,40 @@ def test_spawn_command_runs_directly_in_background(monkeypatch):
     assert len(calls) == 2
 
 
-def test_live_session_checks_command_name_and_handoff_fallback(monkeypatch):
+def test_live_session_checks_only_command_name(monkeypatch):
     seen = []
     def run(args, **kwargs):
         seen.append(args[-1])
         return subprocess.CompletedProcess(args, 0 if args[-1] == "=aa476008-handoff" else 1)
     monkeypatch.setattr(nav.subprocess, "run", run)
     row = dict(task("agent: old-name", "cmd: ~/.claude/scripts/__spawn_agent.sh --name cmd-name"), kind="agent")
-    assert nav.live_agent_session(row) == "aa476008-handoff"
-    assert seen == ["=old-name", "=cmd-name", "=aa476008-handoff"]
+    assert nav.live_agent_session(row) == ""
+    assert seen == ["=cmd-name"]
+
+
+def test_spawn_ignores_recorded_prefix_session(monkeypatch):
+    calls = []
+    monkeypatch.setattr(nav.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0 if args[-1] == "=aa476008-gordon" else 1))
+    monkeypatch.setattr(nav, "attach_agent_session", lambda name: pytest.fail("attached to another agent"))
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '{"session":"wanted"}')
+    monkeypatch.setattr(nav, "run", run)
+    row = dict(task("tmux session aa476008-gordon", "cmd: ~/.claude/scripts/__spawn_agent.sh --name wanted --prompt work"), kind="claude")
+    assert nav.act_on_kind(row) == "agent"
+    assert calls[0][calls[0].index("--name") + 1] == "wanted"
+
+
+def test_missing_agent_instructions_reports_and_stops(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    row = dict(task("link: https://github.com/a/b"), kind="codex", start="20261119T080000Z")
+    monkeypatch.setattr(nav, "task_export", lambda *args: [row])
+    calls = []
+    monkeypatch.setattr(nav, "run", lambda args, **kwargs: calls.append(args))
+    assert nav.main([UUID]) == 1
+    assert calls[0][:2] == ["notify-send", "Handoff"]
+    assert "cmd: or agent-brief:" in calls[0][2]
+    assert calls[-1][-2:] == [UUID, "stop"]
 
 @pytest.mark.parametrize("kind", ["agent", "command"])
 def test_command_with_live_agent_switches_session(monkeypatch, fake_tmux, kind):
@@ -207,7 +232,7 @@ def test_started_agent_handoff_skips_page_navigation(monkeypatch, tmp_path):
 @pytest.mark.parametrize("notes", [
     ("agent-brief: do work",),
     ("cmd: ~/.claude/scripts/__spawn_agent.sh --name worker",),
-    ("agent: worker",),
+    ("agent: worker", "agent-brief: do work"),
 ])
 def test_agent_handoff_records_start_through_wrapper(monkeypatch, tmp_path, notes):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
