@@ -1030,6 +1030,13 @@ def start_row(monkeypatch, tmp_path, row):
     return order
 
 
+def test_approval_opens_and_focuses_brief(monkeypatch, tmp_path, fake_tmux):
+    row = dict(task(), kind="approval", tags=["piotr"], uuid="3726e617-a1b2-464e-8eff-32fc4a2c658c")
+    assert nav.task_kind(row) == "approval"
+    order = start_row(monkeypatch, tmp_path, row)
+    assert order == ["pin", ("focus", row["uuid"], "%18")]
+
+
 @pytest.mark.parametrize("kind", ["ack", "pr", "other", "command", "slack"])
 def test_start_prefills_cmd_for_every_kind(monkeypatch, tmp_path, fake_tmux, kind):
     row = dict(task("brief: check credentials", "cmd: echo check", "what: done"),

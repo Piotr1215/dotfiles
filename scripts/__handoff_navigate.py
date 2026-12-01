@@ -406,7 +406,7 @@ def cmd_page(task):
 
 
 AGENT_KINDS = {"agent", "claude", "codex"}
-KINDS = {"slack", "command", "pr", "ack", "email", "meeting", "other"} | AGENT_KINDS
+KINDS = {"slack", "command", "pr", "ack", "email", "meeting", "approval", "other"} | AGENT_KINDS
 # The fixed line puts the row's command in the next editing buffer, unsubmitted,
 # and arms a one-shot hook: the first command Piotr runs there that exits 0
 # calls `verify` (Piotr, 11 Nov: "once command is ran verify it and close task").
@@ -897,6 +897,11 @@ def main(argv=None):
         if uuid.lower() == MERGE_ROW and "standing" in task.get("tags", []):
             urls = standing_merge_urls(task_bin, uuid)
             navigate_many(urls, window_id("alacritty"))
+            return 0
+        if task_kind(task) == "approval":
+            pane = os.environ.get("TMUX_PANE", "")
+            run([floater, "pin", uuid, pane])
+            run([floater, "focus", uuid, pane])
             return 0
         pane = os.environ.get("TMUX_PANE", "")
         terminal = window_id("alacritty")
