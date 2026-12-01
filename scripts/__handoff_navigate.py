@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 # out vcluster-internal.enterprise links beside the older loft-labs-inc ones.
 SLACK_HOSTS = {"slack.com", "loft-labs-inc.slack.com", "vcluster-internal.enterprise.slack.com"}
 HOSTS = SLACK_HOSTS | {"app.slack.com", "github.com", "linear.app",
-                       "mail.google.com", "app.notion.com", "docs.google.com", "claude.ai"}
+                       "mail.google.com", "app.notion.com", "docs.google.com", "calendar.google.com", "claude.ai"}
 MERGE_ROW = "1fdea853-9f5a-49a6-9221-d27d0d218065"
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
@@ -404,7 +404,7 @@ def cmd_page(task):
 
 
 AGENT_KINDS = {"agent", "claude", "codex"}
-KINDS = {"slack", "command", "pr", "ack", "email", "other"} | AGENT_KINDS
+KINDS = {"slack", "command", "pr", "ack", "email", "meeting", "other"} | AGENT_KINDS
 # The fixed line puts the row's command in the next editing buffer, unsubmitted,
 # and arms a one-shot hook: the first command Piotr runs there that exits 0
 # calls `verify` (Piotr, 11 Nov: "once command is ran verify it and close task").

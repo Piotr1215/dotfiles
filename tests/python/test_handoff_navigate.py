@@ -315,6 +315,25 @@ def test_other_handoff_start_opens_newest_explicit_link(monkeypatch, tmp_path):
     assert calls == [[url]]
 
 
+@pytest.mark.parametrize("url", ["https://docs.google.com/document/d/abc/edit", "https://calendar.google.com/calendar/event?eid=abc"])
+def test_meeting_handoff_start_opens_link(monkeypatch, tmp_path, url):
+    row = dict(task(f"link: {url}"), start="20261201T000000Z", kind="meeting")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    brief = tmp_path / "brief"
+    brief.write_text("<!-- begin open -->\n\n<!-- end open -->\n")
+    calls = []
+    def run(args, **kwargs):
+        if args[-1] == "export":
+            return subprocess.CompletedProcess(args, 0, json.dumps([row]))
+        return subprocess.CompletedProcess(args, 0, str(brief) if "prepare" in args else "")
+    monkeypatch.setattr(nav, "run", run)
+    monkeypatch.setattr(nav, "window_id", lambda _: "")
+    monkeypatch.setattr(nav, "navigate_many", lambda urls, terminal: calls.append(urls))
+    assert nav.task_kind(row) == "meeting"
+    assert nav.main(["start", UUID]) == 0
+    assert calls == [[url]]
+
+
 @pytest.mark.parametrize("url", ["http://example.com/a", "https://user@example.com/a", "https://example.com:443/a"])
 def test_other_handoff_link_keeps_url_safety_checks(url):
     with pytest.raises(ValueError):
