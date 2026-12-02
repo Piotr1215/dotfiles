@@ -32,6 +32,36 @@ MOCK
   [ "${#args[@]}" -eq 9 ]
 }
 
+@test "Slack draft routes its packet to slack-desk" {
+  export PANES=$'%42 triage\n%77 slack-desk'
+  export TASK_JSON='[{"uuid":"12345678-1234-1234-1234-123456789abc","description":"Slack: reply","tags":["piotr","draft"],"annotations":[{"entry":"20261201","description":"target: slack:C123"}]}]'
+  run "$root/scripts/__tui_send_gordon.sh" "$uuid"
+  [ "$status" -eq 0 ]
+  mapfile -t args < "$LOG"
+  [ "${args[0]}" = send-keys ]; [ "${args[2]}" = %77 ]
+  [ "${args[5]}" = '@"12345678-1234-1234-1234-123456789abc|-|no-repo|Slack: reply" ' ]
+  [ "${args[6]}" = switch-client ]; [ "${args[8]}" = %77 ]
+}
+
+@test "Slack draft falls back to Gordon when slack-desk is absent" {
+  export TASK_JSON='[{"uuid":"12345678-1234-1234-1234-123456789abc","description":"Slack: reply","tags":["piotr","draft"],"annotations":[{"entry":"20261201","description":"target: slack:C123"}]}]'
+  run "$root/scripts/__tui_send_gordon.sh" "$uuid"
+  [ "$status" -eq 0 ]
+  mapfile -t args < "$LOG"
+  [ "${args[0]}" = send-keys ]; [ "${args[2]}" = %42 ]; [ "${args[8]}" = %42 ]
+}
+
+@test "latest target and draft tag control routing" {
+  export PANES=$'%42 triage\n%77 slack-desk'
+  export TASK_JSON='[{"uuid":"12345678-1234-1234-1234-123456789abc","description":"Slack: reply","tags":["piotr","draft"],"annotations":[{"entry":"20261201","description":"target: slack:C123"},{"entry":"20261202","description":"target: email:example"}]}]'
+  run "$root/scripts/__tui_send_gordon.sh" "$uuid"
+  [ "$status" -eq 0 ]; mapfile -t args < "$LOG"; [ "${args[2]}" = %42 ]
+  rm "$LOG"
+  export TASK_JSON='[{"uuid":"12345678-1234-1234-1234-123456789abc","description":"Slack: reply","tags":["piotr"],"annotations":[{"entry":"20261201","description":"target: slack:C123"}]}]'
+  run "$root/scripts/__tui_send_gordon.sh" "$uuid"
+  [ "$status" -eq 0 ]; mapfile -t args < "$LOG"; [ "${args[2]}" = %42 ]
+}
+
 @test "failed paste does not switch panes" {
   export SEND_FAIL=1
   run "$root/scripts/__tui_send_gordon.sh" "$uuid"
