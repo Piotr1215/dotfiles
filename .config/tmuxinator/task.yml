@@ -47,7 +47,7 @@ startup_pane: 3
 
 windows:
   - todo:
-      layout: '{"V":2,"L":{"t":"h","w":255,"h":61,"x":0,"y":0,"c":[{"t":"p","w":74,"h":61,"x":0,"y":0,"l":1,"i":1,"I":"%1"},{"t":"v","w":180,"h":61,"x":75,"y":0,"c":[{"t":"p","w":180,"h":26,"x":75,"y":0,"a":true,"i":2,"I":"%4"},{"t":"p","w":180,"h":34,"x":75,"y":27,"l":0,"i":3,"I":"%5"}]}]}}'
+      layout: '{"V":2,"L":{"t":"h","w":255,"h":61,"x":0,"y":0,"c":[{"t":"p","w":74,"h":61,"x":0,"y":0,"l":1,"i":1,"I":"%1"},{"t":"v","w":180,"h":61,"x":75,"y":0,"c":[{"t":"p","w":180,"h":26,"x":75,"y":0,"a":true,"i":2,"I":"%4"},{"t":"h","w":180,"h":34,"x":75,"y":27,"c":[{"t":"p","w":90,"h":34,"x":75,"y":27,"i":3,"I":"%5"},{"t":"p","w":89,"h":34,"x":166,"y":27,"l":0,"i":4,"I":"%6"}]}]}]}}'
       # Add stty to force terminal redraw on focus
       panes:
         # The work margin (Focus, then the cockpit) as a fixed pane. This window
@@ -74,6 +74,12 @@ windows:
         # first 400 chars per hit. Set here, not in his .mcp.json, because
         # __role_home.py rewrites that file from the account on every launch.
         - cd "$HOME/loft/gordon" && MCP_TIMEOUT=120000 PR_WATCH_SCOPE=ai GORDON_PINS_SCOPE=ai MEMORY_SEARCH_COMPACT=1 __claude_with_monitor.sh --system-prompt-file ~/.claude/system-prompts/triage-agent-system-prompt.md --model "$(~/.claude/scripts/__models.sh get gordon)" -- "Start your shift. Do the mandatory recovery your session start names, then keep going."
+        # Slack Desk sits beside Gordon: it owns Piotr's Slack handoffs (Piotr, 2 Dec:
+        # "would be 3rd pane here"). Bus name slack-desk. ~/loft/slack-desk selects
+        # the WORK account; the model is the `slack-desk` role in ~/.claude/models.env.
+        # Intake delivers Slack asks to Piotr to it and falls back to Gordon when
+        # it is off the bus (__slack_desk_route.sh).
+        - cd "$HOME/loft/slack-desk" && MCP_TIMEOUT=120000 __claude_with_monitor.sh --system-prompt-file ~/.claude/system-prompts/slack-desk-system-prompt.md --model "$(~/.claude/scripts/__models.sh get slack-desk)" -- "Start your shift. Run your startup checklist."
   # Kendra is a function, not a session (Piotr1215/claude#230): kendra-fn.timer
   # judges everything sent to the bus name intake every 5 minutes in one fresh
   # headless call per batch and applies the verdicts with scripts. This pane
