@@ -83,6 +83,38 @@ def make_status_script(directory: Path) -> tuple[Path, Path]:
 
 
 class CodexAgentBindingHookTest(unittest.TestCase):
+    def test_team_identity_does_not_replace_private_pane_or_ledger(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            status_script, status_log = make_status_script(root)
+            kwargs = dict(pane="%42", status_script=status_script, status_log=status_log,
+                          tmux_session="private-session")
+            run_hook(root, "mcp__agents__agent_register", "private", **kwargs)
+            ledger = root / "agent-sessions.tsv"
+            original_ledger = ledger.read_text()
+            run_hook(root, "mcp__agents_team__agent_register", "piotr-review", **kwargs)
+            run_hook(root, "mcp__agents_team__agent_deregister", "piotr-review", **kwargs)
+            self.assertEqual(status_log.read_text(), "set private %42\n")
+            self.assertEqual(ledger.read_text(), original_ledger)
+
+    def test_team_register_and_deregister_preserve_private_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            run_hook(home, "mcp__agents__agent_register", "private-agent", "/socket")
+            private = home / "agent-bindings" / "private-agent.json"
+            before = private.read_bytes()
+            result = run_hook(home, "mcp__agents_team__agent_register", "piotr-review", "/socket")
+            team = home / "agent-bindings" / "piotr-review.json"
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(json.loads(team.read_text()), {
+                "agent": "piotr-review", "thread_id": "thread-123", "socket_path": "/socket",
+            })
+            self.assertEqual(private.read_bytes(), before)
+            result = run_hook(home, "mcp__agents_team__agent_deregister", "piotr-review")
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(team.exists())
+            self.assertEqual(private.read_bytes(), before)
+
     def test_register_binds_agent_name_to_codex_thread(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             codex_home = Path(directory)

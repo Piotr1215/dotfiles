@@ -8,8 +8,14 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+REGISTER_TOOLS = {f"mcp__{server}__agent_register" for server in ("agents", "agents_team")}
+DEREGISTER_TOOLS = {f"mcp__{server}__agent_deregister" for server in ("agents", "agents_team")}
+
 
 def update_tmux_agent_label(tool_name: str, agent_name: str) -> None:
+    # The pane has one private-bus label. A team identity must not replace it.
+    if tool_name.startswith("mcp__agents_team__"):
+        return
     pane = os.environ.get("CODEX_TMUX_PANE", "")
     if not pane:
         return
@@ -23,9 +29,9 @@ def update_tmux_agent_label(tool_name: str, agent_name: str) -> None:
     if not status_script.is_file() or not os.access(status_script, os.X_OK):
         return
 
-    if tool_name == "mcp__agents__agent_register":
+    if tool_name in REGISTER_TOOLS:
         args = ["set", agent_name, pane]
-    elif tool_name == "mcp__agents__agent_deregister":
+    elif tool_name in DEREGISTER_TOOLS:
         args = ["clear", pane, agent_name]
     else:
         return
@@ -140,17 +146,19 @@ def main() -> int:
     binding_dir = codex_home / "agent-bindings"
     binding_path = binding_dir / f"{quote(agent_name, safe='')}.json"
 
-    if tool_name == "mcp__agents__agent_deregister":
+    if tool_name in DEREGISTER_TOOLS:
         binding_path.unlink(missing_ok=True)
         update_tmux_agent_label(tool_name, agent_name)
-        ledger_remove(agent_name)
+        if tool_name.startswith("mcp__agents__"):
+            ledger_remove(agent_name)
         return 0
-    if tool_name != "mcp__agents__agent_register":
+    if tool_name not in REGISTER_TOOLS:
         return 0
     update_tmux_agent_label(tool_name, agent_name)
     group = tool_input.get("group") or "default"
     response = payload.get("tool_response") or payload.get("toolResponse")
-    ledger_append(agent_name, group, response_agent_id(response))
+    if tool_name.startswith("mcp__agents__"):
+        ledger_append(agent_name, group, response_agent_id(response))
     if not session_id:
         return 0
 
