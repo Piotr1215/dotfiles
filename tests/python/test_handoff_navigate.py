@@ -1524,10 +1524,14 @@ def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(nav, "task_export", lambda *args: [row])
     monkeypatch.setattr(nav, "origin_pane", lambda: "%12")
-    monkeypatch.setattr(nav, "run", lambda args, **kwargs: calls.append(args))
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="$7\n")
+    monkeypatch.setattr(nav, "run", run)
     monkeypatch.setattr(nav, "navigation_urls", lambda *args: pytest.fail("read stale brief"))
     assert nav.main(["start", nav.MERGE_ROW]) == 0
-    assert calls == [["tmux", "new-window", "-t", "%12", "-n", "merge-queue",
+    assert calls == [["tmux", "display-message", "-p", "-t", "%12", "#{session_id}"],
+                     ["tmux", "new-window", "-t", "$7:", "-n", "merge-queue",
                       str(Path.home() / ".claude/scripts/__merge_row_run.sh")]]
 
 

@@ -920,7 +920,11 @@ def main(argv=None):
             return 0
         if uuid.lower() == MERGE_ROW and "standing" in task.get("tags", []):
             tmux = os.environ.get("HANDOFF_TMUX_COMMAND", "tmux")
-            run([tmux, "new-window", "-t", origin_pane(), "-n", "merge-queue",
+            session = run([tmux, "display-message", "-p", "-t", origin_pane(), "#{session_id}"],
+                          capture_output=True, text=True).stdout.strip()
+            if not re.fullmatch(r"\$[0-9]+", session):
+                raise ValueError("tmux did not report the origin session")
+            run([tmux, "new-window", "-t", session + ":", "-n", "merge-queue",
                  str(Path.home() / ".claude/scripts/__merge_row_run.sh")])
             return 0
         if task_kind(task) == "approval":
