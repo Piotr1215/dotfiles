@@ -48,6 +48,31 @@ def test_agent_kind_spawns_in_background(monkeypatch, tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("uuid,brief", [
+    ("a2c3a998-2db8-45b6-91c1-fe8a1002e2b5",
+     "Work with Piotr to review the RevOps GPU Tools Slack app request and its current declared scopes. Recheck the request and Vish’s reply, explain any mismatch, and let Piotr decide and perform the approval or denial. Do not submit a Slack action."),
+    ("4db93838-2d83-4a5b-ba85-0d41421d4db0",
+     "Work with Piotr to renew the work Claude login. Check current auth status without exposing credentials, guide him through the sign-in and verify the resulting status. Do not access or disclose secrets."),
+])
+def test_claude_row_spawns_from_saved_brief_among_newer_notes(monkeypatch, uuid, brief):
+    row = {"uuid": uuid, "kind": "claude", "tags": ["piotr", "work"], "annotations": [
+        {"entry": "20261201T152937Z", "description": "what: Approve starting an agent"},
+        {"entry": "20261201T162540Z", "description": "agent-brief: " + brief},
+        {"entry": "20261201T162837Z", "description": "what: Review with an agent"},
+    ]}
+    monkeypatch.setattr(nav, "live_agent_session", lambda task: "")
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '{"session":"test-handoff"}')
+    monkeypatch.setattr(nav, "run", run)
+    assert nav.act_on_kind(row) == "agent"
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--prompt") + 1] == brief
+    assert calls[0][calls[0].index("--origin") + 1] == "piotr"
+    assert calls[0][calls[0].index("--runner") + 1] == "claude"
+
+
 @pytest.mark.parametrize("live", [True, False])
 def test_gh_admin_sign_opens_direct_argv_in_agent_session(monkeypatch, tmp_path, live):
     monkeypatch.setenv("HOME", str(tmp_path))
