@@ -919,8 +919,9 @@ def main(argv=None):
             act_on_kind(task)
             return 0
         if uuid.lower() == MERGE_ROW and "standing" in task.get("tags", []):
-            urls = standing_merge_urls(task_bin, uuid)
-            navigate_many(urls, window_id("alacritty"))
+            tmux = os.environ.get("HANDOFF_TMUX_COMMAND", "tmux")
+            run([tmux, "new-window", "-t", origin_pane(), "-n", "merge-queue",
+                 str(Path.home() / ".claude/scripts/__merge_row_run.sh")])
             return 0
         if task_kind(task) == "approval":
             pane = os.environ.get("TMUX_PANE", "")
