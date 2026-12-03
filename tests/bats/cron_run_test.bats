@@ -19,11 +19,11 @@ setup() {
   LOG="${CRON_STATE_DIR}/job.log"
 }
 
-@test "speak mode skips both jobs and preserves their last real state" {
+@test "speak mode skips every job and preserves its last real state" {
   touch "$XDG_RUNTIME_DIR/speak-mode"
   mkdir -p "$CRON_STATE_DIR"
   job="$(job_script speak.sh '#!/usr/bin/env bash' "touch \"${WORK}/ran\"")"
-  for name in __r2r_repo_sha_sweep __sync_with_notify; do
+  for name in __r2r_repo_sha_sweep __sync_with_notify __task_sync __backup job; do
     echo '{"ts":1,"state":"error"}' >"$CRON_STATE_DIR/$name.json"
     run "$CRON_RUN" "$name" -- "$job"
     [ "$status" -eq 0 ]
@@ -33,13 +33,20 @@ setup() {
   done
 }
 
-@test "speak mode leaves unrelated jobs running" {
+@test "speak mode leaves reminders running" {
   touch "$XDG_RUNTIME_DIR/speak-mode"
   job="$(job_script other.sh '#!/usr/bin/env bash' "touch \"${WORK}/ran\"")"
-  run "$CRON_RUN" job -- "$job"
+  run "$CRON_RUN" remind-032ba8d8 -- "$job"
   [ "$status" -eq 0 ]
   [ -e "$WORK/ran" ]
-  [ "$(state_of)" = no-hit ]
+  [ "$(jq -r .state "$CRON_STATE_DIR/remind-032ba8d8.json")" = no-hit ]
+}
+
+@test "without speak mode a job runs" {
+  job="$(job_script other.sh '#!/usr/bin/env bash' "touch \"${WORK}/ran\"")"
+  run "$CRON_RUN" __task_sync -- "$job"
+  [ "$status" -eq 0 ]
+  [ -e "$WORK/ran" ]
 }
 
 teardown() {
