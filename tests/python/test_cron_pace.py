@@ -61,7 +61,7 @@ class PacingTest(unittest.TestCase):
             with open(Path(d) / (key + '.lock'), 'w') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.assertEqual(pace.pace(['/wrapper', 'a', '--', 'true'], d,
-                    sleep=lambda _: self.fail('slept'), launch=lambda *a, **kw: self.fail('launched')), 0)
+                    sleep=lambda _: self.fail('slept'), launch=lambda *a, **kw: self.fail('launched')), 75)
 
     def test_real_wrapper_exit_and_state(self):
         wrapper = str(ROOT / 'scripts' / '__cron_run.sh')

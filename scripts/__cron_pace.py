@@ -38,7 +38,10 @@ def pace(argv, state_dir, *, now=time.time, sleep=time.sleep, launch=subprocess.
         try:
             fcntl.flock(job_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return 0
+            # The same job is still in flight. 75 is the wrapper's "skipped":
+            # __cron_every.sh advances its stamp on 0, so a 0 here marked a
+            # backup done while its only real run was still going, and failed.
+            return 75
         env = os.environ.copy()
         env['CRON_PACED_ACTIVE'] = '1'
         if plain_reminder(job):
