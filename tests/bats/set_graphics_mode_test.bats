@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # __set_graphics_mode.sh with sudo and system76-power stubbed: speak and base set the
-# lid along with graphics and profile, on a copy of logind.conf, and never power off or reboot here.
+# lid to ignore along with graphics and profile, on a copy of logind.conf, and never power off or reboot here.
 
 setup() {
     script="$BATS_TEST_DIRNAME/../../scripts/__set_graphics_mode.sh"
@@ -62,7 +62,6 @@ EOF
 @test "check reports an awake NVIDIA GPU with all its outputs disconnected" {
     export GRAPHICS=hybrid PROFILE=Battery
     touch "$XDG_RUNTIME_DIR/speak-mode"
-    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     printf 'active\n' > "$gpu/power/runtime_status"
     run "$script" check
     [ "$status" -eq 1 ]
@@ -72,7 +71,6 @@ EOF
 @test "check accepts an awake NVIDIA GPU with HDMI connected in speak mode" {
     export GRAPHICS=hybrid PROFILE=Battery
     touch "$XDG_RUNTIME_DIR/speak-mode"
-    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     printf 'active\n' > "$gpu/power/runtime_status"
     printf 'connected\n' > "$SYSFS_DRM/card7-HDMI-A-1/status"
     run "$script" check
@@ -90,7 +88,6 @@ EOF
 @test "check does not claim every output is disconnected when status is unknown" {
     export GRAPHICS=hybrid PROFILE=Battery
     touch "$XDG_RUNTIME_DIR/speak-mode"
-    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     printf 'active\n' > "$gpu/power/runtime_status"
     printf 'unknown\n' > "$SYSFS_DRM/card7-HDMI-A-1/status"
     run "$script" check
@@ -101,7 +98,6 @@ EOF
 @test "check accepts consistent speak mode without sudo" {
     export GRAPHICS=hybrid PROFILE=Battery
     touch "$XDG_RUNTIME_DIR/speak-mode"
-    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" check </dev/null
     [ "$status" -eq 0 ]
     [ "$output" = 'mode speak ok' ]
@@ -117,20 +113,20 @@ EOF
 
 @test "check reports all mismatches in speak mode" {
     export GRAPHICS=hybrid PROFILE=Balanced
+    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" check </dev/null
     [ "$status" -eq 1 ]
     [[ "$output" == *'mode speak mismatch:'* ]]
     [[ "$output" == *'profile=Balanced (expected Battery)'* ]]
     [[ "$output" == *'speak-flag=absent'* ]]
-    [[ "$output" == *'HandleLidSwitch=ignore'* ]]
-    [[ "$output" == *'HandleLidSwitchExternalPower=ignore'* ]]
+    [[ "$output" == *'HandleLidSwitch=suspend (expected ignore)'* ]]
+    [[ "$output" == *'HandleLidSwitchExternalPower=suspend (expected ignore)'* ]]
     ! grep -q '^sudo ' "$log"
 }
 
 @test "check rejects balanced profile alone in speak mode" {
     export GRAPHICS=hybrid PROFILE=Balanced
     touch "$XDG_RUNTIME_DIR/speak-mode"
-    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" check
     [ "$status" -eq 1 ]
     [ "$output" = 'mode speak mismatch: profile=Balanced (expected Battery)' ]
@@ -138,7 +134,6 @@ EOF
 
 @test "check rejects a missing flag alone in speak mode" {
     export GRAPHICS=hybrid PROFILE=Battery
-    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" check
     [ "$status" -eq 1 ]
     [ "$output" = 'mode speak mismatch: speak-flag=absent (expected present)' ]
@@ -244,16 +239,27 @@ EOF
     [ "$status" -eq 0 ]
 }
 
-@test "speak sets the lid to suspend" {
+@test "speak sets the lid to ignore" {
+    sed -i 's/^HandleLidSwitch=ignore/HandleLidSwitch=suspend/' "$LOGIND_CONF"
     run "$script" speak --yes --no-shutdown
     [ "$status" -eq 0 ]
-    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
 }
 
-@test "speak suspends on the lid when plugged in too" {
+@test "speak ignores the lid when plugged in too" {
+    sed -i 's/^HandleLidSwitchExternalPower=ignore/HandleLidSwitchExternalPower=suspend/' "$LOGIND_CONF"
     run "$script" speak --yes --no-shutdown
     [ "$status" -eq 0 ]
-    grep -qx 'HandleLidSwitchExternalPower=suspend' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitchExternalPower=ignore' "$LOGIND_CONF"
+}
+
+@test "no mode leaves the lid set to suspend" {
+    for mode in base speak; do
+        sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
+        run "$script" "$mode" --yes --no-shutdown
+        [ "$status" -eq 0 ]
+        ! grep -q '^HandleLidSwitch.*=suspend' "$LOGIND_CONF"
+    done
 }
 
 @test "base ignores the lid when plugged in" {
@@ -280,7 +286,7 @@ EOF
 @test "a commented default is switched on" {
     sed -i 's/^HandleLidSwitch=ignore/#HandleLidSwitch=suspend/' "$LOGIND_CONF"
     run "$script" speak --yes --no-shutdown
-    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
     [ "$(grep -c '^#\?HandleLidSwitch=' "$LOGIND_CONF")" -eq 1 ]
 }
 
@@ -292,9 +298,10 @@ EOF
 }
 
 @test "the lid is written before the shutdown" {
+    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" speak --yes
     [ "$status" -eq 0 ]
-    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
     [ "$(tail -1 "$log")" == "sudo poweroff" ]
     [ "$(grep -c 'sudo sed' "$log")" -eq 1 ]
 }
@@ -314,9 +321,10 @@ EOF
 
 @test "speak goes on to the lid and reboot when the profile lands but system76-power fails" {
     export PROFILE=Battery PROFILE_ERROR='failed to set scsi host profiles: host0'
+    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" speak --yes --reboot
     [ "$status" -eq 0 ]
-    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
     [ "$(tail -1 "$log")" == "sudo reboot" ]
     [[ "$output" != *'scsi host'* ]]
 }
@@ -332,11 +340,12 @@ EOF
 
 @test "a profile that did not land stops before the lid and the reboot, and shows the error" {
     export PROFILE=Balanced PROFILE_ERROR='daemon is down'
+    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run "$script" speak --yes --reboot
     [ "$status" -eq 1 ]
     [[ "$output" == *'daemon is down'* ]]
     [[ "$output" == *'power profile is Balanced, expected Battery'* ]]
-    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
     ! grep -qE 'sudo (poweroff|reboot)' "$log"
 }
 
@@ -354,8 +363,9 @@ EOF
 }
 
 @test "declining the prompt leaves the lid alone" {
+    sed -i 's/=ignore/=suspend/g' "$LOGIND_CONF"
     run bash -c "echo n | '$script' speak"
     [ "$status" -eq 0 ]
-    grep -qx 'HandleLidSwitch=ignore' "$LOGIND_CONF"
+    grep -qx 'HandleLidSwitch=suspend' "$LOGIND_CONF"
     [ ! -e "$log" ]
 }

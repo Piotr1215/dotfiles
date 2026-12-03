@@ -6,7 +6,9 @@
 #
 # Modes (one function per mode — extend freely):
 #   base   powered: nvidia GPU, balanced profile, lid ignored (home, hotel, anywhere on AC)
-#   speak  presenting: hybrid GPU, battery profile, lid suspends on battery and on power
+#   speak  presenting: hybrid GPU, battery profile, lid ignored
+#
+# Neither mode sets the lid to suspend: the laptop suspends only from an explicit click.
 #
 # Usage: __set_graphics_mode.sh <base|speak> [--reboot] [--no-shutdown] [--yes]
 #   --reboot       reboot instead of shutting down
@@ -27,7 +29,7 @@ usage() {
 usage: $(basename "$0") <base|speak> [--reboot] [--no-shutdown] [--yes]
 
   base   nvidia + balanced, lid ignored   (powered: home, hotel, anywhere on AC)
-  speak  hybrid  + battery, lid suspends  (presenting, on battery or plugged in)
+  speak  hybrid  + battery, lid ignored   (presenting, on battery or plugged in)
   login  restore the battery profile when graphics is hybrid
   check  report whether the current mode settings agree
 
@@ -62,12 +64,12 @@ apply_profile() {
   return 1
 }
 
-# Set what closing the lid does, on battery and plugged in alike: a talk usually runs on
-# the venue's power. Requires sudo. Fails rather than power down on a setting that did
-# not land, so a dock never comes back with the lid in the wrong state.
-# Arg: $1 = suspend|ignore
+# Make closing the lid do nothing, on battery and plugged in alike. No mode sets it to
+# suspend: the laptop suspends only from an explicit click (Piotr, 3 Dec 2026). Requires
+# sudo. Fails rather than power down on a setting that did not land, so a dock never
+# comes back with the lid in the wrong state.
 apply_lid() {
-  local action="$1" key
+  local action=ignore key
   echo ">>> HandleLidSwitch=${action} HandleLidSwitchExternalPower=${action}"
   sudo sed -i -E -e "s/^#?HandleLidSwitch=.*/HandleLidSwitch=${action}/" \
     -e "s/^#?HandleLidSwitchExternalPower=.*/HandleLidSwitchExternalPower=${action}/" "$LOGIND_CONF"
@@ -84,7 +86,7 @@ apply_lid() {
 mode_base() {
   apply_graphics nvidia
   apply_profile balanced
-  apply_lid ignore
+  apply_lid
   # extend here: e.g., set EPP, fan curve, mount NAS, etc.
 }
 
@@ -99,7 +101,7 @@ mode_base() {
 mode_speak() {
   apply_graphics hybrid
   apply_profile battery
-  apply_lid suspend
+  apply_lid
   # extend here: e.g., dim brightness, mute audio, pre-pull demo images.
 }
 
@@ -151,7 +153,8 @@ check_nvidia_runtime() {
 
 # Report every setting that disagrees with the active graphics mode.
 mode_check() {
-  local graphics profile profile_output expected_profile expected_lid mode key line value gpu_mismatch
+  local graphics profile profile_output expected_profile mode key line value gpu_mismatch
+  local expected_lid=ignore
   local lid="missing" lid_external="missing"
   local speak_flag="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/speak-mode"
   local -a wrong=()
@@ -166,8 +169,8 @@ mode_check() {
   fi
 
   case "$graphics" in
-    hybrid) mode=speak; expected_profile=Battery; expected_lid=suspend ;;
-    nvidia) mode=base; expected_profile=Balanced; expected_lid=ignore ;;
+    hybrid) mode=speak; expected_profile=Battery ;;
+    nvidia) mode=base; expected_profile=Balanced ;;
     *) mode="$graphics"; wrong+=("graphics=$graphics") ;;
   esac
 
