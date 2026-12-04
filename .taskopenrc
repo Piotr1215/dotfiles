@@ -1,7 +1,8 @@
 [General]
 taskbin=task
 taskargs
-# no_annotation_hook="addnote $ID"
+# Taskopen falls back to addnote if this setting is absent.
+no_annotation_hook="true"
 task_attributes="priority,project,tags,description"
 --sort:"urgency-,annot"
 --active-tasks:"+PENDING"
