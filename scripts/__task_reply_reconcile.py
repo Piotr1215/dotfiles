@@ -47,8 +47,17 @@ def main(args):
         for task in owners(changed, rows):
             pending = bool(reply.find_reply(task, rows))
             marked = 'reply' in task.get('tags', [])
+            changes = []
             if pending != marked:
-                subprocess.run([task_bin, *opts, 'rc.confirmation=off', task['uuid'], 'modify', '+reply' if pending else '-reply'],
+                changes.append('+reply' if pending else '-reply')
+            if pending and task.get('reply_state') != 'pending':
+                changes.append('reply_state:pending')
+            elif not pending and task.get('reply_state') == 'pending':
+                # A settled draft may have been answered by someone else, or
+                # removed. A missing pending draft alone does not prove a send.
+                changes.append('reply_state:check')
+            if changes:
+                subprocess.run([task_bin, *opts, 'rc.confirmation=off', task['uuid'], 'modify', *changes],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=True)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         pass

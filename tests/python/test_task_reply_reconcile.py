@@ -23,12 +23,14 @@ def test_add_remove_and_sent(monkeypatch):
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
     monkeypatch.setattr(module.subprocess, 'run', run)
     assert module.main([TASK]) == 0
-    assert calls[-1][-2:] == ['modify', '+reply']
+    assert calls[-1][-3:] == ['modify', '+reply', 'reply_state:pending']
     task['tags'] = ['reply']
+    task['reply_state'] = 'pending'
     draft['status'] = 'completed'
     calls.clear()
     assert module.main([DRAFT]) == 0
-    assert calls[-1][-2:] == ['modify', '-reply']
+    assert calls[-1][-3:] == ['modify', '-reply', 'reply_state:check']
+    task['reply_state'] = 'check'
     task['annotations'] = [{'description': 'draft: hello'}, {'description': 'sent: posted'}]
     calls.clear()
     assert module.main([TASK]) == 0
@@ -65,6 +67,7 @@ def test_waits_until_changed_row_is_committed(monkeypatch):
 def test_other_pending_reply_keeps_marker(monkeypatch):
     second = 'b7950234-902d-431f-87a0-f7d4775426a3'
     owner = row(TASK, f'reply: {DRAFT}', f'reply: {second}', tags=['reply'])
+    owner['reply_state'] = 'pending'
     closed = row(DRAFT, f'task: {TASK}', 'draft: one', tags=['piotr', 'draft'], status='completed')
     pending = row(second, f'task: {TASK}', 'draft: two', tags=['piotr', 'draft'])
     calls = []
@@ -74,4 +77,16 @@ def test_other_pending_reply_keeps_marker(monkeypatch):
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
     monkeypatch.setattr(module.subprocess, 'run', run)
     assert module.main([DRAFT]) == 0
+    assert len(calls) == 1
+
+def test_unlinked_classification_is_preserved(monkeypatch):
+    owner = row(TASK, tags=[])
+    owner['reply_state'] = 'none'
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps([owner]))
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    assert module.main([TASK]) == 0
     assert len(calls) == 1
