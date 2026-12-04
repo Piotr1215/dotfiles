@@ -50,7 +50,35 @@ fi
 case "$slot" in
   3) exec "$root/__github_issue_sync.sh" "$@" ;;
   4) exec "$HOME/.claude/scripts/__spawn_claude_directive.sh" "$@" ;;
-  5) exec "$HOME/.config/taskwarrior-tui/shortcut-scripts/__toggle_claude_label.sh" "$@" ;;
+  5)
+    if [[ -n "$uuid" ]]; then
+      task_json=$("$task_bin" rc.context=none rc.hooks=off "$uuid" export)
+      agent=$(jq -r '.[0].agent // empty' <<< "$task_json")
+      if [[ -n "$agent" ]]; then
+        runner=
+        if [[ "$agent" =~ ^[a-zA-Z0-9_-]+$ && -f "$HOME/.claude/agents/$agent.md" ]]; then
+          runner=claude
+        elif [[ "$agent" =~ ^[a-zA-Z0-9_-]+$ && -f "$HOME/.codex/agents/$agent.toml" ]]; then
+          runner=codex
+        fi
+        if [[ -n "$runner" ]]; then
+          description=$(jq -r '.[0].description // empty' <<< "$task_json")
+          repo=$(jq -r '.[0].repo // empty' <<< "$task_json")
+          cwd="$HOME/loft/no-repo"
+          [[ -d "$cwd" ]] || cwd="$HOME/.claude"
+          if [[ "$repo" =~ ^[a-zA-Z0-9_.-]+$ && "$repo" != . && "$repo" != .. ]]; then
+            for base in "$HOME/loft" "$HOME/dev"; do
+              [[ ! -d "$base/$repo" ]] || { cwd="$base/$repo"; break; }
+            done
+          fi
+          exec "${TUI_SPAWN_COMMAND:-$HOME/.claude/scripts/__spawn_agent.sh}" --name "task-${uuid:0:8}" --runner "$runner" --agent "$agent" --origin piotr --cwd "$cwd" --task "$uuid" --desc "$description" --prompt "Work on the selected Taskwarrior task, including its annotations: $uuid. $description"
+        fi
+        printf 'Unknown agent: %s; using the usual key 5 action\n' "$agent" >&2
+        "${TUI_NOTICE_COMMAND:-notify-send}" "Unknown agent: $agent; using the usual key 5 action" 2>/dev/null || true
+      fi
+    fi
+    exec "$HOME/.config/taskwarrior-tui/shortcut-scripts/__toggle_claude_label.sh" "$@" ;;
+
   6) exec "$HOME/.config/taskwarrior-tui/shortcut-scripts/__toggle_codex_label.sh" "$@" ;;
   7) exec "$root/__toggle_linear_backlog.sh" "$@" ;;
   8) exec "$root/__create_linear_issue.sh" "$@" ;;
