@@ -230,3 +230,16 @@ fake_relay() {
 	[ -f "$T/share/taskwarrior-mirror/state$T/briefs/b1.md" ]
 	[ -s "$T/share/taskwarrior-mirror/.dirs-ok-at" ]
 }
+
+@test "off LAN a relay lock conflict during transfer is retried" {
+	fake_relay
+	mv "$T/stubs/fake-ssh" "$T/stubs/real-fake-ssh"
+	printf '#!/usr/bin/env bash\necho x >>%q\nif [ "$(wc -l <%q)" -eq 2 ]; then echo "rrsync: Another instance is already accessing this directory" >&2; exit 1; fi\nexec %q "$@"\n' "$T/ssh-calls" "$T/ssh-calls" "$T/stubs/real-fake-ssh" >"$T/stubs/fake-ssh"
+	printf '#!/usr/bin/env bash\necho "$*" >>%q\n' "$T/sleeps" >"$T/stubs/sleep"
+	chmod +x "$T/stubs/fake-ssh" "$T/stubs/sleep"
+	run bash "$SCRIPT" mirror
+	[ "$status" -eq 0 ]
+	[ "$(cat "$T/sleeps")" = 15 ]
+	[ -f "$T/share/taskwarrior-mirror/state$T/briefs/b1.md" ]
+	[ -s "$T/share/taskwarrior-mirror/.dirs-ok-at" ]
+}

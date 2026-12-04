@@ -88,14 +88,15 @@ mirror_dirs() {
 			ERR_FILE=.dirs-error fail "$d is missing, NAS copy kept"
 			return 1
 		fi
-		# Exit 255 is the relay's ssh failing to connect; off LAN the uplink
-		# stalls for a minute at a time, so try again before giving up.
+		# The relay can reject a connection while another backup holds its
+		# rrsync lock. That shows up as rsync exit 12, not ssh exit 255.
 		for try in 1 2 3; do
 			rc=0
 			# -R recreates $d under state/. Not --mkpath: the NAS end of the
 			# relay runs rsync 3.1.2, which refuses it.
 			timeout -k 5 900 rsync -rlpt -R "${ROUTE_OPTS[@]}" "$d/" "$DEST/state/" || rc=$?
-			((rc == 255 && ${#ROUTE_OPTS[@]} > 0)) || break
+			(( (rc == 12 || rc == 255) && ${#ROUTE_OPTS[@]} > 0 && try < 3 )) || break
+			sleep 15
 		done
 		if ((rc != 0 && rc != 24)); then
 			ERR_FILE=.dirs-error fail "rsync of $d failed (exit $rc)"
