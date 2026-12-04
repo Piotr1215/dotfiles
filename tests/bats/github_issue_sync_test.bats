@@ -5117,3 +5117,31 @@ STUB
     [[ "$output" == *'other failure'* ]]
     [ "$(cat "$TEST_DIR/count")" -eq 1 ]
 }
+
+@test "reassignment retains recent ask annotations and records the reason once" {
+    local entry row prefix
+    entry=$(date -u -d '1 day ago' +%Y%m%dT%H%M%SZ)
+    for prefix in brief what draft; do
+        row=$(jq -nc --arg entry "$entry" --arg prefix "$prefix" '{uuid:"test-uuid",linear_issue_id:"DEVOPS-2045",tags:[],annotations:[{entry:$entry,description:($prefix + ": question")}] }')
+        : > "$TEST_DIR/task_commands.log"
+        run delete_reassigned_task "$row" test-uuid
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"Skipping deletion: recent ask annotation"* ]]
+        grep -q 'annotate linear sync: kept after reassignment' "$TEST_DIR/task_commands.log"
+        ! grep -q 'delete' "$TEST_DIR/task_commands.log"
+        row=$(jq '.annotations += [{description:"linear sync: kept after reassignment because of a recent ask annotation"}]' <<<"$row")
+        : > "$TEST_DIR/task_commands.log"
+        run delete_reassigned_task "$row" test-uuid
+        [ "$status" -eq 0 ]
+        [ ! -s "$TEST_DIR/task_commands.log" ]
+    done
+}
+
+@test "reassignment deletes tasks without a recent ask annotation" {
+    local entry row
+    entry=$(date -u -d '8 days ago' +%Y%m%dT%H%M%SZ)
+    row=$(jq -nc --arg entry "$entry" '{uuid:"test-uuid",tags:[],annotations:[{entry:$entry,description:"brief: old question"}]}')
+    run delete_reassigned_task "$row" test-uuid
+    [ "$status" -eq 0 ]
+    grep -q 'test-uuid delete' "$TEST_DIR/task_commands.log"
+}

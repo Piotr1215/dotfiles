@@ -1876,6 +1876,16 @@ sync_issues_to_taskwarrior() {
 # Keep Gordon and Piotr handoffs when a linked issue is reassigned.
 delete_reassigned_task() {
     local task_json="$1" task_uuid="$2"
+    local cutoff now note="linear sync: kept after reassignment because of a recent ask annotation"
+    cutoff=$(date -u -d '7 days ago' +%Y%m%dT%H%M%SZ) || return 1
+    now=$(date -u +%Y%m%dT%H%M%SZ) || return 1
+    if jq -e --arg cutoff "$cutoff" --arg now "$now" 'any(.annotations[]?; (.entry // "") >= $cutoff and (.entry // "") <= $now and ((.description // "") | test("^(brief|what|draft):"; "i")))' <<<"$task_json" >/dev/null; then
+        log "Issue is confirmed unassigned from me. Skipping deletion: recent ask annotation on $task_uuid."
+        if ! jq -e --arg note "$note" 'any(.annotations[]?; .description == $note)' <<<"$task_json" >/dev/null; then
+            task rc.confirmation=no "$task_uuid" annotate "$note" || return
+        fi
+        return 0
+    fi
     if jq -e '((.tags // []) | index("gordon") == null and index("piotr") == null)' <<<"$task_json" >/dev/null; then
         log "Issue is confirmed unassigned from me. Deleting linked task."
         task rc.confirmation=no "$task_uuid" delete
