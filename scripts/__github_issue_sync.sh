@@ -11,19 +11,13 @@
 #    (Released, Canceled, Done, Ready for Release, Duplicate, Archived)
 # 3. The +backlog tag is now Taskwarrior-internal and doesn't sync with Linear
 #    (users can add/remove this tag manually without affecting Linear)
-# 4. Linear Triage-status issues are EXCLUDED from sync entirely (see the guard
-#    in sync_to_taskwarrior). Linear Triage is Piotr's own inbox gate: only
-#    issues he accepts OUT of Triage count as assigned work. Triage-status
-#    issues are never created, updated, or tagged here. They stay in the fetched
-#    feed only so the cleanup passes do not delete an already-created task while
-#    it is mid-transition; they simply are not synced as tasks.
-# 5. Exception to 4: a Triage issue Piotr assigned to himself is moved to Todo
-#    once Linear's triage pass has commented, then synced (PHASE 2a).
+# 4. Include Triage issues assigned to me or in a team queue I cover.
+# 5. Outside those queues, a Triage issue I assigned myself can still move to
+#    Todo after Linear finishes its triage pass (PHASE 2a).
 #
-# Note: The cross-team Triage feed was removed — only issues assigned to me sync.
 # Note: GitHub issue sync was removed in v1.0-with-github-sync (no GitHub issues assigned)
 
-# shellcheck disable=SC2155,SC1091
+# shellcheck disable=SC2155,SC1091,SC2016
 source "$(dirname "${BASH_SOURCE[0]}")/__lib_taskwarrior_interop.sh"
 
 set -eo pipefail
@@ -194,7 +188,10 @@ normalize_linear_issues() {
             description: .title,
             repository: "linear",
             html_url: .url,
-            issue_id: (.url | split("/") | .[-2]),
+            issue_id: (.identifier // (.url | split("/") | .[-2])),
+            team: .team.key,
+            is_triage: (if .state.type then .state.type == "triage" else .state.name == "Triage" end),
+            triage_queue: (.triage_queue // false),
             project: .project.name,
             status: .state.name,
             due_date: .dueDate,
@@ -219,8 +216,9 @@ normalize_linear_issues() {
         }' <<<"$1"
 }
 
-# Retrieve and format Linear issues with enhanced error handling
-get_linear_issues() {
+# Fetch a complete connection before emitting any nodes.
+get_linear_connection() (
+    local query="$1" variables="$2" connection="$3" label="$4" node_check="$5"
     local response
     local exit_code
     local temp_response
@@ -255,17 +253,17 @@ get_linear_issues() {
             trap "rm -f '$temp_response' '$curl_stderr'" EXIT
 
             cursor_json=$(jq -cn --arg cursor "$cursor" '$cursor | if . == "" then null else . end')
-            payload=$(jq -cn --arg user "$LINEAR_USER_ID" --argjson cursor "$cursor_json" \
-                '{query: "query($user: String!, $cursor: String) { user(id: $user) { id name assignedIssues(first: 50, after: $cursor, filter: { state: { name: { nin: [\"Released\", \"Canceled\", \"Done\", \"Ready for Release\", \"Duplicate\", \"Archived\"] } } }) { nodes { id previousIdentifiers title url state { name } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } } } pageInfo { hasNextPage endCursor } } } }", variables: {user: $user, cursor: $cursor}}')
-            response=$(curl -s -w "\n%{http_code}" \
+            payload=$(jq -cn --arg query "$query" --argjson vars "$variables" --argjson cursor "$cursor_json" \
+                '{query: $query, variables: ($vars + {cursor: $cursor})}') || return 1
+            exit_code=0
+            response=$(curl -sS -w "\n%{http_code}" \
                 --connect-timeout 10 \
                 --max-time 30 \
                 -X POST \
                 -H "Content-Type: application/json" \
                 -H "Authorization: ${LINEAR_API_KEY}" \
                 --data "$payload" \
-                https://api.linear.app/graphql 2>"$curl_stderr")
-            exit_code=$?
+                https://api.linear.app/graphql 2>"$curl_stderr") || exit_code=$?
 
             if [[ $exit_code -eq 0 ]]; then
                 rm -f "$curl_stderr"
@@ -295,7 +293,7 @@ get_linear_issues() {
         local http_code=$(echo "$response" | tail -1)
         local content=$(echo "$response" | head -n -1)
     
-        if [[ "$http_code" -ne 200 ]]; then
+        if [[ "$http_code" != 200 ]]; then
             echo "Error: Linear API returned HTTP $http_code" >&2
             echo "Response: $content" >&2
             rm -f "$temp_response"
@@ -303,7 +301,7 @@ get_linear_issues() {
         fi
     
         # Validate JSON response
-        if ! echo "$content" | jq empty 2>/dev/null; then
+        if ! jq -e 'type == "object"' <<<"$content" >/dev/null 2>&1; then
             echo "Error: Invalid JSON response from Linear API" >&2
             echo "Response: $content" >&2
             rm -f "$temp_response"
@@ -312,7 +310,7 @@ get_linear_issues() {
     
         # Check for API errors in the response
         local errors
-        errors=$(echo "$content" | jq -r '.errors // empty')
+        errors=$(jq -r '.errors | select(. != null and . != [])' <<<"$content")
         if [[ -n "$errors" ]]; then
             echo "Error: Linear API returned errors: $errors" >&2
             rm -f "$temp_response"
@@ -320,18 +318,19 @@ get_linear_issues() {
         fi
     
         # Require a valid connection and explicit page state before cleanup.
-        if ! jq -e '.data.user.assignedIssues | (.nodes | type == "array") and (.pageInfo.hasNextPage | type == "boolean")' <<<"$content" >/dev/null; then
-            echo "Error: Linear feed INCOMPLETE: invalid nodes or pageInfo" >&2
+        local page
+        if ! page=$(jq -ce "$connection | select((.nodes | type == \"array\") and (.pageInfo.hasNextPage | type == \"boolean\") and all(.nodes[]; $node_check))" <<<"$content"); then
+            echo "Error: Linear feed INCOMPLETE for $label: invalid nodes or pageInfo" >&2
             rm -f "$temp_response"
             return 2
         fi
-        jq -c '.data.user.assignedIssues.nodes[]' <<<"$content" >> "$temp_response"
-        has_next=$(jq -r '.data.user.assignedIssues.pageInfo.hasNextPage' <<<"$content")
+        jq -c '.nodes[]' <<<"$page" >> "$temp_response" || return 1
+        has_next=$(jq -r '.pageInfo.hasNextPage' <<<"$page")
         page_count=$((page_count + 1))
         [[ "$has_next" == false ]] && break
-        next_cursor=$(jq -r '.data.user.assignedIssues.pageInfo.endCursor // empty' <<<"$content")
+        next_cursor=$(jq -r '.pageInfo.endCursor | strings' <<<"$page")
         if [[ -z "$next_cursor" || -n "${seen_cursors[$next_cursor]+set}" || "$page_count" -ge 100 ]]; then
-            echo "Error: Linear feed INCOMPLETE: missing or repeated cursor, or page limit reached" >&2
+            echo "Error: Linear feed INCOMPLETE for $label: missing or repeated cursor, or page limit reached" >&2
             rm -f "$temp_response"
             return 2
         fi
@@ -339,52 +338,87 @@ get_linear_issues() {
         cursor="$next_cursor"
     done
 
-    # Normalize the whole feed together so attachment metadata can be shared
-    # across pages.
-    local issues combined
-    combined=$(jq -s '{data: {user: {assignedIssues: {nodes: .}}}}' "$temp_response")
-    rm -f "$temp_response"
-    if ! issues=$(normalize_linear_issues "$combined"); then
-        echo "Error: Failed to parse Linear issues" >&2
-        return 1
-    fi
-    echo "$issues"
+    jq -sc '.' "$temp_response"
+)
 
-    return 0
+LINEAR_ISSUE_FIELDS='id identifier team { key } previousIdentifiers title url state { name type } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } }'
+LINEAR_ISSUE_CHECK='(.id | type == "string" and length > 0) and (.title | type == "string") and (.url | type == "string" and length > 0) and (.state.name | type == "string" and length > 0)'
+
+# Find all teams this user currently covers, including later pages.
+get_triage_teams() {
+    local teams
+    teams=$(get_linear_connection \
+        'query($cursor: String) { teams(first: 50, after: $cursor) { nodes { id key triageResponsibility { currentUser { id } } } pageInfo { hasNextPage endCursor } } }' \
+        '{}' '.data.teams' 'triage teams' \
+        '(.id | type == "string" and length > 0) and (.key | type == "string" and length > 0) and has("triageResponsibility") and (.triageResponsibility == null or (.triageResponsibility | has("currentUser") and (.currentUser == null or (.currentUser.id | type == "string" and length > 0))))') || return
+    jq -c --arg user "$LINEAR_USER_ID" '.[] | select(.triageResponsibility.currentUser.id == $user)' <<<"$teams"
 }
 
-# Look up one Linear issue directly and classify it. Echoes one of:
-#   completed   the issue is in a done state (Released/Canceled/Done/...)
-#   unassigned  the issue exists and is confirmed not assigned to LINEAR_USER_ID
-#   active      anything else: assigned to me, or the lookup is inconclusive
-#               (API error, malformed JSON, issue not returned)
-# Callers delete a task only on "unassigned". "active" means keep: the issue is
-# either still mine or we cannot prove otherwise. This matters because the feed
-# is fetched once at the start of a run, so an issue created and linked while the
-# run is in flight is absent from the feed yet fully valid. DEVOPS-1708 lost its
-# task that way on 2026-10-21: the feed was fetched at 10:00:02Z, the issue was
-# created at 10:00:27Z, and the old lookup treated every non-done state as
-# "unassigned" and deleted the task at 10:01:00Z.
+# Merge assigned issues and every owned queue. Prefer the queue entry on
+# overlap so a manually assigned queue issue still cannot move to Todo.
+get_linear_issues() {
+    local assigned teams team team_id team_key nodes combined
+    local -a queues=()
+    assigned=$(get_linear_connection \
+        'query($user: String!, $cursor: String) { user(id: $user) { id name assignedIssues(first: 50, after: $cursor, filter: { state: { name: { nin: ["Released", "Canceled", "Done", "Ready for Release", "Duplicate", "Archived"] } } }) { nodes { '"$LINEAR_ISSUE_FIELDS"' } pageInfo { hasNextPage endCursor } } } }' \
+        "$(jq -cn --arg user "$LINEAR_USER_ID" '{user: $user}')" \
+        '.data.user.assignedIssues' 'assigned issues' "$LINEAR_ISSUE_CHECK") || return
+    teams=$(get_triage_teams) || return
+    while IFS= read -r team; do
+        [[ -n "$team" ]] || continue
+        team_id=$(jq -r '.id' <<<"$team") || return 1
+        team_key=$(jq -r '.key' <<<"$team") || return 1
+        nodes=$(get_linear_connection \
+            'query($team: String!, $cursor: String) { team(id: $team) { issues(first: 50, after: $cursor, filter: { state: { type: { eq: "triage" } } }) { nodes { '"$LINEAR_ISSUE_FIELDS"' } pageInfo { hasNextPage endCursor } } } }' \
+            "$(jq -cn --arg team "$team_id" '{team: $team}')" \
+            '.data.team.issues' "$team_key Triage" "$LINEAR_ISSUE_CHECK and .state.type == \"triage\"") || return
+        log "Triage queue $team_key: $(jq 'length' <<<"$nodes") issues fetched" >&2
+        nodes=$(jq -c 'map(.triage_queue = true)' <<<"$nodes") || return 1
+        queues+=("$nodes")
+    done <<<"$teams"
+
+    combined=$(printf '%s\n' "${queues[@]}" "$assigned" | jq -sc \
+        '{data: {user: {assignedIssues: {nodes: (add | unique_by(.id))}}}}') || return 1
+    normalize_linear_issues "$combined"
+}
+
+# Classify the responsibility on an issue lookup. Missing fields are unknown.
+issue_queue_ownership() {
+    jq -r --arg user "$LINEAR_USER_ID" '
+      if (.team | type) != "object" or (.team | has("triageResponsibility") | not) then "unknown"
+      elif .team.triageResponsibility == null then "elsewhere"
+      elif (.team.triageResponsibility | has("currentUser") | not) then "unknown"
+      elif .team.triageResponsibility.currentUser == null then "elsewhere"
+      elif (.team.triageResponsibility.currentUser.id | type == "string" and length > 0) | not then "unknown"
+      elif .team.triageResponsibility.currentUser.id == $user then "mine"
+      else "elsewhere"
+      end' <<<"$1"
+}
+
+# Verify missing issues directly. The feed can predate an assignment or a
+# move into a Triage queue. Keep tasks when ownership cannot be verified.
 check_linear_issue_status() {
-    local issue_id="$1"
+    local issue_id="$1" reply issue status state_type assignee
+    reply=$(linear_graphql "$(jq -cn --arg id "$issue_id" '{
+        query: "query($id: String!) { issue(id: $id) { id state { name type } assignee { id } team { triageResponsibility { currentUser { id } } } } }",
+        variables: {id: $id}}')") || { echo active; return; }
+    issue=$(jq -ce 'select((.errors // []) == []) | .data.issue | select((.id | type == "string" and length > 0) and (.state.name | type == "string" and length > 0))' <<<"$reply" 2>/dev/null) || { echo active; return; }
+    status=$(jq -r '.state.name' <<<"$issue")
+    state_type=$(jq -r '.state.type // empty' <<<"$issue")
+    assignee=$(jq -r 'if has("assignee") then .assignee.id // "" else "unknown" end' <<<"$issue")
 
-    local reply status issue_found assignee_id
-    reply=$(curl -s -X POST \
-        -H "Content-Type: application/json" \
-        -H "Authorization: $LINEAR_API_KEY" \
-        --data '{"query": "query { issue(id: \"'"$issue_id"'\") { id state { name } assignee { id } } }"}' \
-        https://api.linear.app/graphql)
-
-    status=$(jq -r '.data.issue.state.name // empty' <<<"$reply" 2>/dev/null)
-    issue_found=$(jq -r '.data.issue.id // empty' <<<"$reply" 2>/dev/null)
-    assignee_id=$(jq -r '.data.issue.assignee.id // empty' <<<"$reply" 2>/dev/null)
-
-    if [[ "$status" =~ ^(Released|Canceled|Done|Ready\ for\ Release|Duplicate|Archived)$ ]]; then
+    if [[ "$status" =~ ^(Released|Canceled|Done|Ready\ for\ Release|Duplicate|Archived)$ || "$state_type" =~ ^(completed|canceled)$ ]]; then
         echo "completed"
-    elif [[ -n "$issue_found" && "$assignee_id" != "$LINEAR_USER_ID" ]]; then
-        echo "unassigned"
-    else
+    elif [[ "$assignee" == "$LINEAR_USER_ID" || "$assignee" == unknown ]]; then
         echo "active"
+    elif [[ "$state_type" == triage || ( -z "$state_type" && "$status" == Triage ) ]]; then
+        if [[ "$(issue_queue_ownership "$issue")" == elsewhere ]]; then
+            echo "unassigned_triage"
+        else
+            echo "active"
+        fi
+    else
+        echo "unassigned"
     fi
 }
 
@@ -393,9 +427,8 @@ check_linear_issue_status() {
 #
 # Piotr, 26 Oct 2026: "on the issues I assign for myself, feel free to change
 # status from triage to todo once the automated loop runs so they sync with our
-# taskwarrior". A Triage issue never syncs (see sync_to_taskwarrior), so until
-# something moves it, it never reaches Taskwarrior. Gordon used to move these by
-# hand (gordon references/tasks.md); the sync now does it on every run.
+# taskwarrior". Keep this transition for self-assigned issues outside queues
+# Piotr covers.
 #
 # Moved only when a fresh lookup shows all of:
 #   - state type still triage. An issue that left Triage is never touched
@@ -422,7 +455,7 @@ check_linear_issue_status() {
 
 # POST one GraphQL body to Linear and print the raw reply.
 linear_graphql() {
-    curl -s --connect-timeout 10 --max-time 30 -X POST \
+    curl -s --fail-with-body --connect-timeout 10 --max-time 30 -X POST \
         -H "Content-Type: application/json" \
         -H "Authorization: $LINEAR_API_KEY" \
         --data "$1" \
@@ -434,7 +467,7 @@ linear_graphql() {
 # later changes buried it; hasNextPage tells the verdict the page is partial.
 triage_issue_lookup() {
     linear_graphql "$(jq -nc --arg id "$1" '{
-        query: "query($id: String!) { issue(id: $id) { id state { name type } assignee { id } creator { id } asksRequester { id } history(first: 50) { pageInfo { hasNextPage } nodes { createdAt actor { id } botActor { type name } toAssignee { id } triageResponsibilityAutoAssigned } } comments(first: 50) { nodes { botActor { name type } } } team { states(filter: { type: { eq: \"unstarted\" } }) { nodes { id name type } } } } }",
+        query: "query($id: String!) { issue(id: $id) { id state { name type } assignee { id } creator { id } asksRequester { id } history(first: 50) { pageInfo { hasNextPage } nodes { createdAt actor { id } botActor { type name } toAssignee { id } triageResponsibilityAutoAssigned } } comments(first: 50) { nodes { botActor { name type } } } team { states(filter: { type: { eq: \"unstarted\" } }) { nodes { id name type } } triageResponsibility { currentUser { id } } } } }",
         variables: {id: $id}}')"
 }
 
@@ -452,6 +485,7 @@ triage_to_todo_verdict() {
         | .data.issue as $i
         | if $i == null then "skip lookup returned no issue"
           elif $i.state.type != "triage" then "skip no longer in Triage (\($i.state.name))"
+          elif $i.team.triageResponsibility.currentUser.id == $me then "skip issue is in my team Triage queue"
           elif ($i.assignee.id // "") != $me then "skip not assigned to me"
           elif ($i.history.nodes | type) != "array"
             then "skip cannot tell who assigned it: issue history unreadable"
@@ -816,11 +850,32 @@ manage_project_settings() {
     done
 }
 
+# Update the dedicated report markers in one write.
+update_linear_triage_marker() {
+    local task_uuid="$1" row="$2" is_triage="$3" team="$4"
+    local -a changes=()
+    if [[ "$is_triage" == true ]]; then
+        jq -e '(.tags // []) | index("linear_triage") != null' <<<"$row" >/dev/null || changes+=(+linear_triage)
+        if [[ -n "$team" ]] && ! jq -e --arg team "$team" '.linear_team == $team' <<<"$row" >/dev/null; then
+            changes+=("linear_team:$team")
+        fi
+        if jq -e '(.tags // []) | index("fresh") != null' <<<"$row" >/dev/null; then
+            changes+=(-fresh)
+        fi
+    elif jq -e '(.tags // []) | index("linear_triage") != null' <<<"$row" >/dev/null; then
+        changes+=(-linear_triage)
+    fi
+    if ((${#changes[@]})); then
+        task rc.confirmation=no modify "$task_uuid" "${changes[@]}"
+    fi
+}
+
 # Update task tags and priority based on Linear issue status
 update_task_status() {
     local task_uuid="$1"
     local issue_status="$2"
     local issue_priority="$3"
+    local is_triage="${4:-}" team="${5:-}"
     
     # Validate task UUID
     if [[ -z "$task_uuid" || "$task_uuid" == "null" ]]; then
@@ -836,6 +891,11 @@ update_task_status() {
 
     # Use task export JSON for this specific task
     task_json=$(task "$task_uuid" export 2>/dev/null)
+    if [[ -z "$is_triage" ]]; then
+        is_triage=false
+        [[ "$issue_status" == Triage ]] && is_triage=true
+    fi
+    update_linear_triage_marker "$task_uuid" "$(jq -c '.[0] // {}' <<<"$task_json")" "$is_triage" "$team" || return
 
     # Check for special tags
     if [[ -n "$task_json" ]]; then
@@ -877,7 +937,7 @@ update_task_status() {
     # Manage +triage tag (exact match — must not collide with +triaged from auto-triage).
     # `contains(["triage"])` would also match "triaged" via substring, so use index.
     local has_triage=$(echo "$task_json" | jq -r '.[0].tags | if . then (index("triage") != null) else false end')
-    if [[ "$issue_status" == "Triage" ]]; then
+    if [[ "$is_triage" == true ]]; then
         if [[ "$has_triage" == "false" ]]; then
             log "Issue is in Triage state, adding +triage tag"
             task rc.confirmation=no modify "$task_uuid" +triage
@@ -1197,13 +1257,14 @@ create_and_annotate_task() {
     local issue_slack_urls="${12}"
     local issue_link_urls="${13}"
     local full_title="${14:-$issue_description}"
+    local is_triage="${15:-false}" team="${16:-}"
 
     log "Creating new task for issue: $issue_description"
     
     # Determine if fresh tag should be added based on status
     # Fresh tag should be added for statuses where work hasn't started yet
     local fresh_tag=""
-    if [[ ! "$issue_status" =~ ^(In\ Progress|Investigating|In\ Review)$ ]]; then
+    if [[ "$is_triage" != true && ! "$issue_status" =~ ^(In\ Progress|Investigating|In\ Review)$ ]]; then
         fresh_tag="+fresh"
     fi
     
@@ -1212,6 +1273,9 @@ create_and_annotate_task() {
     local tag_args=()
     [[ "$issue_repo_name" != "linear" ]] && tag_args+=("+$issue_repo_name")
     [[ -n "$fresh_tag" ]] && tag_args+=("$fresh_tag")
+    if [[ "$is_triage" == true ]]; then
+        tag_args+=(+linear_triage "linear_team:$team")
+    fi
     [[ "${SELECTED_SYNC:-0}" == 1 ]] && tag_args+=("+work")
     task_uuid=$(create_task "$issue_description" "${tag_args[@]}" "project:$project_name" "linear_issue_id:$issue_number")
     
@@ -1230,12 +1294,14 @@ create_and_annotate_task() {
         
         # Check task for special tags right after creation
         # This handles cases where tags might have been added via hooks
-        update_task_status "$task_uuid" "$issue_status" "$issue_priority"
+        update_task_status "$task_uuid" "$issue_status" "$issue_priority" "$is_triage" "$team" || return
 
         # An issue can arrive with its PR already finished (merged or abandoned
         # before the issue was ever assigned), so judge closability on creation
         # too.
-        mark_closable_issue "$task_uuid" "$issue_status"
+        if [[ "$is_triage" != true ]]; then
+            mark_closable_issue "$task_uuid" "$issue_status"
+        fi
         
         # Set due date if present
         if [[ -n "$issue_due_date" && "$issue_due_date" != "null" ]]; then
@@ -1263,6 +1329,7 @@ create_and_annotate_task() {
         fi
     else
         log "Error: Failed to create task for: $issue_description" >&2
+        return 1
     fi
 }
 
@@ -1300,7 +1367,7 @@ queue_issue_prep_ids() {
     nohup env AGENT_LAUNCH=1 CODEX_HOME="$HOME/.codex-work" ISSUE_PREP_SYNC_WORKER=1 \
         ISSUE_PREP_SYNC_STATE_DIR="$state_dir" ISSUE_PREP_BATCH_SCRIPT="${ISSUE_PREP_BATCH_SCRIPT:-$HOME/.claude/scripts/__issue_prep_batch.py}" \
         ISSUE_PREP_PYTHON="${ISSUE_PREP_PYTHON:-python3}" "$BASH" "${BASH_SOURCE[0]}" \
-        >>"$log_file" 2>&1 </dev/null &
+        >>"$log_file" 2>&1 </dev/null 7>&- &
 }
 
 run_issue_prep_sync_worker() {
@@ -1391,7 +1458,7 @@ PY
 # Synchronize a single issue with Taskwarrior
 sync_to_taskwarrior() {
     local issue_line="$1"
-    local full_title
+    local full_title is_triage triage_queue team
     local issue_id issue_description issue_repo_name issue_url task_uuid issue_number project_name issue_status issue_due_date issue_priority cycle_number issue_updated_at last_actor_id last_actor_at pr_url slack_urls link_urls
 
     issue_id=$(echo "$issue_line" | jq -r '.id')
@@ -1404,6 +1471,9 @@ sync_to_taskwarrior() {
     issue_number=$(echo "$issue_line" | jq -r '.issue_id')
     project_name=$(echo "$issue_line" | jq -r '.project')
     issue_status=$(echo "$issue_line" | jq -r '.status')
+    is_triage=$(jq -r 'if has("is_triage") then .is_triage else .status == "Triage" end' <<<"$issue_line")
+    triage_queue=$(jq -r '.triage_queue // false' <<<"$issue_line")
+    team=$(jq -r '.team // (.issue_id | split("-") | first)' <<<"$issue_line")
     issue_due_date=$(echo "$issue_line" | jq -r '.due_date // empty')
     issue_priority=$(echo "$issue_line" | jq -r '.priority // empty')
     cycle_number=$(echo "$issue_line" | jq -r '.cycle_number // empty')
@@ -1436,24 +1506,11 @@ sync_to_taskwarrior() {
 
     log "Processing Issue ID: $issue_id, Description: $issue_description"
 
-    # NEVER sync a Linear issue still in Triage status. A Triage-status issue is
-    # not yet real work: it must never become a Taskwarrior task, never be
-    # auto-batched, and never be triaged/dispatched by the triage agent (Gordon).
-    # It STAYS in the fetched feed (get_linear_issues does not exclude it), so the
-    # cleanup passes still see it and do NOT delete an already-created task; we
-    # only skip create/update here while it sits in Triage. When it moves to a
-    # real status (Todo/In Progress/In Review/etc.) it syncs normally next run.
-    #
-    # The one exception is an issue Piotr assigned to himself whose Linear
-    # triage pass has run: move_triage_issue_to_todo moves it to Todo, and it
-    # syncs as Todo on this same run.
-    if [[ "$issue_status" == "Triage" ]]; then
-        if [[ "${SELECTED_SYNC:-0}" != 1 ]] && move_triage_issue_to_todo "$issue_number"; then
-            issue_status="Todo"
-        else
-            log "Issue $issue_number is in Triage status - excluding from sync (not created, not updated, not triaged)"
-            return 0
-        fi
+    # Keep the existing self-assignment transition outside owned queues.
+    if [[ "$is_triage" == true && "$triage_queue" != true && "${SELECTED_SYNC:-0}" != 1 ]] &&
+       move_triage_issue_to_todo "$issue_number"; then
+        issue_status="Todo"
+        is_triage=false
     fi
 
     # UUID annotations survive Linear team moves. Older tasks have only the
@@ -1511,8 +1568,15 @@ sync_to_taskwarrior() {
     fi
 
     # If not found by linear_issue_id, try by description
-    if [[ -z "$existing_task_uuid" && "${SELECTED_SYNC:-0}" != 1 ]]; then
+    if [[ -z "$existing_task_uuid" && "$is_triage" != true && "${SELECTED_SYNC:-0}" != 1 ]]; then
         existing_task_uuid=$(get_task_id_by_description "$issue_description")
+        if [[ -n "$existing_task_uuid" ]]; then
+            local linked_issue
+            linked_issue=$(task _get "$existing_task_uuid".linear_issue_id 2>/dev/null || true)
+            if [[ -n "$linked_issue" && "$linked_issue" != "$issue_number" ]]; then
+                existing_task_uuid=""
+            fi
+        fi
     fi
     
     task_uuid="$existing_task_uuid"
@@ -1532,13 +1596,17 @@ sync_to_taskwarrior() {
 
     if [[ -z "$task_uuid" || "$task_uuid" == "null" ]]; then
         log "No valid existing task found - creating new task"
-        create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title"
+        create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title" "$is_triage" "$team" || return
         if [[ -n "$issue_number" ]]; then
             local created_task_uuid
             created_task_uuid=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r '.[0].uuid // empty' 2>/dev/null)
             if [[ -n "$created_task_uuid" && "$created_task_uuid" != "null" ]]; then
                 if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then annotate_task "$created_task_uuid" "$uuid_marker"; fi
-                SYNC_NEW_ISSUE_IDS+=("$issue_number")
+                if [[ "$is_triage" == true ]]; then
+                    log "TRIAGE ADDED $team $issue_number"
+                else
+                    SYNC_NEW_ISSUE_IDS+=("$issue_number")
+                fi
             fi
         fi
     else
@@ -1585,7 +1653,7 @@ sync_to_taskwarrior() {
             #   +triaged is the durable "already seen" marker, so it vetoes here.
             # - Issue status indicates work hasn't actually started (Todo is still fresh)
             elif [[ "$has_fresh" == "false" && "$has_started" == "false" && "$has_review" == "false" && -z "$has_start_time" ]] && \
-               [[ "$has_triaged" == "false" ]] && \
+               [[ "$has_triaged" == "false" && "$is_triage" != true ]] && \
                [[ ! "$issue_status" =~ ^(In\ Progress|Investigating|In\ Review)$ ]]; then
                 log "Adding missing +fresh tag to existing task"
                 task rc.confirmation=no modify "$task_uuid" +fresh
@@ -1593,7 +1661,7 @@ sync_to_taskwarrior() {
         fi
         
         # Update task status based on current Linear issue status
-        update_task_status "$task_uuid" "$issue_status" "$issue_priority"
+        update_task_status "$task_uuid" "$issue_status" "$issue_priority" "$is_triage" "$team" || return
 
         # Backfill the Linear-attached PR onto already-synced tasks (idempotent).
         attach_pr_link "$task_uuid" "$pr_url" "$issue_status"
@@ -1605,7 +1673,9 @@ sync_to_taskwarrior() {
 
         # Runs AFTER attach_pr_link so a PR annotation mirrored on this very run
         # is already visible to the verdict, instead of waiting 30 minutes.
-        mark_closable_issue "$task_uuid" "$issue_status"
+        if [[ "$is_triage" != true ]]; then
+            mark_closable_issue "$task_uuid" "$issue_status"
+        fi
 
         # Re-surface the issue when Linear shows newer activity than our watermark.
         # new_activity stores the last-seen Linear updatedAt.
@@ -1664,7 +1734,7 @@ sync_to_taskwarrior() {
                         log "Newest activity in this window is our own write ($last_actor_at), watermark bumped without +updated"
                     else
                         has_fresh_tag=$(task "$task_uuid" export 2>/dev/null | jq -r '.[0].tags | if . then contains(["fresh"]) else false end')
-                        if [[ "$has_fresh_tag" != "true" ]]; then
+                        if [[ "$has_fresh_tag" != "true" && "$is_triage" != true ]]; then
                             log "Task is past fresh, adding +updated to re-surface for triage"
                             task rc.confirmation=no modify "$task_uuid" +updated
                         fi
@@ -1741,6 +1811,34 @@ delete_reassigned_task() {
     fi
 }
 
+# Recheck a task's issue before either cleanup pass acts on a feed miss.
+reconcile_absent_linear_task() {
+    local row="$1" markers_only="${2:-false}"
+    local uuid issue_id verdict
+    uuid=$(jq -r '.uuid' <<<"$row")
+    issue_id=$(jq -r '.linear_issue_id' <<<"$row")
+    verdict=$(check_linear_issue_status "$issue_id") || return
+    if [[ "$verdict" == completed || "$verdict" == unassigned ]]; then
+        update_linear_triage_marker "$uuid" "$row" false "" || return
+    fi
+    if [[ "$markers_only" == true || "$(jq -r '.status' <<<"$row")" == waiting ]]; then
+        return 0
+    fi
+    case "$verdict" in
+        completed)
+            log "Issue is completed (Released/Canceled/Done/Ready for Release). Marking task as done."
+            handle_task_completion "$uuid" "$(jq -r '.description' <<<"$row")" complete
+            ;;
+        unassigned|unassigned_triage) delete_reassigned_task "$row" "$uuid" ;;
+        *) log "Issue $issue_id is absent from the feed but still assigned to me, in my Triage queue, or unverifiable. Keeping task." ;;
+    esac
+}
+
+# Include former identifiers until the corresponding task has been updated.
+feed_issue_identifiers() {
+    jq -r '.issue_id // empty, .previous_identifiers[]?' <<<"$1"
+}
+
 # Compare existing Taskwarrior tasks with current issues and mark as completed if not present
 #
 # $2 is the feed's Linear issue ids, one per line. A task whose id is in the
@@ -1813,18 +1911,7 @@ compare_and_clean_tasks() {
                 # Task has Linear ID and is not in current issues - check its actual status
                 log "Task with Linear ID not found in current issues: $trimmed_desc"
 
-                # Check the actual status of the Linear issue
-                local issue_status
-                issue_status=$(check_linear_issue_status "$linear_issue_id")
-
-                if [[ "$issue_status" == "completed" ]]; then
-                    log "Issue is completed (Released/Canceled/Done/Ready for Release). Marking task as done."
-                    handle_task_completion "$task_uuid" "$trimmed_desc" "complete"
-                elif [[ "$issue_status" == "unassigned" ]]; then
-                    delete_reassigned_task "$task_json" "$task_uuid"
-                else
-                    log "Issue $linear_issue_id is absent from the feed but still assigned to me or unverifiable. Keeping task."
-                fi
+                reconcile_absent_linear_task "$task_json"
             else
                 # Regular GitHub/Linear task - mark as completed
                 log "No matching issue found for task: $trimmed_desc"
@@ -1842,7 +1929,7 @@ compare_and_clean_tasks() {
 
 # Find tasks that have linear_issue_id but are no longer in our Linear feed
 find_and_clean_reassigned_tasks() {
-    local linear_issues="$1"
+    local linear_issues="$1" markers_only="${2:-false}"
     
     log "Checking for reassigned Linear tasks..."
 
@@ -1851,7 +1938,9 @@ find_and_clean_reassigned_tasks() {
     tasks_with_linear_id=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export)
 
     # Remove any empty or null entries (extra safety check)
-    tasks_with_linear_id=$(echo "$tasks_with_linear_id" | jq -c '[.[] | select(.status == "pending")]')
+    tasks_with_linear_id=$(jq -c --argjson markers_only "$markers_only" '[.[] | select(
+        (.status == "pending" and ($markers_only | not)) or ((.tags // []) | index("linear_triage") != null)
+    )]' <<<"$tasks_with_linear_id") || return
 
     if [[ -z "$tasks_with_linear_id" || "$tasks_with_linear_id" == "[]" ]]; then
         log "No pending tasks with linear_issue_id found."
@@ -1865,38 +1954,17 @@ find_and_clean_reassigned_tasks() {
 
     # Get all linear issue IDs from the Linear API response
     local all_linear_issue_ids
-    all_linear_issue_ids=$(echo "$linear_issues" | jq -r '.issue_id // empty')
+    all_linear_issue_ids=$(feed_issue_identifiers "$linear_issues") || return
 
     # Process each task with a linear_issue_id
     echo "$tasks_with_linear_id" | jq -c '.[]' | while IFS= read -r task_data; do
-        local status=$(echo "$task_data" | jq -r '.status')
-
-        # Extra check - skip any non-pending tasks
-        if [[ "$status" != "pending" ]]; then
-            continue
-        fi
-
-        local linear_issue_id=$(echo "$task_data" | jq -r '.linear_issue_id')
-        local task_uuid=$(echo "$task_data" | jq -r '.uuid')
-        local task_description=$(echo "$task_data" | jq -r '.description')
+        local linear_issue_id
+        linear_issue_id=$(jq -r '.linear_issue_id' <<<"$task_data")
 
         # If the task has a linear_issue_id but it's not in our current Linear issues,
         # it means the task was likely reassigned to someone else or completed
-        if ! echo "$all_linear_issue_ids" | grep -q "$linear_issue_id"; then
-            log "Task has Linear ID $linear_issue_id but is no longer in my assigned issues: $task_description"
-
-            # Check the actual status of the Linear issue to determine if it's completed or just unassigned
-            local issue_status
-            issue_status=$(check_linear_issue_status "$linear_issue_id")
-
-            if [[ "$issue_status" == "completed" ]]; then
-                log "Issue is completed (Released/Canceled/Done/Ready for Release). Marking task as done."
-                handle_task_completion "$task_uuid" "$task_description" "complete"
-            elif [[ "$issue_status" == "unassigned" ]]; then
-                delete_reassigned_task "$task_data" "$task_uuid"
-            else
-                log "Issue $linear_issue_id is absent from the feed but still assigned to me or unverifiable. Keeping task."
-            fi
+        if ! grep -Fxq -- "$linear_issue_id" <<<"$all_linear_issue_ids"; then
+            reconcile_absent_linear_task "$task_data" "$markers_only"
         fi
     done
 }
@@ -1908,6 +1976,7 @@ find_and_clean_reassigned_tasks() {
 # Refresh one exact row without running feed cleanup or writing to Linear.
 selected_sync() {
     local uuid="$1" row current_row row_identity current_identity key response code content issue normalized state assignee is_view native
+    local is_triage queue_ownership team
     [[ "$uuid" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || { echo "Invalid task UUID" >&2; return 1; }
     SELECTED_SYNC=1
     row=$(task "$uuid" export) || return 1
@@ -1928,7 +1997,9 @@ selected_sync() {
     [[ "$key" =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+$ ]] || { echo "Selected row has no valid Linear issue" >&2; return 1; }
     validate_env_vars
     local payload
-    payload=$(jq -n --arg id "$key" '{query:"query($id: String!) { issue(id: $id) { id identifier previousIdentifiers title url state { name type } assignee { id } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } } } }", variables:{id:$id}}')
+    payload=$(jq -n --arg id "$key" --arg fields "$LINEAR_ISSUE_FIELDS" '{
+        query: ("query($id: String!) { issue(id: $id) { " + $fields + " assignee { id } team { triageResponsibility { currentUser { id } } } } }"),
+        variables: {id: $id}}')
     response=$(curl -s -w '\n%{http_code}' --connect-timeout 10 --max-time 30 -X POST -H 'Content-Type: application/json' -H "Authorization: ${LINEAR_API_KEY}" --data "$payload" https://api.linear.app/graphql) || { echo "Linear request failed" >&2; return 1; }
     code=${response##*$'\n'}
     content=${response%$'\n'*}
@@ -1943,6 +2014,16 @@ selected_sync() {
     [[ "$row_identity" == "$current_identity" ]] || { echo "Selected task changed during refresh" >&2; return 1; }
     state=$(jq -r '.state.name' <<<"$issue")
     assignee=$(jq -r '.assignee.id // empty' <<<"$issue")
+    is_triage=$(jq -r '.is_triage' <<<"$normalized")
+    team=$(jq -r '.team // (.issue_id | split("-") | first)' <<<"$normalized")
+    queue_ownership=elsewhere
+    if [[ "$is_triage" == true ]]; then
+        queue_ownership=$(issue_queue_ownership "$issue") || return
+        if [[ "$assignee" != "$LINEAR_USER_ID" && "$queue_ownership" == unknown ]]; then
+            echo "Could not verify the Linear triage responsibility for $key" >&2
+            return 1
+        fi
+    fi
     is_view=$(jq -r '((.tags // []) | index("view")) != null and (.view_key // "") == ("issue:" + $key)' --arg key "$key" <<<"$row")
     if [[ "$is_view" == true ]]; then
         local title description
@@ -1951,6 +2032,7 @@ selected_sync() {
         task rc.confirmation=no modify "$uuid" "description:$description" "view_kind:issue" "view_title:${title:0:200}" "view_state:$state" "view_issue:$key"
     else
         task rc.confirmation=no modify "$uuid" "linear_status:$state"
+        update_linear_triage_marker "$uuid" "$(jq -c '.[0]' <<<"$current_row")" "$is_triage" "$team" || return
         if [[ "$state" == Backlog ]]; then
             task rc.confirmation=no modify "$uuid" +backlog -next -hold
         elif [[ "$state" =~ ^(Todo|In\ Progress|Investigating|In\ Review)$ ]]; then
@@ -1961,13 +2043,17 @@ selected_sync() {
         if [[ "$is_view" == true ]]; then task rc.confirmation=no "$uuid" "done"; else handle_task_completion "$uuid" "$(jq -r '.description' <<<"$row")" complete; fi
         return
     fi
-    if [[ "$is_view" != true && "$assignee" != "$LINEAR_USER_ID" ]]; then
-        delete_reassigned_task "$(jq -c '.[0]' <<<"$current_row")" "$uuid"
-        return
-    fi
-    if [[ "$assignee" != "$LINEAR_USER_ID" || "$state" == Triage || "$(jq -r '.state.type' <<<"$issue")" == triage ]]; then
-        log "Issue $key remains in $state or is assigned elsewhere; retained selected row"
+    if [[ "$is_view" == true && "$is_triage" == true && "$queue_ownership" != mine ]]; then
+        log "Issue $key remains in $state; retained selected view row"
         return 0
+    fi
+    if [[ "$assignee" != "$LINEAR_USER_ID" && "$queue_ownership" != mine ]]; then
+        if [[ "$is_view" != true ]]; then
+            delete_reassigned_task "$(jq -c '.[0]' <<<"$current_row")" "$uuid"
+        else
+            log "Issue $key is assigned elsewhere; retained selected view row"
+        fi
+        return
     fi
     SYNC_NEW_ISSUE_IDS=()
     if [[ "$is_view" != true ]]; then
@@ -2002,8 +2088,9 @@ main() {
             log "GUARD: Linear fetch failed (status $fetch_status); cleanup skipped."
             return "$fetch_status"
         fi
-        log "No issues retrieved from Linear. Exiting."
-        return 0
+        log "No issues retrieved from Linear. Checking existing Triage tags only."
+        find_and_clean_reassigned_tasks "" true
+        return
     fi
 
     # Phase 3 & 4: Task Management & Synchronization
@@ -2054,7 +2141,7 @@ main() {
         local all_descriptions
         all_descriptions=$(echo "$linear_issues" | jq -r '.description' 2>/dev/null)
         local all_issue_ids
-        all_issue_ids=$(echo "$linear_issues" | jq -r '.issue_id // empty' 2>/dev/null)
+        all_issue_ids=$(feed_issue_identifiers "$linear_issues")
         compare_and_clean_tasks "$all_descriptions" "$all_issue_ids"
     else
         log "GUARD: SKIPPING compare_and_clean_tasks — Linear fetch incomplete/errored (status $fetch_status); tasks left untouched."
@@ -2075,15 +2162,24 @@ main() {
     # of this script never produced a nudge — see triage thread 2026-05-12.
     if [[ -x "$HOME/.claude/scripts/__auto_triage_nudge.sh" ]]; then
         log "Triggering auto-triage nudge"
-        "$HOME/.claude/scripts/__auto_triage_nudge.sh" || log "WARN: auto-triage nudge failed (continuing)"
+        "$HOME/.claude/scripts/__auto_triage_nudge.sh" 7>&- || log "WARN: auto-triage nudge failed (continuing)"
     fi
 }
+
+# Serialize feed and selected refreshes through the lookup and add steps.
+run_locked_issue_sync() (
+    local lock_dir="${TASKDATA:-${XDG_STATE_HOME:-$HOME/.local/state}/taskwarrior-sync}"
+    mkdir -p "$lock_dir" || return 1
+    exec 7>"$lock_dir/linear-sync.lock" || return 1
+    flock -x -w 120 7 || { log "ERROR: timed out waiting for another Linear sync"; return 1; }
+    "$@"
+)
 
 # Execute the main function or the detached prep worker. Legacy shortcuts pass
 # selected UUIDs to bulk sync; --task is the explicit single-issue contract.
 if [[ "$1" == --task ]]; then
     if [[ $# -ne 2 ]]; then echo "Usage: $0 [--task UUID]" >&2; exit 1; fi
-    selected_sync "$2"
+    run_locked_issue_sync selected_sync "$2"
 elif [[ $# -gt 0 ]]; then
     for arg in "$@"; do
         if [[ ! "$arg" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
@@ -2091,9 +2187,9 @@ elif [[ $# -gt 0 ]]; then
             exit 1
         fi
     done
-    main
+    run_locked_issue_sync main
 elif [[ "${ISSUE_PREP_SYNC_WORKER:-0}" == 1 ]]; then
     run_issue_prep_sync_worker
 else
-    main
+    run_locked_issue_sync main
 fi

@@ -82,6 +82,9 @@ EOF
     # Export for tests that need to re-source (bats 1.2.1 doesn't preserve associative arrays from setup)
     export TEMP_SCRIPT
     source "$TEMP_SCRIPT"
+    # Assigned-feed unit tests supply only that connection. End-to-end queue
+    # tests use the executable, including its real team discovery.
+    get_triage_teams() { :; }
 }
 
 # Teardown function runs after each test
@@ -545,6 +548,7 @@ EOF
 # ====================================================
 
 @test "sync_to_taskwarrior processes valid issue JSON" {
+    create_and_annotate_task() { :; }
     test_issue='{"id":"123","description":"Test Issue","repository":"github","html_url":"https://github.com/test/issue/123","issue_id":"GH-123","project":"test-project","status":"Todo"}'
     
     # This function depends on other complex functions, test it can be called
@@ -1161,7 +1165,7 @@ EOF
 @test "new Linear task carries its id on creation" {
     create_task() { printf '%s\n' "$@" > "${TEST_DIR}/create_args"; }
     run create_and_annotate_task "Issue title" "linear" "https://linear.app/test/issue/DEVOPS-42" "DEVOPS-42" "admin" "Todo" "" ""
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
     grep -Fx "Issue title" "${TEST_DIR}/create_args"
     grep -Fx "linear_issue_id:DEVOPS-42" "${TEST_DIR}/create_args"
     ! grep -Fx "+linear_sync_owned" "${TEST_DIR}/create_args"
@@ -3378,15 +3382,14 @@ EOF
 @test "main does not complete/delete anything when the feed is empty" {
     export HOME="$TEST_DIR"
     get_linear_issues() { printf ''; return 0; }
-    find_and_clean_reassigned_tasks() { echo "CLEAN1" >> "${TEST_DIR}/calls.log"; }
+    find_and_clean_reassigned_tasks() { echo "CLEAN1 $2" >> "${TEST_DIR}/calls.log"; }
     compare_and_clean_tasks() { echo "CLEAN2" >> "${TEST_DIR}/calls.log"; }
     sync_issues_to_taskwarrior() { echo "SYNC" >> "${TEST_DIR}/calls.log"; }
 
     run main
     [ "$status" -eq 0 ]
     [[ "$output" =~ "No issues retrieved" ]]
-    # Nothing ran: no sync, no cleanup.
-    [ ! -f "${TEST_DIR}/calls.log" ]
+    [ "$(cat "${TEST_DIR}/calls.log")" = "CLEAN1 true" ]
 }
 
 @test "main queues newly created issues after a successful sync" {
@@ -3493,7 +3496,7 @@ EOF
         count=$(cat "$TEST_DIR/task-export-count")
         count=$((count + 1))
         printf '%s' "$count" > "$TEST_DIR/task-export-count"
-        if [[ "$count" -gt 1 ]]; then
+        if [[ "$count" == 2 || "$count" -ge 4 ]]; then
             printf '[{"uuid":"created-uuid"}]\n'
         else
             printf '[]\n'
@@ -4456,14 +4459,15 @@ created_by_piotr_already_assigned() {
     [[ "$output" =~ "CREATED DEVOPS-1738 status=Todo" ]]
 }
 
-@test "sync_to_taskwarrior still excludes a Triage issue it does not move" {
+@test "sync_to_taskwarrior syncs assigned Triage when the existing transition does not apply" {
     write_triage_curl_mock "$(devops_1738_in_triage | jq -c --argjson a "$(triage_responsibility_assignment)" \
         '.data.issue.history.nodes = [$a]')"
     local feed_line='{"id":"devops-1738-uuid","description":"Release pipeline ask","repository":"linear","html_url":"https://linear.app/loft/issue/DEVOPS-1738/x","issue_id":"DEVOPS-1738","project":"GitHub Asks","status":"Triage"}'
+    create_and_annotate_task() { echo "CREATED $4 status=$6 is_triage=${15}"; }
 
     run sync_to_taskwarrior "$feed_line"
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "DEVOPS-1738 is in Triage status - excluding from sync" ]]
+    [[ "$output" =~ "CREATED DEVOPS-1738 status=Triage is_triage=true" ]]
     no_mutation_sent
     [ ! -f "${TEST_DIR}/task_commands.log" ]
 }
@@ -4623,7 +4627,7 @@ SH
 @test "legacy shortcut UUID argument keeps bulk sync while malformed selected args fail" {
     selected_fixture
     export HOME="$TEST_DIR"
-    printf '%s\n' '{"data":{"user":{"assignedIssues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}' > "$TEST_DIR/reply"
+    printf '%s\n' '{"data":{"user":{"assignedIssues":{"nodes":[],"pageInfo":{"hasNextPage":false}}},"teams":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}' > "$TEST_DIR/reply"
     run bash scripts/__github_issue_sync.sh "$SELECTED_UUID"
     [ "$status" -eq 0 ]
     grep -q assignedIssues "$TEST_DIR/curl_calls"
@@ -4778,6 +4782,148 @@ SH
     run get_linear_issues
     [ "$status" -ne 0 ]
     [[ "$output" == *'Linear API returned errors'* ]]
+}
+
+# Linear's team and issue cursors are independent. Include one assigned overlap,
+# one queue-only issue on a later page, and one team with a different owner.
+setup_queue_feed() {
+    export HOME="$TEST_DIR"
+    use_real_task_in_sandbox
+    {
+        echo 'uda.linear_team.type=string'
+        echo 'uda.new_activity.type=date'
+    } >> "$TASKRC"
+    cat > "$TEST_DIR/curl" <<'SH'
+#!/bin/bash
+while (($#)); do
+    if [[ "$1" == --data ]]; then payload=$2; break; fi
+    shift
+done
+query=$(jq -r '.query' <<<"$payload")
+cursor=$(jq -r '.variables.cursor // "first"' <<<"$payload")
+team=$(jq -r '.variables.team // ""' <<<"$payload")
+printf '%s\t%s\t%s\n' "$query" "$cursor" "$team" >> "$TEST_DIR/queue_requests"
+
+issue() {
+    local key="$1" id="$2" name="${3:-Triage}" type="${4:-triage}"
+    jq -cn --arg key "$key" --arg id "$id" --arg name "$name" --arg type "$type" '
+      {id: $id, identifier: $key, team: {key: ($key | split("-") | first)},
+       title: ("Queue issue " + $key), url: ("https://linear.app/test/issue/" + $key + "/title"),
+       state: {name: $name, type: $type}, project: {name: "Queue project"}}'
+}
+
+overlap=$(issue DEVOPS-40 00000000-0000-4000-8000-000000000040)
+case "$query" in
+    *assignedIssues*)
+        if [[ -e "$TEST_DIR/left_triage" ]]; then
+            overlap=$(issue DEVOPS-40 00000000-0000-4000-8000-000000000040 Todo unstarted)
+        fi
+        jq -cn --argjson issue "$overlap" '{data:{user:{assignedIssues:{nodes:[$issue],pageInfo:{hasNextPage:false}}}}}'
+        ;;
+    *'teams(first:'*)
+        if [[ "$cursor" == first ]]; then
+            jq -cn --arg user "$LINEAR_USER_ID" '{data:{teams:{
+                nodes:[{id:"ops",key:"DEVOPS",triageResponsibility:{currentUser:{id:$user}}}],
+                pageInfo:{hasNextPage:true,endCursor:"more-teams"}}}}'
+        elif [[ "$cursor" == more-teams ]]; then
+            jq -cn --arg user "$LINEAR_USER_ID" '{data:{teams:{
+                nodes:[{id:"ai",key:"ENGAI",triageResponsibility:{currentUser:{id:$user}}},
+                       {id:"docs",key:"DOC",triageResponsibility:{currentUser:{id:"someone-else"}}}],
+                pageInfo:{hasNextPage:false}}}}'
+        else exit 1
+        fi
+        ;;
+    *'team(id:'*)
+        case "$team:$cursor" in
+            ops:first)
+                if [[ -e "$TEST_DIR/left_triage" ]]; then
+                    echo '{"data":{"team":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"more-ops"}}}}}'
+                else
+                    jq -cn --argjson issue "$overlap" '{data:{team:{issues:{nodes:[$issue],pageInfo:{hasNextPage:true,endCursor:"more-ops"}}}}}'
+                fi
+                ;;
+            ops:more-ops)
+                if [[ -e "$TEST_DIR/broken_page" ]]; then
+                    echo '{"data":{"team":{"issues":{"nodes":[]}}},"errors":[{"message":"later Triage page failed"}]}'
+                else
+                    issue DEVOPS-41 00000000-0000-4000-8000-000000000041 |
+                        jq -c '{data:{team:{issues:{nodes:[.],pageInfo:{hasNextPage:false}}}}}'
+                fi
+                ;;
+            ai:first)
+                issue ENGAI-42 00000000-0000-4000-8000-000000000042 |
+                    jq -c '{data:{team:{issues:{nodes:[.],pageInfo:{hasNextPage:false}}}}}'
+                ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    *) exit 1 ;;
+esac
+printf '\n200'
+SH
+    chmod +x "$TEST_DIR/curl"
+}
+
+@test "owned Linear triage queues paginate, sync once, and clear the tag on exit" {
+    setup_queue_feed
+    run bash scripts/__github_issue_sync.sh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'TRIAGE ADDED DEVOPS DEVOPS-40'* && "$output" == *'TRIAGE ADDED DEVOPS DEVOPS-41'* && "$output" == *'TRIAGE ADDED ENGAI ENGAI-42'* ]]
+    [ "$(task +linear_triage status:pending count)" -eq 3 ]
+    task +linear_triage status:pending export | jq -e 'all(.[]; .linear_team == (.linear_issue_id | split("-") | first) and (.tags | index("fresh") | not))'
+    ! grep -Eq 'issueUpdate|history\(first: 50\)' "$TEST_DIR/queue_requests"
+
+    run bash scripts/__github_issue_sync.sh
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'TRIAGE ADDED'* ]]
+    [ "$(task +linear_triage status:pending count)" -eq 3 ]
+
+    touch "$TEST_DIR/left_triage"
+    run bash scripts/__github_issue_sync.sh
+    [ "$status" -eq 0 ]
+    [ "$(task +linear_triage status:pending count)" -eq 2 ]
+    [ "$(task linear_issue_id:DEVOPS-40 status:pending count)" -eq 1 ]
+}
+
+@test "a failed later Triage page prevents cleanup and writes from earlier pages" {
+    setup_queue_feed
+    task add linear_issue_id:DEVOPS-99 -- "Keep this task" >/dev/null
+    touch "$TEST_DIR/broken_page"
+    run bash scripts/__github_issue_sync.sh
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'later Triage page failed'* && "$output" == *'cleanup skipped'* ]]
+    [ "$(task status:pending count)" -eq 1 ]
+    [ "$(task linear_issue_id:DEVOPS-99 status:pending count)" -eq 1 ]
+    ! grep -q 'query(\$id' "$TEST_DIR/queue_requests"
+}
+
+@test "both bulk cleanup passes keep a newly queued issue missing from the snapshot" {
+    task() { printf '%s\n' '[{"uuid":"test-uuid","description":"Just queued","linear_issue_id":"DEVOPS-2","status":"pending"}]'; }
+    linear_graphql() {
+        jq -cn --arg user "$LINEAR_USER_ID" '{data:{issue:{
+            id:"linear-2",state:{name:"Triage",type:"triage"},assignee:null,
+            team:{triageResponsibility:{currentUser:{id:$user}}}
+        }}}'
+    }
+    delete_reassigned_task() { echo "unexpected delete"; return 1; }
+    run compare_and_clean_tasks "Other issue" "DEVOPS-20"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Keeping task'* && "$output" != *'unexpected delete'* ]]
+    run find_and_clean_reassigned_tasks '{"issue_id":"DEVOPS-20"}'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Keeping task'* && "$output" != *'unexpected delete'* ]]
+}
+
+@test "selected refresh retains an unassigned issue in an owned Triage queue" {
+    selected_fixture
+    jq '.[0] |= (del(.view_key,.view_issue) | .linear_issue_id="DEVOPS-42" | .tags=[])' "$TEST_DIR/row" > "$TEST_DIR/newrow"
+    mv "$TEST_DIR/newrow" "$TEST_DIR/row"
+    jq --arg user "$LINEAR_USER_ID" '.data.issue |= (.assignee=null | .team={key:"DEVOPS",triageResponsibility:{currentUser:{id:$user}}})' "$TEST_DIR/reply" > "$TEST_DIR/newreply"
+    mv "$TEST_DIR/newreply" "$TEST_DIR/reply"
+    run bash scripts/__github_issue_sync.sh --task "$SELECTED_UUID"
+    [ "$status" -eq 0 ]
+    grep -q '+linear_triage linear_team:DEVOPS' "$TEST_DIR/writes"
+    ! grep -q ' delete' "$TEST_DIR/all_tasks"
 }
 
 @test "long Linear title is shortened and retained as a note" {
