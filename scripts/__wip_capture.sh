@@ -266,13 +266,18 @@ save_times() {
 # worktrees (a .git file whose gitdir is under some repo's worktrees/).
 # Submodules keep their .git file pointing into modules/ and stay in.
 main_checkouts() {
-  local g line
+  local g line repo top
   while IFS= read -r -d '' g; do
     line=
     if [[ -f $g ]] && { IFS= read -r line || [[ -n $line ]]; } < "$g" && [[ $line == 'gitdir: '*/worktrees/* ]]; then
       continue
     fi
-    printf '%s\0' "${g%/.git}"
+    repo=${g%/.git}
+    # An empty .git directory inside a checkout is not a repository. Git walks
+    # up to the parent in that case, falsely capturing and alerting on the child.
+    top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -n $top && $(realpath -e -- "$top") != "$(realpath -e -- "$repo")" ]]; then continue; fi
+    printf '%s\0' "$repo"
   done
 }
 

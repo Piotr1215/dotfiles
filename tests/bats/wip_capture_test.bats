@@ -25,6 +25,15 @@ setup() {
 }
 capture() { "$SCRIPT" "$ROOT"; }
 
+@test "ignores an empty nested git directory without capturing its parent twice" {
+  mkdir -p "$REPO/nested/.git"
+  printf 'nested data\n' > "$REPO/nested/data"
+  run capture
+  [ "$status" -eq 0 ]
+  [[ $output == *'summary repositories=1 '* ]]
+  [ "$(git --git-dir="$MIRROR" show refs/wip/main:nested/data)" = 'nested data' ]
+}
+
 # Count sandbox attempts and let the host change a fixture while git add waits.
 capture_attempt_fixture() {
   export WIP_TEST_REAL_BWRAP WIP_TEST_REAL_GIT WIP_TEST_REPO WIP_TEST_LOCK
