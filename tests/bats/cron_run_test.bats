@@ -427,3 +427,46 @@ listen() {
   [ "$status" -eq 0 ]
   [ -s "${WORK}/stamps/weekly" ]
 }
+
+# A pause (speak mode, the ingest toggle) exits 0 on a plain line. Under
+# __cron_every.sh that 0 advanced the stamp for a run that never started, so a
+# backup that came due in speak mode was marked done for 20 hours and a weekly
+# job for a week. The stub stands in for ~/.claude/scripts/__lib_ingest_pause.sh
+# and pauses whichever kind PAUSE_KIND names.
+pause_lib() {
+  printf '%s\n' \
+    'speak_paused_job() { [ "${PAUSE_KIND:-}" = speak ]; }' \
+    'ingest_paused_job() { [ "${PAUSE_KIND:-}" = ingest ]; }' \
+    'ingest_since() { echo then; }' >"${WORK}/pause-lib.sh"
+  export INGEST_PAUSE_LIB="${WORK}/pause-lib.sh"
+}
+
+@test "a paused stamp-gated job is not marked done and runs once the pause ends" {
+  pause_lib
+  export CRON_EVERY_STAMP_DIR="${WORK}/stamps"
+  every="${BATS_TEST_DIRNAME}/../../scripts/__cron_every.sh"
+  job="$(job_script ran.sh '#!/usr/bin/env bash' "touch '${WORK}/ran'" 'exit 0')"
+  for kind in speak ingest; do
+    PAUSE_KIND="$kind" run "$every" daily 72000 -- "$CRON_RUN" job -- "$job"
+    [ "$status" -eq 75 ]
+    [ ! -e "${WORK}/ran" ]
+    [ ! -e "${WORK}/stamps/daily" ]
+    [ ! -e "$STATUS" ]
+  done
+  run "$every" daily 72000 -- "$CRON_RUN" job -- "$job"
+  [ "$status" -eq 0 ]
+  [ -e "${WORK}/ran" ]
+  [ -s "${WORK}/stamps/daily" ]
+}
+
+# The two systemd units that call the wrapper (project-view, handoff-probe)
+# would read 75 as a failed unit on every tick of a talk.
+@test "a paused job on a plain line still exits 0" {
+  pause_lib
+  job="$(job_script ran.sh '#!/usr/bin/env bash' "touch '${WORK}/ran'")"
+  for kind in speak ingest; do
+    PAUSE_KIND="$kind" run "$CRON_RUN" job -- "$job"
+    [ "$status" -eq 0 ]
+    [ ! -e "${WORK}/ran" ]
+  done
+}

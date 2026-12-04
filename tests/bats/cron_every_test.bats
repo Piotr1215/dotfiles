@@ -99,6 +99,18 @@ run_count() {
   [ "$(run_count)" -eq 1 ]
 }
 
+# __cron_run.sh reads this to tell a stamp-gated line from a plain one: a pause
+# skip must not exit 0 here, or the stamp advances for a run that never started.
+@test "the command is told which stamp gates it" {
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s' \"\${CRON_EVERY_STAMP:-unset}\" >\"${WORK}/seen\"" >"$JOB"
+  chmod +x "$JOB"
+
+  run "$CRON_EVERY" weekly 3600 -- "$JOB"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "${WORK}/seen")" = weekly ]
+}
+
 @test "a missing interval is a usage error" {
   run "$CRON_EVERY" weekly
 

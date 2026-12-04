@@ -12,7 +12,8 @@
 # unless there's something to say):
 #   0        -> no-hit  (ran clean, nothing notable)
 #   2        -> hit     (ran clean, found something worth surfacing)
-#   75       -> skipped   (what CRON_NEEDS lists is not reachable)
+#   75       -> skipped   (what CRON_NEEDS lists is not reachable, or the job
+#                         is paused on a line gated by __cron_every.sh)
 #   anything else -> error
 # A job that wants to report "hit" must exit 2 on that path itself; there is
 # no other signal channel. Anything the wrapper can't attribute to the job
@@ -120,17 +121,25 @@ wlog() { printf '[%s] [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$2" >>"$lo
 # Ingest pause (the toggle board's ingest switch): a feed job Piotr paused is a
 # clean skip, like a held lock. The state file keeps the last real run, and the
 # health table reads the job as paused rather than late. No library, no gate.
+#
+# A pause exits 0 on a plain line, and for the systemd units that call this
+# wrapper, where 75 would read as a failed unit. Under __cron_every.sh it exits
+# 75: the guard counts 0 as a finished run and advances its stamp, which marked
+# a paused job done for its whole interval (20 hours for the backups, a week
+# for the weekly jobs) though it never started. The guard leaves 75 alone.
+pause_skip_code=0
+if [ -n "${CRON_EVERY_STAMP:-}" ]; then pause_skip_code=75; fi
 ingest_lib="${INGEST_PAUSE_LIB:-$HOME/.claude/scripts/__lib_ingest_pause.sh}"
 if [ -r "$ingest_lib" ]; then
     # shellcheck source=/dev/null
     . "$ingest_lib"
     if speak_paused_job "$job"; then
         wlog INFO "skipped: speak mode"
-        exit 0
+        exit "$pause_skip_code"
     fi
     if ingest_paused_job "$job"; then
         wlog INFO "skipped: ingest paused since $(ingest_since)"
-        exit 0
+        exit "$pause_skip_code"
     fi
 fi
 

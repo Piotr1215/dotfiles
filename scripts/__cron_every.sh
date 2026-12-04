@@ -53,6 +53,11 @@ if [ -f "$stamp_file" ]; then
     fi
 fi
 
+# Tell the command it is stamp-gated. __cron_run.sh exits 0 when a job is paused
+# (speak mode, the ingest toggle), and here that 0 would advance the stamp for
+# a run that never started. Seeing this, it exits 75 instead.
+export CRON_EVERY_STAMP="$stamp_name"
+
 "$@" && code=0 || code=$?
 
 # Advance the stamp only on a clean run. 2 is `hit` (ran fine, found something
