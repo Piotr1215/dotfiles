@@ -84,3 +84,9 @@ def test_close_notice_broken_link_does_not_notify(monkeypatch, capsys):
     assert reply.main([TASK, '--notice']) == 0
     assert len(calls) == 1
     assert capsys.readouterr().out == ''
+
+def test_sent_on_task_clears_own_reply():
+    task = row(TASK, 'draft: hello', 'sent: posted')
+    assert reply.find_reply(task, [task]) is None
+    task['annotations'].append({'description': 'draft: revised'})
+    assert reply.find_reply(task, [task]) == task

@@ -12,9 +12,18 @@ spec = importlib.util.spec_from_file_location('handoff_navigate', ROOT / '__hand
 nav = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nav)
 
+def own_draft_pending(task):
+    latest = None
+    for note in sorted(task.get('annotations', []), key=lambda a: a.get('entry', '')):
+        text = note.get('description', '').strip().lower()
+        if text.startswith('draft:'):
+            latest = 'draft' if text[6:].strip() else None
+        elif text.startswith('sent:'):
+            latest = 'sent'
+    return latest == 'draft'
+
 def find_reply(task, rows):
-    own = nav.newest_note(task, 'draft')
-    if own:
+    if own_draft_pending(task):
         return task
     refs = [a.get('description', '').strip().split(':', 1)[1].strip()
             for a in task.get('annotations', [])
