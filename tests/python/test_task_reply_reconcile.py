@@ -61,3 +61,17 @@ def test_waits_until_changed_row_is_committed(monkeypatch):
     assert module.main([DRAFT, 'completed', '2']) == 0
     assert calls[-1][-2:] == ['modify', '-reply']
     assert len(calls) == 3
+
+def test_other_pending_reply_keeps_marker(monkeypatch):
+    second = 'b7950234-902d-431f-87a0-f7d4775426a3'
+    owner = row(TASK, f'reply: {DRAFT}', f'reply: {second}', tags=['reply'])
+    closed = row(DRAFT, f'task: {TASK}', 'draft: one', tags=['piotr', 'draft'], status='completed')
+    pending = row(second, f'task: {TASK}', 'draft: two', tags=['piotr', 'draft'])
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps([owner, closed, pending]))
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    assert module.main([DRAFT]) == 0
+    assert len(calls) == 1
