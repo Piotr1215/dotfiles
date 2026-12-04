@@ -33,6 +33,28 @@ IFS=$'\n\t'
 # task stays hidden.
 TASK_LIVE_FILTER=( '(status:pending or status:waiting)' )
 
+# Retry transient database contention while preserving the final command output.
+task_with_retry() (
+    local dir status attempt
+    dir=$(mktemp -d) || return 1
+    trap 'rm -rf "$dir"' EXIT
+    for attempt in 0 1 2 3 4 5; do
+        if command task "$@" >"$dir/out" 2>"$dir/err"; then
+            cat "$dir/out"
+            cat "$dir/err" >&2
+            return 0
+        else
+            status=$?
+        fi
+        if (( attempt == 5 )) || ! grep -qi 'database is locked' "$dir/err"; then
+            cat "$dir/out"
+            cat "$dir/err" >&2
+            return "$status"
+        fi
+        sleep "0.$((100 + RANDOM % 200))"
+    done
+)
+
 # Run task with the active context disabled, so a context such as `work` cannot
 # hide a task from a lookup or a uuid-addressed update. rc.context=none goes at
 # the end, or before `--` where that ends option parsing (`add`, `annotate`),
@@ -40,27 +62,27 @@ TASK_LIVE_FILTER=( '(status:pending or status:waiting)' )
 # references and a uuid reference ignores context, so it passes through.
 task() {
     if [[ "${triage_dry_run:-false}" == true ]]; then
-        command task rc.hooks=off rc.context=none "$@"
+        task_with_retry rc.hooks=off rc.context=none "$@"
         return
     fi
     if [[ "${SELECTED_SYNC:-0}" == 1 ]]; then
-        command task rc.hooks=off rc.context=none rc.uda.linear_status.type=string \
+        task_with_retry rc.hooks=off rc.context=none rc.uda.linear_status.type=string \
             rc.uda.view_kind.type=string rc.uda.view_title.type=string \
             rc.uda.view_state.type=string rc.uda.view_issue.type=string "$@"
         return
     fi
     if (($# == 0)) || [[ "$1" == _get ]]; then
-        command task "$@"
+        task_with_retry "$@"
         return
     fi
     local args=("$@") i
     for i in "${!args[@]}"; do
         if [[ "${args[i]}" == -- ]]; then
-            command task "${args[@]:0:i}" rc.context=none "${args[@]:i}"
+            task_with_retry "${args[@]:0:i}" rc.context=none "${args[@]:i}"
             return
         fi
     done
-    command task "${args[@]}" rc.context=none
+    task_with_retry "${args[@]}" rc.context=none
 }
 
 # Team prefix → project mapping (edit here when teams rename)

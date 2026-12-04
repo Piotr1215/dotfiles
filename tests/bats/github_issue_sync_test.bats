@@ -5088,3 +5088,32 @@ SH
     [[ "$output" == *'WARN: Skipping deleted task for DEVOPS-42'* ]]
     [[ "$output" != *'unexpected transition'* ]]
 }
+
+@test "task retries locked database and preserves final failure" {
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+n=$(cat "$TEST_DIR/count" 2>/dev/null || echo 0)
+n=$((n + 1)); echo "$n" > "$TEST_DIR/count"
+if (( n <= ${LOCK_FAILURES:-0} )); then echo 'database is locked: Error code 5' >&2; exit 2; fi
+if [[ ${OTHER_FAILURE:-0} == 1 ]]; then echo 'other failure' >&2; exit 7; fi
+echo success
+STUB
+    chmod +x "$TEST_DIR/task"
+    export LOCK_FAILURES=2
+    run task export
+    [ "$status" -eq 0 ]
+    [ "$output" = success ]
+    [ "$(cat "$TEST_DIR/count")" -eq 3 ]
+    rm "$TEST_DIR/count"
+    export LOCK_FAILURES=9
+    run task export
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'database is locked'* ]]
+    [ "$(cat "$TEST_DIR/count")" -eq 6 ]
+    rm "$TEST_DIR/count"
+    export LOCK_FAILURES=0 OTHER_FAILURE=1
+    run task export
+    [ "$status" -eq 7 ]
+    [[ "$output" == *'other failure'* ]]
+    [ "$(cat "$TEST_DIR/count")" -eq 1 ]
+}
