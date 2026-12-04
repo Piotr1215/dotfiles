@@ -4897,6 +4897,28 @@ SH
     ! grep -q 'query(\$id' "$TEST_DIR/queue_requests"
 }
 
+@test "triage-only preview is read-only and its live run adds only the previewed issues" {
+    setup_queue_feed
+    task add linear_issue_id:DEVOPS-99 -- "Unrelated task" >/dev/null
+    task add linear_issue_id:DEVOPS-39 -- "Moved issue" >/dev/null
+    task linear_issue_id:DEVOPS-39 annotate -- "linear uuid: 00000000-0000-4000-8000-000000000040" >/dev/null
+
+    run bash scripts/__github_issue_sync.sh --triage-only --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'TRIAGE EXISTS DEVOPS DEVOPS-40'* && "$output" == *'TRIAGE WOULD ADD DEVOPS DEVOPS-41'* && "$output" == *'TRIAGE WOULD ADD ENGAI ENGAI-42'* ]]
+    [ "$(task status:pending count)" -eq 2 ]
+    [ "$(task +linear_triage count)" -eq 0 ]
+    [ "$(task linear_issue_id:DEVOPS-39 count)" -eq 1 ]
+
+    run bash scripts/__github_issue_sync.sh --triage-only
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'TRIAGE ADDED DEVOPS DEVOPS-41'* && "$output" == *'TRIAGE ADDED ENGAI ENGAI-42'* ]]
+    [[ "$output" != *'TRIAGE ADDED DEVOPS DEVOPS-40'* ]]
+    [ "$(task +linear_triage count)" -eq 3 ]
+    [ "$(task linear_issue_id:DEVOPS-99 status:pending count)" -eq 1 ]
+    ! grep -Eq 'query\(\$id|issueUpdate' "$TEST_DIR/queue_requests"
+}
+
 @test "both bulk cleanup passes keep a newly queued issue missing from the snapshot" {
     task() { printf '%s\n' '[{"uuid":"test-uuid","description":"Just queued","linear_issue_id":"DEVOPS-2","status":"pending"}]'; }
     linear_graphql() {

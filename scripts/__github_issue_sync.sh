@@ -39,6 +39,10 @@ TASK_LIVE_FILTER=( '(status:pending or status:waiting)' )
 # so argument positions that tests match on stay put. `_get` takes only DOM
 # references and a uuid reference ignores context, so it passes through.
 task() {
+    if [[ "${triage_dry_run:-false}" == true ]]; then
+        command task rc.hooks=off rc.context=none "$@"
+        return
+    fi
     if [[ "${SELECTED_SYNC:-0}" == 1 ]]; then
         command task rc.hooks=off rc.context=none rc.uda.linear_status.type=string \
             rc.uda.view_kind.type=string rc.uda.view_title.type=string \
@@ -1507,7 +1511,7 @@ sync_to_taskwarrior() {
     log "Processing Issue ID: $issue_id, Description: $issue_description"
 
     # Keep the existing self-assignment transition outside owned queues.
-    if [[ "$is_triage" == true && "$triage_queue" != true && "${SELECTED_SYNC:-0}" != 1 ]] &&
+    if [[ "$is_triage" == true && "$triage_queue" != true && "${SELECTED_SYNC:-0}" != 1 && "${triage_only:-false}" != true ]] &&
        move_triage_issue_to_todo "$issue_number"; then
         issue_status="Todo"
         is_triage=false
@@ -1559,7 +1563,7 @@ sync_to_taskwarrior() {
             if [[ -n "$matches" ]]; then existing_task_uuid="$matches"; break; fi
         done < <(jq -r '.previous_identifiers[]?' <<<"$issue_line")
     fi
-    if [[ -n "$existing_task_uuid" && "$existing_task_uuid" != null && -n "$issue_number" ]]; then
+    if [[ "${triage_dry_run:-false}" != true && -n "$existing_task_uuid" && "$existing_task_uuid" != null && -n "$issue_number" ]]; then
         local old_identifier
         old_identifier=$(task _get "$existing_task_uuid".linear_issue_id 2>/dev/null || true)
         if [[ -n "$old_identifier" && "$old_identifier" != "$issue_number" ]] && { [[ -n "${uuid_match:-}" && "$uuid_match" == "$existing_task_uuid" ]] || jq -e --arg id "$old_identifier" '(.previous_identifiers // []) | index($id) != null' <<<"$issue_line" >/dev/null; }; then
@@ -1580,6 +1584,15 @@ sync_to_taskwarrior() {
     fi
     
     task_uuid="$existing_task_uuid"
+
+    if [[ "${triage_dry_run:-false}" == true ]]; then
+        if [[ -z "$task_uuid" || "$task_uuid" == null ]]; then
+            log "TRIAGE WOULD ADD $team $issue_number"
+        else
+            log "TRIAGE EXISTS $team $issue_number"
+        fi
+        return 0
+    fi
 
     # Carry a Linear title rename onto the task, so its description keeps
     # matching the feed. Only for a match by linear_issue_id: that match is
@@ -1776,6 +1789,30 @@ sync_to_taskwarrior() {
             fi
         fi
     fi
+}
+
+# Use the regular identity and write path for Triage rows only. Preview stops
+# after identity resolution, before any Taskwarrior write.
+sync_triage_only() {
+    local triage_only=true triage_dry_run="$1"
+    local feed issues status=0
+    validate_env_vars
+    feed=$(get_linear_issues) || {
+        status=$?
+        log "ERROR: Triage sync requires a complete Linear feed (status $status)"
+        return "$status"
+    }
+    issues=$(jq -c 'select(.is_triage)' <<<"$feed") || return
+    if [[ -z "$issues" ]]; then
+        log "No Triage issues found"
+        return 0
+    fi
+    sync_issues_to_taskwarrior "$issues" || {
+        status=$?
+        log "ERROR: Triage sync failed for $(printf '%s\n' "${SYNC_FAILED_ISSUE_IDS[@]}" | paste -sd, -)"
+        return "$status"
+    }
+    log "Triage sync finished (dry-run: $triage_dry_run)"
 }
 
 # Synchronize all issues to Taskwarrior
@@ -2177,13 +2214,23 @@ run_locked_issue_sync() (
 
 # Execute the main function or the detached prep worker. Legacy shortcuts pass
 # selected UUIDs to bulk sync; --task is the explicit single-issue contract.
-if [[ "$1" == --task ]]; then
-    if [[ $# -ne 2 ]]; then echo "Usage: $0 [--task UUID]" >&2; exit 1; fi
+usage="Usage: $0 [--task UUID | --triage-only [--dry-run]]"
+if [[ "$1" == --triage-only ]]; then
+    if [[ $# -eq 1 ]]; then
+        run_locked_issue_sync sync_triage_only false
+    elif [[ $# -eq 2 && "$2" == --dry-run ]]; then
+        run_locked_issue_sync sync_triage_only true
+    else
+        echo "$usage" >&2
+        exit 1
+    fi
+elif [[ "$1" == --task ]]; then
+    if [[ $# -ne 2 ]]; then echo "$usage" >&2; exit 1; fi
     run_locked_issue_sync selected_sync "$2"
 elif [[ $# -gt 0 ]]; then
     for arg in "$@"; do
         if [[ ! "$arg" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
-            echo "Usage: $0 [--task UUID]" >&2
+            echo "$usage" >&2
             exit 1
         fi
     done
