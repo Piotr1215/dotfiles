@@ -12,4 +12,9 @@
 # alone.
 set -euo pipefail
 
-taskopen "$1"
+task_bin=${TUI_TASK_COMMAND:-task}
+url_opener=${TUI_URL_OPENER:-"$HOME/dev/dotfiles/scripts/__taskopen_url_open.sh"}
+task_json=$("$task_bin" rc.context=none rc.hooks=off "$1" export)
+url=$(jq -r '[.[0].annotations[]?.description | select(test("^\\s*link:\\s*https?://"; "i")) | capture("^\\s*link:\\s*(?<url>https?://[^\\s]+)"; "i").url] | first // empty' <<<"$task_json")
+if [[ -n "$url" ]]; then exec "$url_opener" "$url"; fi
+exec taskopen "$1"
