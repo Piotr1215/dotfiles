@@ -6,8 +6,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 task_bin=${TUI_TASK_COMMAND:-task}
 tmux_bin=${TUI_TMUX_COMMAND:-tmux}
 if [[ "$slot" == 1 ]]; then exec "$HOME/.config/taskwarrior-tui/shortcut-scripts/taskopen-annotation.sh" "$@"; fi
-# Key 2 cycles views in every report, so it runs before the handoff lookup.
-if [[ "$slot" == 2 ]]; then exec "$root/__cycle_tui_reports.sh"; fi
+# Key 2 opens the selected task's reply in every report.
+if [[ "$slot" == 2 ]]; then exec "$root/__tui_reply.py" "$@"; fi
 # Key 9 defers selected tasks in every report, without needing a tag lookup.
 if [[ "$slot" == 9 ]]; then exec "$root/__tui_defer_task.sh" "$@"; fi
 # Key 0 jumps to the selected task's agent session in every report.

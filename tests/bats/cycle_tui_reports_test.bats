@@ -218,14 +218,14 @@ setup() {
 }
 
 # Every view's legend reads digits in order, then letters, then control keys,
-# and lists key 2 (the view cycle) and b (the brief) among them.
+# and lists key 2 (the reply) and b (the brief) among them.
 @test "legends list 2 and keep digits, letters and control keys in order" {
   skip_if_encrypted "$repo_root/.taskrc"
   legends=$(grep -a '^uda.taskwarrior-tui.legend\.' "$repo_root/.taskrc")
   [ "$(printf '%s\n' "$legends" | wc -l)" -ge 2 ]
   while IFS= read -r line; do
     legend=${line#*=}
-    [[ "$legend" == *'1 open  2 next view  3 '* ]] || { echo "key 2 missing: $line"; return 1; }
+    [[ "$legend" == *'1 open  2 reply  3 '* ]] || { echo "key 2 missing: $line"; return 1; }
     rank=0 last_digit=-1 first_letter=
     while IFS= read -r entry; do
       key=${entry%% *}
