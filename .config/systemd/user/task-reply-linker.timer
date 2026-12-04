@@ -1,0 +1,10 @@
+[Unit]
+Description=Link pending task replies every 15 minutes
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=15min
+Unit=task-reply-linker.service
+
+[Install]
+WantedBy=timers.target
