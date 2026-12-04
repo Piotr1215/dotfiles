@@ -49,3 +49,38 @@ def test_key_two_runs_selected_task_dry_run(tmp_path):
     assert f'reply: {DRAFT}' in result.stdout
     assert 'open: https://loft-labs-inc.slack.com/archives/C0735R36BJS/p1796228892487949' in result.stdout
     assert 'draft: hello' in result.stdout
+
+def test_close_notice_only_for_pending_reply(monkeypatch, capsys):
+    task = row(TASK, f'reply: {DRAFT}', status='completed')
+    draft = row(DRAFT, 'draft: hello', tags=['piotr', 'draft'])
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps([task, draft]) if argv[0] == 'task' else '')
+    monkeypatch.setattr(reply.subprocess, 'run', run)
+    monkeypatch.setattr(reply.nav, 'annotation_urls', lambda row: [])
+    assert reply.main([TASK, '--notice']) == 0
+    assert calls[-1][:3] == ['notify-send', '--expire-time=30000', '--action=open=Open reply']
+    draft['status'] = 'completed'
+    calls.clear()
+    assert reply.main([TASK, '--notice']) == 0
+    assert len(calls) == 1
+    assert capsys.readouterr().out == ''
+
+def test_close_notice_broken_lookup_fails_silently(monkeypatch, capsys):
+    def broken(*args, **kwargs):
+        raise subprocess.TimeoutExpired('task', 2)
+    monkeypatch.setattr(reply.subprocess, 'run', broken)
+    assert reply.main([TASK, '--notice']) == 0
+    assert capsys.readouterr().out == ''
+
+def test_close_notice_broken_link_does_not_notify(monkeypatch, capsys):
+    task = row(TASK, 'reply: nonexistent', status='completed')
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps([task]))
+    monkeypatch.setattr(reply.subprocess, 'run', run)
+    assert reply.main([TASK, '--notice']) == 0
+    assert len(calls) == 1
+    assert capsys.readouterr().out == ''

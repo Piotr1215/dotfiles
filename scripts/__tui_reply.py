@@ -28,21 +28,37 @@ def find_reply(task, rows):
 
 def main(args):
     dry = '--print' in args
-    args = [a for a in args if a != '--print']
+    notice = '--notice' in args
+    args = [a for a in args if a not in ('--print', '--notice')]
     if len(args) != 1 or not nav.UUID.fullmatch(args[0]):
         print('Select a task first.')
         return 1
     task_bin = os.environ.get('TUI_TASK_COMMAND', 'task')
-    result = subprocess.run([task_bin, 'rc.context=none', 'rc.hooks=off', 'rc.gc=off',
-                             'rc.verbose=nothing', 'export'], capture_output=True, text=True, check=True)
-    rows = json.loads(result.stdout)
+    try:
+        result = subprocess.run([task_bin, 'rc.context=none', 'rc.hooks=off', 'rc.gc=off',
+                                 'rc.verbose=nothing', 'export'], capture_output=True, text=True, check=True, timeout=2)
+        rows = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if notice:
+            return 0
+        raise
     selected = next((r for r in rows if r.get('uuid') == args[0]), None)
     reply = find_reply(selected, rows) if selected else None
     if not reply:
-        print('No pending reply for this task.')
+        if not notice:
+            print('No pending reply for this task.')
         return 0
     draft = nav.newest_note(reply, 'draft')
     urls = nav.prefer_linear(reply, nav.annotation_urls(reply))
+    if notice:
+        try:
+            result = subprocess.run(['notify-send', '--expire-time=30000', '--action=open=Open reply',
+                                     'Pending reply', draft], capture_output=True, text=True, timeout=35)
+            if result.stdout.strip() == 'open':
+                return main(args)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return 0
     if dry:
         print('reply: ' + reply['uuid'])
         print('open: ' + (urls[0] if urls else '(no destination)'))
