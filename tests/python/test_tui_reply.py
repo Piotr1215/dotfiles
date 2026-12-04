@@ -90,3 +90,12 @@ def test_sent_on_task_clears_own_reply():
     assert reply.find_reply(task, [task]) is None
     task['annotations'].append({'description': 'draft: revised'})
     assert reply.find_reply(task, [task]) == task
+
+def test_missing_reply_notifies_in_interactive_mode(monkeypatch, capsys):
+    task = row(TASK)
+    calls = []
+    monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
+    monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
+    assert reply.main([TASK]) == 0
+    assert capsys.readouterr().out == 'No pending reply for this task.\n'
+    assert calls == [['notify-send', 'No pending reply for this task.']]

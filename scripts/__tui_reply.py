@@ -56,6 +56,12 @@ def main(args):
     if not reply:
         if not notice:
             print('No pending reply for this task.')
+            if not dry:
+                try:
+                    subprocess.Popen(['notify-send', 'No pending reply for this task.'],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                except OSError:
+                    pass
         return 0
     draft = nav.newest_note(reply, 'draft')
     urls = nav.prefer_linear(reply, nav.annotation_urls(reply))
