@@ -25,6 +25,7 @@ setup() {
     # Create mock task command
     cat > "${TEST_DIR}/task" << 'EOF'
 #!/bin/bash
+[[ "$*" == *'status:deleted'* ]] && { echo '[]'; exit 0; }
 # Mock task command for testing
 case "$1" in
     "_get")
@@ -961,6 +962,7 @@ EOF
     # Override task command to track priority setting
     cat > "${TEST_DIR}/task" << 'EOF'
 #!/bin/bash
+[[ "$*" == *'status:deleted'* ]] && { echo '[]'; exit 0; }
 case "$1" in
     "linear_issue_id:DEVOPS-125")
         case "$2" in
@@ -2330,6 +2332,7 @@ EOF
 
     cat > "${TEST_DIR}/task" << 'EOF'
 #!/bin/bash
+[[ "$*" == *'status:deleted'* ]] && { echo '[]'; exit 0; }
 case "$1" in
     "linear_issue_id:DEVOPS-205")
         case "$2" in
@@ -3487,6 +3490,7 @@ EOF
     get_task_id_by_description() { echo ""; }
     create_and_annotate_task() { :; }
     task() {
+        [[ "$*" == *'status:deleted'* ]] && { echo '[]'; return; }
         local count
         count=$(cat "$TEST_DIR/task-export-count")
         count=$((count + 1))
@@ -5028,4 +5032,59 @@ SH
     [[ "$output" == *'duplicate Linear UUID'* ]]
     [[ "$output" == *'Task UUID lookup failed for DEVOPS-42 (jq exit status'* ]]
     [[ "$output" == *'duplicate UUID is ambiguous'* ]]
+}
+
+@test "deleted linked row is skipped and later issues still sync" {
+    use_real_task_in_sandbox
+    task add 'deleted issue' linear_issue_id:DEVOPS-42 >/dev/null
+    local deleted
+    deleted=$(task linear_issue_id:DEVOPS-42 export | jq -r '.[0].uuid')
+    task rc.confirmation=no "$deleted" delete >/dev/null
+    get_linear_issues() {
+        printf '%s\n' '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"deleted issue","status":"Todo"}' '{"id":"f6b427d4-8af5-4241-888a-a5c762f75950","issue_id":"DEVOPS-43","description":"later issue","status":"Todo"}'
+    }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    export HOME="$TEST_DIR"
+    run main
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'WARN: Skipping deleted task for DEVOPS-42'* ]]
+    [ "$(grep -c 'WARN: Skipping deleted task for DEVOPS-42' <<<"$output")" -eq 1 ]
+    [ "$(task linear_issue_id:DEVOPS-42 status:pending count)" = 0 ]
+    [ "$(task linear_issue_id:DEVOPS-43 status:pending count)" = 1 ]
+}
+
+@test "deleted former identifier prevents recreation after a Linear move" {
+    use_real_task_in_sandbox
+    task add 'old issue' linear_issue_id:OLD-42 >/dev/null
+    local deleted
+    deleted=$(task linear_issue_id:OLD-42 export | jq -r '.[0].uuid')
+    task rc.confirmation=no "$deleted" delete >/dev/null
+    run sync_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","previous_identifiers":["OLD-42"],"description":"old issue","status":"Todo"}'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'WARN: Skipping deleted task for DEVOPS-42'* ]]
+    [ "$(task linear_issue_id:DEVOPS-42 status:pending count)" = 0 ]
+}
+
+@test "deleted-row export failure remains an error" {
+    task() {
+        if [[ "$*" == *'status:deleted'* ]]; then return 42; fi
+        echo '[]'
+    }
+    run sync_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"test","status":"Todo"}'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Task deleted-row export failed for DEVOPS-42'* ]]
+}
+
+@test "deleted triage issue is skipped before the Linear status transition" {
+    use_real_task_in_sandbox
+    task add 'deleted triage' linear_issue_id:DEVOPS-42 >/dev/null
+    local deleted
+    deleted=$(task linear_issue_id:DEVOPS-42 export | jq -r '.[0].uuid')
+    task rc.confirmation=no "$deleted" delete >/dev/null
+    move_triage_issue_to_todo() { echo 'unexpected transition'; return 0; }
+    run sync_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"deleted triage","status":"Triage"}'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'WARN: Skipping deleted task for DEVOPS-42'* ]]
+    [[ "$output" != *'unexpected transition'* ]]
 }

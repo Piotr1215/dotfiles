@@ -1506,13 +1506,6 @@ sync_to_taskwarrior() {
 
     log "Processing Issue ID: $issue_id, Description: $issue_description"
 
-    # Keep the existing self-assignment transition outside owned queues.
-    if [[ "$is_triage" == true && "$triage_queue" != true && "${SELECTED_SYNC:-0}" != 1 && "${triage_only:-false}" != true ]] &&
-       move_triage_issue_to_todo "$issue_number"; then
-        issue_status="Todo"
-        is_triage=false
-    fi
-
     # UUID annotations survive Linear team moves. Older tasks have only the
     # identifier, so consult Linear's former identifiers before matching titles.
     local existing_task_uuid="" previous_id matches uuid_marker uuid_match
@@ -1565,6 +1558,31 @@ sync_to_taskwarrior() {
         if [[ -n "$old_identifier" && "$old_identifier" != "$issue_number" ]] && { [[ -n "${uuid_match:-}" && "$uuid_match" == "$existing_task_uuid" ]] || jq -e --arg id "$old_identifier" '(.previous_identifiers // []) | index($id) != null' <<<"$issue_line" >/dev/null; }; then
             task rc.confirmation=no modify "$existing_task_uuid" "linear_issue_id:$issue_number"
         fi
+    fi
+
+    # A deleted linked row records a deliberate choice. Do not recreate it,
+    # even when the issue was moved to another Linear team.
+    if [[ ( -z "$existing_task_uuid" || "$existing_task_uuid" == null ) && "${SELECTED_SYNC:-0}" != 1 ]]; then
+        local deleted_export deleted_match
+        if ! deleted_export=$(task 'linear_issue_id.any:' status:deleted export); then
+            log "Task deleted-row export failed for $issue_number"
+            return 1
+        fi
+        if ! deleted_match=$(jq -er --arg id "$issue_number" --arg marker "$uuid_marker" --argjson previous "$(jq -c '.previous_identifiers // []' <<<"$issue_line")" '[.[] | select(.linear_issue_id == $id or (.linear_issue_id as $old | $previous | index($old) != null) or any(.annotations[]?; .description == $marker))] | length > 0' <<<"$deleted_export"); then
+            # jq -e returns 1 for a valid false result, but more for invalid input.
+            [[ "$deleted_match" == false ]] || { log "Task deleted-row lookup failed for $issue_number"; return 1; }
+        fi
+        if [[ "$deleted_match" == true ]]; then
+            log "WARN: Skipping deleted task for $issue_number"
+            return 0
+        fi
+    fi
+
+    # Keep the existing self-assignment transition outside owned queues.
+    if [[ "$is_triage" == true && "$triage_queue" != true && "${SELECTED_SYNC:-0}" != 1 && "${triage_only:-false}" != true ]] &&
+       move_triage_issue_to_todo "$issue_number"; then
+        issue_status="Todo"
+        is_triage=false
     fi
 
     # If not found by linear_issue_id, try by description
