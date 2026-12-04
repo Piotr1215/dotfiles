@@ -1242,8 +1242,25 @@ class SourcePaginationTests(unittest.TestCase):
         client = pv.Linear("fixture")
         page = {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": True, "endCursor": "one"}}
         with mock.patch.object(client, "query", return_value={"projects": page}), mock.patch.object(pv, "PAGES", 2):
-            with self.assertRaisesRegex(RuntimeError, "more than 2 pages"):
+            with self.assertRaisesRegex(RuntimeError, "cursor missing or repeated"):
                 list(client.pages("query", ["projects"]))
+        page["pageInfo"]["endCursor"] = None
+        with mock.patch.object(client, "query", return_value={"projects": page}):
+            with self.assertRaisesRegex(RuntimeError, "cursor missing or repeated"):
+                list(client.pages("query", ["projects"], unlimited=True))
+
+    def test_bucket_discovery_reads_past_ten_pages(self):
+        client = pv.Linear("fixture")
+        pages = [{"projects": {"nodes": [{"id": str(n), "name": f"Project {n}"}],
+                 "pageInfo": {"hasNextPage": n < 11, "endCursor": str(n)}}} for n in range(12)]
+        snapshot = {"projects": {}, "wanted": []}
+        tasks = [{"status": "pending", "project": "project-11", "tags": []}]
+        with mock.patch.object(client, "query", side_effect=pages) as query, \
+                mock.patch.object(pv, "read_project", return_value={"id": "11"}):
+            pv.discover_buckets(client, snapshot, tasks)
+        self.assertEqual(query.call_count, 12)
+        self.assertEqual(snapshot["linear_buckets"], {"project-11"})
+        self.assertEqual(snapshot["wanted"], ["11"])
 
     def test_project_issues_and_milestones_are_both_paginated(self):
         client = pv.Linear("fixture")

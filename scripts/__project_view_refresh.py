@@ -309,18 +309,21 @@ class Linear:
             raise RuntimeError(reply["errors"][0].get("message", "Linear error"))
         return reply["data"]
 
-    def pages(self, text, path, variables=None):
+    def pages(self, text, path, variables=None, *, unlimited=False):
         """Yield every node of a paginated connection, failing on a partial read."""
         after = None
-        for _ in range(PAGES):
+        seen = set()
+        count = 0
+        while unlimited or count < PAGES:
             data = self.query(text, {**(variables or {}), "after": after})
+            count += 1
             node = data
             for step in path:
                 node = node[step]
             yield from node["nodes"]
-            if not node["pageInfo"]["hasNextPage"]:
+            after = issue_cursor(node, seen, "Linear")
+            if after is None:
                 return
-            after = node["pageInfo"]["endCursor"]
         raise RuntimeError(f"more than {PAGES} pages")
 
 
@@ -515,7 +518,7 @@ def bucket_candidates(tasks, linear_names):
 def discover_buckets(linear, snapshot, tasks):
     """Read every project name before classifying any native project as local."""
     names = {}
-    for project in linear.pages(Q_ALL_PROJECT_NAMES, ["projects"]):
+    for project in linear.pages(Q_ALL_PROJECT_NAMES, ["projects"], unlimited=True):
         names.setdefault(kebab(project["name"]), []).append(project["id"])
     linear_names, local = bucket_candidates(tasks, names)
     for name in sorted(linear_names):
