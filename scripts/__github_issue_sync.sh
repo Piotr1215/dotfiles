@@ -866,6 +866,9 @@ update_linear_triage_marker() {
         if jq -e '(.tags // []) | index("fresh") != null' <<<"$row" >/dev/null; then
             changes+=(-fresh)
         fi
+        if jq -e '(.tags // []) | index("updated") != null' <<<"$row" >/dev/null; then
+            changes+=(-updated)
+        fi
     elif jq -e '(.tags // []) | index("linear_triage") != null' <<<"$row" >/dev/null; then
         changes+=(-linear_triage)
     fi
@@ -938,19 +941,12 @@ update_task_status() {
         task rc.confirmation=no modify "$task_uuid" +backlog +hold
     fi
     
-    # Manage +triage tag (exact match — must not collide with +triaged from auto-triage).
-    # `contains(["triage"])` would also match "triaged" via substring, so use index.
+    # +triage requests manual agent triage. Remove the legacy sync tag without
+    # touching +triaged, which records a previous triage pass.
     local has_triage=$(echo "$task_json" | jq -r '.[0].tags | if . then (index("triage") != null) else false end')
-    if [[ "$is_triage" == true ]]; then
-        if [[ "$has_triage" == "false" ]]; then
-            log "Issue is in Triage state, adding +triage tag"
-            task rc.confirmation=no modify "$task_uuid" +triage
-        fi
-    else
-        if [[ "$has_triage" == "true" ]]; then
-            log "Issue is no longer in Triage state, removing +triage tag"
-            task rc.confirmation=no modify "$task_uuid" -triage
-        fi
+    if [[ "$has_triage" == "true" ]]; then
+        log "Removing legacy +triage tag from Linear task"
+        task rc.confirmation=no modify "$task_uuid" -triage
     fi
     
     # Update priority based on Linear priority (only for non-backlog/review tasks)

@@ -17,6 +17,7 @@ setup() {
     # Create isolated test directory
     TEST_DIR="$(mktemp -d)"
     export TEST_DIR
+    export XDG_STATE_HOME="$TEST_DIR/state"
     
     # Override task command to prevent real taskwarrior interactions
     export PATH="${TEST_DIR}:${PATH}"
@@ -1736,7 +1737,7 @@ EOF
 # TRIAGE TAG MANAGEMENT TESTS
 # ====================================================
 
-@test "update_task_status adds +triage tag when status is Triage and tag missing" {
+@test "update_task_status adds only the Linear Triage tag for a new queue row" {
     cat > "${TEST_DIR}/task" << 'EOF'
 #!/bin/bash
 case "$1" in
@@ -1759,20 +1760,18 @@ EOF
 
     run update_task_status "test-uuid" "Triage"
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "Issue is in Triage state, adding +triage tag" ]]
-    grep -q "+triage" "${TEST_DIR}/task_commands.log"
-    # Must NOT issue a removal
-    ! grep -q -- "-triage" "${TEST_DIR}/task_commands.log"
+    grep -q ' +linear_triage ' "${TEST_DIR}/task_commands.log"
+    ! grep -Eq ' [+-]triage ' "${TEST_DIR}/task_commands.log"
 }
 
-@test "update_task_status is idempotent for Triage when +triage already present" {
+@test "update_task_status clears legacy automatic triage signals from queue rows" {
     cat > "${TEST_DIR}/task" << 'EOF'
 #!/bin/bash
 case "$1" in
     "test-uuid")
         case "$2" in
             "export")
-                echo '[{"uuid":"test-uuid","tags":["linear","triage"],"status":"pending"}]'
+                echo '[{"uuid":"test-uuid","tags":["linear","linear_triage","triage","fresh","updated"],"status":"pending"}]'
                 ;;
         esac
         ;;
@@ -1788,13 +1787,9 @@ EOF
 
     run update_task_status "test-uuid" "Triage"
     [ "$status" -eq 0 ]
-    # Should not log the add path
-    [[ ! "$output" =~ "adding +triage tag" ]]
-    # No +triage or -triage modify command should be issued
-    if [ -f "${TEST_DIR}/task_commands.log" ]; then
-        ! grep -q "+triage" "${TEST_DIR}/task_commands.log"
-        ! grep -q -- "-triage" "${TEST_DIR}/task_commands.log"
-    fi
+    grep -q ' -fresh -updated ' "${TEST_DIR}/task_commands.log"
+    grep -q ' -triage ' "${TEST_DIR}/task_commands.log"
+    ! grep -Eq ' \+(linear_)?triage ' "${TEST_DIR}/task_commands.log"
 }
 
 @test "update_task_status removes +triage tag when status leaves Triage" {
@@ -1820,7 +1815,7 @@ EOF
 
     run update_task_status "test-uuid" "Todo"
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "Issue is no longer in Triage state, removing +triage tag" ]]
+    [[ "$output" =~ "Removing legacy +triage tag from Linear task" ]]
     grep -q -- "-triage" "${TEST_DIR}/task_commands.log"
 }
 
@@ -4870,7 +4865,7 @@ SH
     [ "$status" -eq 0 ]
     [[ "$output" == *'TRIAGE ADDED DEVOPS DEVOPS-40'* && "$output" == *'TRIAGE ADDED DEVOPS DEVOPS-41'* && "$output" == *'TRIAGE ADDED ENGAI ENGAI-42'* ]]
     [ "$(task +linear_triage status:pending count)" -eq 3 ]
-    task +linear_triage status:pending export | jq -e 'all(.[]; .linear_team == (.linear_issue_id | split("-") | first) and (.tags | index("fresh") | not))'
+    task +linear_triage status:pending export | jq -e 'all(.[]; .linear_team == (.linear_issue_id | split("-") | first) and (.tags | index("fresh") == null and index("triage") == null))'
     ! grep -Eq 'issueUpdate|history\(first: 50\)' "$TEST_DIR/queue_requests"
 
     run bash scripts/__github_issue_sync.sh
