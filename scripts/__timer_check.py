@@ -3,8 +3,10 @@
 """Check user timers for stops and missed triggers.
 
 Inactive timers are stopped. Active timers without a repeating schedule are OK.
-A repeating timer is overdue after twice its cadence since the later of its
-last trigger and activation. Calendar cadence is the largest of five elapse
+A repeating timer is overdue after twice its cadence, plus its randomized
+delay, since the later of its last trigger and activation. While its service
+is still running the timer cannot fire again, so that is ok until the run
+outlasts twice the cadence or an hour, whichever is longer. Calendar cadence is the largest of five elapse
 gaps per spec; multiple calendar and monotonic cadences use the smallest.
 """
 
@@ -31,8 +33,11 @@ def read_timers():
         check=True, capture_output=True, text=True, env=env).stdout)
     if not timers:
         return timers, ''
-    show = subprocess.run(['systemctl', '--user', 'show', *[t['unit'] for t in timers],
-                           '-p', 'Id,ActiveState,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp'],
+    # The services ride along in the same call: a running one explains a late trigger.
+    units = [t['unit'] for t in timers]
+    units += sorted({t['activates'] for t in timers if t.get('activates')})
+    show = subprocess.run(['systemctl', '--user', 'show', *units, '-p',
+                           'Id,ActiveState,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp,RandomizedDelayUSec,InactiveExitTimestamp'],
                           check=True, capture_output=True, text=True, env=env).stdout
     return timers, show
 
@@ -107,7 +112,7 @@ def activation(value):
 
 
 # Decide one timer's health, in priority order.
-def verdict(timer, properties, cache, now):
+def verdict(timer, properties, cache, now, service=None):
     state = properties['ActiveState'][0]
     if state != 'active':
         return 'stopped', f'timer is {state}'
@@ -117,7 +122,17 @@ def verdict(timer, properties, cache, now):
     last = int(timer.get('last') or 0) / 1_000_000
     reference = max(last, activation(properties.get('ActiveEnterTimestamp', [''])[0]))
     age = max(0, now - reference)
-    if age > 2 * cadence:
+    service_state = (service or {}).get('ActiveState', [''])[0]
+    if service_state in ('active', 'activating', 'reloading', 'deactivating'):
+        # A oneshot never enters active; it left inactive when this run began.
+        start = activation(service.get('InactiveExitTimestamp', [''])[0]) or activation(service.get('ActiveEnterTimestamp', [''])[0])
+        running = max(0, now - start) if start else 0
+        if running <= max(2 * cadence, 3600):
+            return 'ok', f'service running for {human(running)}'
+        return 'overdue', f'service running for {human(running)}, blocking a {human(cadence)} cadence'
+    delay = properties.get('RandomizedDelayUSec', ['0'])[0]
+    delay = 0 if delay in ('', '0') else parse_span(delay)
+    if age > 2 * cadence + delay:
         return 'overdue', f'no trigger for {human(age)} against a {human(cadence)} cadence'
     return 'ok', f'last ran {human(now - last)} ago' if last else 'not due yet'
 
@@ -152,7 +167,7 @@ def check(as_json=False):
     results = {}
     for timer in timers:
         unit = timer['unit']
-        result, detail = verdict(timer, properties[unit], cache, now.timestamp())
+        result, detail = verdict(timer, properties[unit], cache, now.timestamp(), properties.get(timer.get('activates')))
         results[unit] = {'verdict': result, 'detail': detail, 'service': timer['activates']}
         totals[result] += 1
     snapshot = {'at': now.astimezone(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'), 'timers': results, 'totals': totals}

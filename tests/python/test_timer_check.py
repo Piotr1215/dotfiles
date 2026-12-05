@@ -46,6 +46,23 @@ class TimerRules(unittest.TestCase):
         self.assertEqual(self.judge(NOW - 10800, prop(activated=NOW - 20000)),
                          ('overdue', 'no trigger for 3h against a 1h cadence'))
 
+    def test_running_service_is_not_overdue_until_it_outlasts_the_cadence(self):
+        busy = {'ActiveState': ['activating'], 'ActiveEnterTimestamp': [''], 'InactiveExitTimestamp': [str(int((NOW - 1020) * 1_000_000))]}
+        self.assertEqual(timer_check.verdict(timer(NOW - 1020), prop(monotonic='OnUnitActiveUSec=5min', activated=NOW - 20000), {}, NOW, busy),
+                         ('ok', 'service running for 17m'))
+        hung = {'ActiveState': ['active'], 'ActiveEnterTimestamp': [str(int((NOW - 7200) * 1_000_000))]}
+        self.assertEqual(timer_check.verdict(timer(NOW - 7200), prop(monotonic='OnUnitActiveUSec=5min', activated=NOW - 20000), {}, NOW, hung),
+                         ('overdue', 'service running for 2h, blocking a 5m cadence'))
+        idle = {'ActiveState': ['inactive'], 'ActiveEnterTimestamp': ['0']}
+        self.assertEqual(timer_check.verdict(timer(NOW - 1020), prop(monotonic='OnUnitActiveUSec=5min', activated=NOW - 20000), {}, NOW, idle)[0],
+                         'overdue')
+
+    def test_randomized_delay_extends_the_window(self):
+        late = prop(monotonic='OnUnitActiveUSec=5min', activated=NOW - 20000)
+        self.assertEqual(timer_check.verdict(timer(NOW - 660), late, {}, NOW)[0], 'overdue')
+        late['RandomizedDelayUSec'] = ['1min']
+        self.assertEqual(timer_check.verdict(timer(NOW - 660), late, {}, NOW)[0], 'ok')
+
     def test_recent_activation_after_reboot(self):
         self.assertEqual(self.judge(NOW - 86400, prop(activated=NOW - 600))[0], 'ok')
 
@@ -133,7 +150,15 @@ class TimerCLI(unittest.TestCase):
             self.assertEqual(timer_check.read_timers(), (rows, 'Id=a.timer\n\nId=b.timer\n'))
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'show', 'a.timer', 'b.timer', '-p',
-                                                'Id,ActiveState,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp'])
+                                                'Id,ActiveState,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp,RandomizedDelayUSec,InactiveExitTimestamp'])
+
+    def test_systemctl_show_includes_each_service_once(self):
+        rows = [{'unit': 'a.timer', 'activates': 'a.service'}, {'unit': 'b.timer', 'activates': 'a.service'}]
+        responses = [subprocess.CompletedProcess([], 0, json.dumps(rows), ''),
+                     subprocess.CompletedProcess([], 0, 'Id=a.timer\n', '')]
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(timer_check.subprocess, 'run', side_effect=responses) as run:
+            timer_check.read_timers()
+        self.assertEqual(run.call_args.args[0][3:6], ['a.timer', 'b.timer', 'a.service'])
 
     def test_snapshot_write_failure_returns_one(self):
         self.write_fixture('Id=demo.timer\nActiveState=inactive\n')
