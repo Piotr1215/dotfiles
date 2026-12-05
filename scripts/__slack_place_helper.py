@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Slack with a DevTools pipe and answer one read-only question about it.
+"""Run Slack with a DevTools pipe and serve place and focus requests.
 
 Runs inside the Slack flatpak (python3 of the freedesktop runtime), started by
 __slack_launch.sh. flatpak closes inherited file descriptors, so the pipe has
@@ -8,15 +8,16 @@ reads DevTools commands on fd 3 and writes replies on fd 4, and nothing else
 can reach them. No TCP port exists.
 
 The helper serves a unix socket (mode 0600) in the app's runtime dir, which the
-host sees at the same path. The socket takes one request, "place", and answers
-with the focused composer's channel, thread and text, read by a fixed
-expression. There is no request that types, clicks, sends or runs other code.
+host sees at the same path. "place" reads the focused composer; "focus CHANNEL
+THREAD|top" focuses the matching composer and then reads it. Focus never types,
+clicks or sends. Neither request can run arbitrary code.
 
 Usage (inside the sandbox): python3 __slack_place_helper.py [slack args...]
 """
 import fcntl
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -45,6 +46,22 @@ PROBE = r"""(() => {
     words: el ? el.innerText : null,
   };
 })()"""
+
+# Only a composer belonging to the open channel and the requested thread may
+# receive focus. Refuse ambiguous or hidden matches during Slack navigation.
+FOCUS = r"""((channel, thread) => {
+  const m = /^\/client\/([TE][A-Z0-9]+)\/([A-Z0-9]+)(?:\/thread\/([A-Z0-9]+)-([0-9]+\.[0-9]+))?\/?$/.exec(location.pathname);
+  if (m && m[2] === channel && (thread === null || !m[3] || (m[3] === channel && m[4] === thread))) {
+    const matches = [...document.querySelectorAll('[data-qa="message_input"] [contenteditable="true"]')]
+      .filter(el => {
+        const box = el.closest('[data-channel-id]');
+        return box && box.dataset.channelId === channel &&
+          (box.dataset.threadTs || null) === thread && el.getClientRects().length;
+      });
+    if (matches.length === 1) matches[0].focus();
+  }
+  return PROBE_RESULT;
+})(CHANNEL, THREAD)"""
 
 
 class Pipe:
@@ -94,7 +111,7 @@ class Pipe:
 
 
 class Place:
-    """The one question: where is the focused composer."""
+    """Read the focused composer or focus the requested composer."""
 
     def __init__(self, pipe):
         self.pipe = pipe
@@ -111,11 +128,16 @@ class Place:
                 "Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]}
         return self.sessions[target]
 
-    def read(self):
+    def read(self, channel=None, thread=None):
+        expression = PROBE
+        if channel is not None:
+            expression = (FOCUS.replace("PROBE_RESULT", PROBE)
+                          .replace("CHANNEL", json.dumps(channel))
+                          .replace("THREAD", json.dumps(None if thread == "top" else thread)))
         for attempt in (1, 2):
             try:
                 res = self.pipe.call("Runtime.evaluate",
-                                     {"expression": PROBE, "returnByValue": True},
+                                     {"expression": expression, "returnByValue": True},
                                      session=self.session())
                 if "exceptionDetails" in res:
                     raise RuntimeError(res["exceptionDetails"].get("text", "page error"))
@@ -142,11 +164,13 @@ def serve(place):
         with conn:
             conn.settimeout(2)
             try:
-                req = conn.recv(64).decode(errors="replace").strip()
+                req = conn.recv(256).decode(errors="replace").strip()
                 if req == "place":
                     reply = place.read()
+                elif match := re.fullmatch(r"focus ([A-Z0-9]+) (top|[0-9]+\.[0-9]+)", req):
+                    reply = place.read(*match.groups())
                 else:
-                    reply = {"error": "unknown request; the only request is: place"}
+                    reply = {"error": "unknown request; use place or focus CHANNEL THREAD|top"}
             except Exception as e:
                 reply = {"error": str(e)}
             try:
