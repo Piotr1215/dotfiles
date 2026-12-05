@@ -293,6 +293,44 @@ class EntryPointTest(unittest.TestCase):
     def setUpClass(cls):
         cls.module = load_module()
 
+    def test_input_count_success_empty_unset_and_offline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "done.json"
+            count_file = Path(directory) / "count"
+            issue = notification(subject={"type": "Issue"})
+            for pages, expected in (([[issue, issue]], "2\n"), ([], "0\n")):
+                with self.subTest(pages=pages), mock.patch.dict(os.environ, {"CRON_COUNT_FILE": str(count_file)}):
+                    api = ScriptedAPI([get(LIST, pages, paginate=True)])
+                    with mock.patch.object(self.module, "github_api", api), contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(self.module.main(["--no-record", "--state-file", str(state)]), 0)
+                    self.assertEqual(count_file.read_text(), expected)
+            count_file.unlink()
+            with mock.patch.dict(os.environ, {}, clear=True):
+                api = ScriptedAPI([get(LIST, [], paginate=True)])
+                with mock.patch.object(self.module, "github_api", api), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main(["--no-record", "--state-file", str(state)]), 0)
+                self.assertFalse(count_file.exists())
+            with mock.patch.dict(os.environ, {"CRON_COUNT_FILE": str(count_file)}):
+                api = ScriptedAPI([get(LIST, self.module.APIError("offline", transient=True), paginate=True)])
+                with mock.patch.object(self.module, "github_api", api), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main(["--no-record", "--state-file", str(state)]), 0)
+                self.assertFalse(count_file.exists())
+
+    def test_input_count_skips_locked_and_unreadable_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "done.json"
+            count_file = Path(directory) / "count"
+            with mock.patch.dict(os.environ, {"CRON_COUNT_FILE": str(count_file)}):
+                with state.with_suffix(".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(self.module.main(["--apply", "--state-file", str(state)]), 0)
+                self.assertFalse(count_file.exists())
+                state.mkdir()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main(["--state-file", str(state)]), 1)
+                self.assertFalse(count_file.exists())
+
     def test_default_preview_creates_no_state_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "missing" / "done.json"

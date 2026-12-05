@@ -584,6 +584,8 @@ def main(argv=None):
             save_receipts(mentions_file, recorder.mentions)
         if args.apply:
             code = offline_verdict(args.state_file.with_name("last-ok"), code, stats.get("offline"))
+        if code == 0 and not stats.get("offline") and os.environ.get("CRON_COUNT_FILE"):
+            Path(os.environ["CRON_COUNT_FILE"]).write_text(f"{stats['scanned']}\n")
         return code
     except (OSError, ValueError):
         print("ERROR: cannot read or lock Done receipts; check the state file before retrying")

@@ -657,3 +657,31 @@ S
     run bash "$SCRIPT"
     [ "$(jq -c . "$CRON_ERROR_GRACE_STATE")" = '{}' ]
 }
+
+@test "counts status files read, including zero and an unset count path" {
+    export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/count"
+    seeded
+    job alpha no-hit 0
+    job beta no-hit 0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$CRON_COUNT_FILE")" = 2 ]
+    rm "$CRON_STATE_DIR/alpha.json" "$CRON_STATE_DIR/beta.json"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$CRON_COUNT_FILE")" = 0 ]
+    rm "$CRON_COUNT_FILE"
+    unset CRON_COUNT_FILE
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$BATS_TEST_TMPDIR/count" ]
+}
+
+@test "a failed run does not report a count" {
+    export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/count"
+    seeded
+    job alpha error 1
+    FAKE_SND_FAIL=1 run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -e "$CRON_COUNT_FILE" ]
+}

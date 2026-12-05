@@ -25,6 +25,27 @@ setup() {
 }
 capture() { "$SCRIPT" "$ROOT"; }
 
+@test "reports the discovered repository count" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
+  run capture
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CRON_COUNT_FILE")" = 1 ]
+}
+
+@test "reports zero when no repositories are discovered" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
+  run "$SCRIPT" "$BATS_TEST_TMPDIR/empty-root"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CRON_COUNT_FILE")" = 0 ]
+}
+
+@test "works when the cron count file is unset" {
+  unset CRON_COUNT_FILE
+  run capture
+  [ "$status" -eq 0 ]
+  [[ $output == *'summary repositories=1 '* ]]
+}
+
 @test "ignores an empty nested git directory without capturing its parent twice" {
   mkdir -p "$REPO/nested/.git"
   printf 'nested data\n' > "$REPO/nested/data"
@@ -435,12 +456,14 @@ blobless_fixture() {
 }
 
 @test "rejects an unmounted target" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
   export WIP_CAPTURE_ALLOW_DIRECTORY=0
   export WIP_CAPTURE_MOUNT="$BATS_TEST_TMPDIR/unmounted"
   mkdir "$WIP_CAPTURE_MOUNT"
   run capture
   [ "$status" -ne 0 ]
   [[ $output == *'not mounted'* ]]
+  [ ! -e "$CRON_COUNT_FILE" ]
   [ ! -e "$MIRROR" ]
 }
 
@@ -460,6 +483,7 @@ blobless_fixture() {
 }
 
 @test "an unknown failure still fails the run without blocking other repos" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
   mkdir -p "$ROOT/other"
   git init -q -b main "$ROOT/other"
   mkdir -p "$WIP_CAPTURE_TARGET/dev"
@@ -470,6 +494,7 @@ blobless_fixture() {
   [[ $output == *"failed $ROOT/other"* ]]
   [[ $output == *'failures=1'* ]]
   [ "$(mirror_show main tracked)" = changed ]
+  [ ! -e "$CRON_COUNT_FILE" ]
 }
 
 @test "a capture that times out is a known-broken warning" {
@@ -660,6 +685,7 @@ alert_count() {
 
 @test "a target that stops taking writes mid-run skips the run and keeps the alert clocks" {
   # 2026-11-17: the NAS stalled mid-run and every repo timed out in turn.
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
   export WIP_CAPTURE_REPO_TIMEOUT=2
   mkdir -p "$WIP_CAPTURE_STATE"
   printf '/elsewhere\t1\n' > "$WIP_CAPTURE_STATE/first-fail.tsv"
@@ -671,5 +697,6 @@ alert_count() {
   [ "$status" -eq 75 ]
   [[ $output == *"SUMMARY: skipped, $WIP_CAPTURE_TARGET stopped taking writes mid-run"* ]]
   [[ $output != *'summary repositories='* ]]
+  [ ! -e "$CRON_COUNT_FILE" ]
   [ "$(cat "$WIP_CAPTURE_STATE/first-fail.tsv")" = "$(printf '/elsewhere\t1')" ]
 }

@@ -460,6 +460,7 @@ main() {
   mv -f -- "$known_new" "$known_file"
   stale_check
   printf 'summary repositories=%s captured=%s synced=%s skipped=%s known_broken=%s failures=%s\n' "$count" "$captured" "$synced" "$skipped" "$known" "$failed"
+  if (( failed == 0 )) && [[ -n ${CRON_COUNT_FILE:-} ]]; then printf '%s\n' "$count" > "$CRON_COUNT_FILE"; fi
   (( failed == 0 ))
 }
 

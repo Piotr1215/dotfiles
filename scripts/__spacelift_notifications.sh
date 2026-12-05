@@ -72,7 +72,7 @@ append_record() {
 }
 
 main() {
-    local out rows now first=0 hits=0 id count last dismissed severity kind target title body
+    local out rows row_count now first=0 hits=0 id count last dismissed severity kind target title body
     local -A seen=()
     mkdir -p "$STATE_DIR"
     exec 8>"$STATE_DIR/lock"
@@ -90,7 +90,7 @@ main() {
         echo "ERROR: unexpected searchNotifications answer: ${out:0:300}" >&2
         exit 1
     fi
-
+    row_count="$(jq -r '.data.searchNotifications.edges | length' <<<"$out")"
     now="$(date +%s)"
     if [[ -f "$STATE_DIR/seen" ]]; then
         while IFS=$'\t' read -r id count _; do
@@ -126,6 +126,9 @@ main() {
     rm -f "$STATE_DIR/seen.new"
 
     echo "SUMMARY: records=$hits"
+    if [[ -n "${CRON_COUNT_FILE:-}" ]]; then
+        printf '%s\n' "$row_count" >"$CRON_COUNT_FILE"
+    fi
     ((hits == 0)) || exit 2
 }
 

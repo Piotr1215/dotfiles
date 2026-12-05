@@ -514,3 +514,31 @@ JSON
   [[ "$output" == *"usage:"* ]]
   [[ "$output" != *"wip"*"|"* ]]
 }
+
+@test "a full drill counts only layers that ran" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
+  run "$DRILL_SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CRON_COUNT_FILE")" -eq 7 ]
+  [[ "$output" == *"media: skipped:"* && "$output" == *"drive-restic: skipped:"* ]]
+}
+
+@test "a selected drill layer writes its count and works without the count file" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
+  run "$DRILL_SCRIPT" --layer restic
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CRON_COUNT_FILE")" -eq 1 ]
+  rm "$CRON_COUNT_FILE"
+  unset CRON_COUNT_FILE
+  run "$DRILL_SCRIPT" --layer restic
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TEST_TMPDIR/cron-count" ]
+}
+
+@test "a failed drill records no cron count" {
+  media_drive
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
+  RESTIC_CHECK_FAIL=1 run "$DRILL_SCRIPT" --layer drive-restic
+  [ "$status" -eq 1 ]
+  [ ! -e "$CRON_COUNT_FILE" ]
+}

@@ -150,15 +150,20 @@ import sys
 
 # Historical reminder states accumulate here. Scan them in one process rather
 # than launching basename and jq for every file on each watchdog tick.
+count = 0
+errors = []
 for path in sorted(pathlib.Path(sys.argv[1]).glob('*.json')):
-    if path.stem == sys.argv[2]:
-        continue
     try:
-        state = json.loads(path.read_text())
-        if isinstance(state, dict) and state.get('state') == 'error':
-            print(path.stem)
+        contents = path.read_text()
+        count += 1
+        state = json.loads(contents)
+        if path.stem != sys.argv[2] and isinstance(state, dict) and state.get('state') == 'error':
+            errors.append(path.stem)
     except (OSError, ValueError):
         continue
+print(count)
+for job in errors:
+    print(job)
 PY
 }
 
@@ -355,8 +360,14 @@ main() {
         return 1
     fi
 
-    local current cold_start=0
+    local current count cold_start=0
     current=$(errored_jobs)
+    count=${current%%$'\n'*}
+    if [[ "$current" == *$'\n'* ]]; then
+        current=${current#*$'\n'}
+    else
+        current=""
+    fi
 
     mkdir -p "$(dirname "$NUDGE_STATE")"
     if [ ! -f "$NUDGE_STATE" ]; then
@@ -468,6 +479,9 @@ main() {
     echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n blind=$BLIND_N"
 
     [ "$rc" -ne 0 ] && return 1
+    if [ -n "${CRON_COUNT_FILE:-}" ]; then
+        printf '%s\n' "$count" >"$CRON_COUNT_FILE"
+    fi
     [ "$((announced_n + OVERRUN_N + BLIND_N))" -gt 0 ] && return 2
     return 0
 }

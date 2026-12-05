@@ -10,6 +10,7 @@ setup() {
   export SPACELIFT_EVENTS_LOG="${WORK}/notifications.log"
   export SPACELIFT_EVENTS_SPACECTL="${WORK}/spacectl"
   export SL_FIXTURE="${WORK}/answer.json"
+  export CRON_COUNT_FILE="${WORK}/count"
   cat >"$SPACELIFT_EVENTS_SPACECTL" <<'EOF'
 #!/usr/bin/env bash
 [[ -e "${SL_FIXTURE}.fail" ]] && { echo "dial tcp: i/o timeout" >&2; exit 1; }
@@ -68,6 +69,7 @@ record_count() {
   run "$SCRIPT"
   [ "$status" -eq 2 ]
   [ "$(record_count)" -eq 1 ]
+  [ "$(cat "$CRON_COUNT_FILE")" -eq 2 ]
   line="$(records)"
   [ "$(awk -F'\t' '{print NF}' <<<"$line")" -eq 4 ]
   [ "$(cut -f2,3 <<<"$line")" = $'spacelift\tCould not notify VCS:' ]
@@ -144,4 +146,29 @@ record_count() {
   run "$SCRIPT"
   [ "$status" -eq 0 ]
   [[ "$output" == "SUMMARY: records=0" ]]
+  [ "$(cat "$CRON_COUNT_FILE")" -eq 0 ]
+}
+
+
+@test "a downstream processing failure leaves the count unwritten" {
+  node broken 1 60 false ERROR vcs-failure stack/s1 "Could not notify VCS" "500"
+  serve
+  mkdir "${WORK}/log-directory"
+  SPACELIFT_EVENTS_LOG="${WORK}/log-directory"
+  export SPACELIFT_EVENTS_LOG
+
+  run "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$CRON_COUNT_FILE" ]
+}
+
+@test "a normal run works when CRON_COUNT_FILE is unset" {
+  node n1 1 60 false ERROR vcs-failure stack/s1 "Could not notify VCS" "500"
+  serve
+  unset CRON_COUNT_FILE
+
+  run "$SCRIPT"
+  [ "$status" -eq 2 ]
+  [ "$(record_count)" -eq 1 ]
+  [ ! -e "${WORK}/count" ]
 }

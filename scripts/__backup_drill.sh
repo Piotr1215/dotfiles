@@ -356,7 +356,8 @@ try:
 except (OSError, ValueError):
     data = {}
 data.setdefault('layers', {})
-failed = ran = False
+failed = False
+ran = 0
 for name in selected:
     start = time.monotonic()
     try:
@@ -377,7 +378,7 @@ for name in selected:
     last_success = last_run if ok else previous.get('last_success', previous.get('last_run', 0) if previous.get('ok') is True else 0)
     data['layers'][name] = {'ok': ok, 'detail': detail, 'seconds': seconds, 'last_run': last_run, 'last_success': last_success}
     print(f"{name}: {'ok' if ok else 'FAIL'}: {detail} ({seconds}s)", file=sys.stdout if ok else sys.stderr, flush=True)
-    ran = True
+    ran += 1
 # A run that only skipped layers proves nothing, so it leaves the drill time alone.
 if ran:
     data['last_run'] = int(time.time())
@@ -388,5 +389,7 @@ with tempfile.NamedTemporaryFile(mode='w', dir=state.parent, prefix='.drill-', d
     json.dump(data, f, indent=2)
     f.write('\n')
 os.replace(f.name, state)
+if ran and not failed and os.environ.get('CRON_COUNT_FILE'):
+    pathlib.Path(os.environ['CRON_COUNT_FILE']).write_text(f'{ran}\n')
 sys.exit(1 if failed else 0)
 PY
