@@ -1,10 +1,12 @@
-"""Ctrl+Alt+R opens the reply desk, keeping other GNOME bindings."""
+"""Ctrl+Alt+R opens the reply desk, keeping other GNOME bindings; the argos
+applet shows the reply queue."""
 import json
 import os
 import subprocess
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/__reply_keybinding.sh'
+ARGOS = Path(__file__).resolve().parents[2] / '.config/argos/reply-jobs.3s.sh'
 PREFIX = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/'
 
 
@@ -64,3 +66,65 @@ def test_bindings_list_names_the_desk():
     line = [entry for entry in conf.splitlines() if entry.startswith('ctrl+alt+r ')]
     assert line == ['ctrl+alt+r (M-C-r)|Slack reply desk  /home/decoder/.claude/scripts/__reply_desk.py']
 
+
+def argos(tmp_path, jobs, **extra):
+    stub = tmp_path / 'job.py'
+    stub.write_text('import sys\nprint(open(sys.argv[1]).read())\n')
+    data = tmp_path / 'jobs.json'
+    data.write_text(json.dumps(jobs))
+    runtime = tmp_path / 'run'
+    runtime.mkdir(exist_ok=True)
+    env = {**os.environ, 'HOME': str(tmp_path), 'XDG_RUNTIME_DIR': str(runtime),
+           'REPLY_JOB_BIN': f'python3 {stub} {data}', 'REPLY_DESK_BIN': '/x/desk.py',
+           'REPLY_SLACK_PS': 'true', 'REPLY_SLACK_SOCK': str(tmp_path / 'none.sock'), **extra}
+    return subprocess.run([str(ARGOS)], env=env, capture_output=True, text=True, check=True).stdout.splitlines()
+
+
+def test_argos_prints_only_the_separator_when_no_job_is_open(tmp_path):
+    assert argos(tmp_path, []) == ['---']
+
+
+def test_argos_counts_and_escapes(tmp_path):
+    def job(key, state, draft='', error=None, created='2026-12-05T10:00:00+00:00'):
+        j = dict(key=key, state=state, desk='infra-alerts', label='l', channel='C', priority=0,
+                 created=created, updated=created, draft=draft)
+        if error:
+            j['error'] = error
+        return j
+    out = argos(tmp_path, [job('C1-1.1', 'ready', 'a <b>bold</b> | pipe\nsecond line'),
+                           job('C2-2.2', 'ready', 'second', created='2026-12-05T11:00:00+00:00'),
+                           job('C3-3.3', 'drafting'), job('C4-4.4', 'updating', error='model <failed> | x'),
+                           job('bad key; rm', 'ready', 'never shown')])
+    assert out[0] == ("<tt><b>S:</b></tt><tt><span color='#44ff44'>2</span><span color='#f1fa8c'>+1</span>"
+                      "<span color='#ff4444'>!1</span></tt> | font='monospace' size=12")
+    assert out[1:4] == ['---', "Open reply desk | bash='/x/desk.py' terminal=false", '---']
+    rows = out[4:]
+    assert len(rows) == 4
+    assert rows[0].startswith("<span color='#44ff44'>READY</span> infra-alerts ")
+    assert 'a &lt;b&gt;bold&lt;/b&gt; &#124; pipe | bash=' in rows[0] and 'second line' not in rows[0]
+    assert rows[0].endswith("bash='/x/desk.py --key C1-1.1' terminal=false font=monospace emojize=false")
+    assert '--key C2-2.2' in rows[1] and 'DRAFTING' in rows[2] and 'no draft yet' in rows[2]
+    assert 'FAILED' in rows[3] and 'model &lt;failed&gt; &#124; x |' in rows[3]
+
+
+def test_argos_speak_mode_shows_nothing(tmp_path):
+    (tmp_path / 'run').mkdir()
+    (tmp_path / 'run' / 'speak-mode').touch()
+    assert argos(tmp_path, [{'key': 'C1-1.1', 'state': 'ready'}]) == ['---']
+
+
+def test_argos_flags_slack_without_the_place_helper(tmp_path):
+    running = {'REPLY_SLACK_PS': 'echo com.slack.Slack'}
+    out = argos(tmp_path, [], **running)
+    assert out[0] == "<tt><b>S:</b></tt><tt><span color='#ff4444'>!</span></tt> | font='monospace' size=12"
+    assert out[2] == 'Slack runs without the place helper: quit Slack and start it from the app menu | color=#ff4444'
+    import socket
+    sock = tmp_path / 'place.sock'
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(sock))
+    server.listen(1)
+    try:
+        assert argos(tmp_path, [], REPLY_SLACK_SOCK=str(sock), **running) == ['---']
+    finally:
+        server.close()
+    assert argos(tmp_path, [], REPLY_SLACK_PS='echo org.other.App') == ['---']
