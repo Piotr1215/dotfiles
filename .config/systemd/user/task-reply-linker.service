@@ -1,8 +1,0 @@
-[Unit]
-Description=Link pending tasks to Slack replies
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 %h/.claude/scripts/__task_reply_linker.py
-TimeoutStartSec=45min
