@@ -178,3 +178,27 @@ layer_state() {
   run "$STATUS_SCRIPT" --prom "$BATS_TEST_TMPDIR/metrics.prom"
   ! grep -F 'layer="wip"' "$BATS_TEST_TMPDIR/metrics.prom"
 }
+
+@test "prom counts layers with known status and table mode leaves count untouched" {
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/count"
+  run "$STATUS_SCRIPT" --prom "$BATS_TEST_TMPDIR/metrics.prom"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CRON_COUNT_FILE")" = 6 ]
+  rm "$CRON_COUNT_FILE"
+  run "$STATUS_SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$CRON_COUNT_FILE" ]
+  unset CRON_COUNT_FILE
+  run "$STATUS_SCRIPT" --prom "$BATS_TEST_TMPDIR/metrics.prom"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TEST_TMPDIR/count" ]
+}
+
+@test "prom counts zero when all layer statuses are unknown" {
+  rm "$HOME/.local/state/backup-last-success" "$HOME/backup.log" "$BACKUP_ROOT/taskwarrior-mirror/.dirs-ok-at" "$HOME/.local/state/cron-jobs/__task_sync.log" "$HOME/.local/state/cron-jobs/system-backup-rsync.log"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/restic"
+  export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/count"
+  run "$STATUS_SCRIPT" --prom "$BATS_TEST_TMPDIR/metrics.prom"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CRON_COUNT_FILE")" = 0 ]
+}

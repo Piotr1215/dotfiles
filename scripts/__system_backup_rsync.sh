@@ -126,12 +126,13 @@ preflight() {
 
 # One number out of rsync's own end-of-run stats block (--info=stats2), which is
 # the only trustworthy answer to "did this attempt move anything". rsync prints
-# the numbers with thousands separators, so strip every non-digit. An attempt
-# that died before printing its summary has no matching line and reads as 0,
+# the numbers with thousands separators, so strip commas from the first field
+# only. An attempt that died before printing its summary has no matching line
+# and reads as 0,
 # which is exactly the "made no progress" the retry loop is looking for.
 rsync_stat() {
 	local v
-	v="$(awk -v label="$1:" 'index($0, label) == 1 { gsub(/[^0-9]/, "", $0); print; exit }' "$RSYNC_LOG" 2>/dev/null || true)"
+	v="$(awk -v label="$1:" 'index($0, label) == 1 { sub(/^[^:]*:[[:space:]]*/, ""); value = $1; gsub(/,/, "", value); print value; exit }' "$RSYNC_LOG" 2>/dev/null || true)"
 	printf '%s' "${v:-0}"
 }
 
@@ -278,7 +279,7 @@ main() {
 	log INFO "running: sudo rsync $(printf '%s ' "${opts[@]}" "${TRANSPORT_OPTS[@]}")${SRC} ${TARGET}"
 
 	local started attempt=0 barren=0 rc=0 elapsed=0 jam_pid=
-	local files=0 bytes=0 total_files=0 total_bytes=0
+	local files=0 bytes=0 total_files=0 total_bytes=0 total_count=0 cron_count=
 	started="$(date +%s)"
 
 	while :; do
@@ -301,18 +302,22 @@ main() {
 		set -e
 
 		files="$(rsync_stat 'Number of regular files transferred')"
+		cron_count="$(awk 'index($0, "Number of files:") == 1 { sub(/^[^:]*:[[:space:]]*/, ""); value = $1; gsub(/,/, "", value); print value; exit }' "$RSYNC_LOG" 2>/dev/null || true)"
 		bytes="$(rsync_stat 'Total transferred file size')"
+		if [ -n "$cron_count" ]; then total_count=$(( total_count + cron_count )); fi
 		total_files=$(( total_files + files ))
 		total_bytes=$(( total_bytes + bytes ))
 		elapsed=$(( $(date +%s) - started ))
 
 		case "$rc" in
 			0)
+				if [ -n "${CRON_COUNT_FILE:-}" ] && [ -n "$cron_count" ]; then printf '%s\n' "$total_count" > "$CRON_COUNT_FILE"; fi
 				log INFO "SUMMARY: backup complete in ${elapsed}s over ${attempt} attempt(s), ${total_files} files / $(human_bytes "$total_bytes") transferred, no errors"
 				return 0
 				;;
 			24)
 				# Source files vanishing mid-run is expected on a live root.
+				if [ -n "${CRON_COUNT_FILE:-}" ] && [ -n "$cron_count" ]; then printf '%s\n' "$total_count" > "$CRON_COUNT_FILE"; fi
 				log INFO "SUMMARY: backup complete in ${elapsed}s over ${attempt} attempt(s), ${total_files} files / $(human_bytes "$total_bytes") transferred (rsync 24: some source files vanished during the run, normal for a live root)"
 				return 0
 				;;

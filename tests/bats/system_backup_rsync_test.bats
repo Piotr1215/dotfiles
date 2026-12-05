@@ -27,8 +27,11 @@ case " \$* " in
 esac
 # Go silent the way one large file in flight does: no output until it lands.
 sleep "\${RSYNC_SILENT_SECONDS:-0}"
+echo "Number of files: \${RSYNC_FILES_LINE:-33,876 (reg: 28,939, dir: 4,937)}"
 echo "Number of regular files transferred: 0"
 echo "Total transferred file size: 0 bytes"
+if [ "\${RSYNC_FAIL_FIRST:-0}" -eq 1 ] && [ "\$(grep -c 'rsync -a' "${CALLS}" 2>/dev/null || true)" -eq 1 ]; then exit 12; fi
+exit "\${RSYNC_RUN_RC:-0}"
 EOF
   chmod +x "${WORK}/bin/sudo" "${WORK}/bin/rsync"
   export PATH="${WORK}/bin:${PATH}"
@@ -130,4 +133,63 @@ on_lan() {
   [[ "$output" == *"transport: off LAN, rsync goes over ssh to the nomad relay"* ]]
   [[ "$output" != *"JAMMED"* ]]
   [[ "$output" == *"SUMMARY: backup complete"* ]]
+}
+
+@test "writes the first Number of files value with commas removed" {
+  mkdir -p "${WORK}/nas"
+  count_file="${WORK}/count"
+
+  CRON_COUNT_FILE="$count_file" SYSTEM_BACKUP_MOUNT="${WORK}/nas" SYSTEM_BACKUP_DEST="${WORK}/nas/system-backup" run "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$count_file")" = "33876" ]
+}
+
+@test "writes zero when rsync reports an empty source tree" {
+  mkdir -p "${WORK}/nas"
+  count_file="${WORK}/count"
+
+  RSYNC_FILES_LINE="0 (reg: 0, dir: 0)" CRON_COUNT_FILE="$count_file" SYSTEM_BACKUP_MOUNT="${WORK}/nas" SYSTEM_BACKUP_DEST="${WORK}/nas/system-backup" run "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$count_file")" = "0" ]
+}
+
+@test "does not write a count when CRON_COUNT_FILE is unset" {
+  mkdir -p "${WORK}/nas"
+  unset CRON_COUNT_FILE
+
+  SYSTEM_BACKUP_MOUNT="${WORK}/nas" SYSTEM_BACKUP_DEST="${WORK}/nas/system-backup" run "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+}
+
+@test "does not write a count when rsync fails" {
+  mkdir -p "${WORK}/nas"
+  count_file="${WORK}/count"
+
+  RSYNC_RUN_RC=12 CRON_COUNT_FILE="$count_file" SYSTEM_BACKUP_MOUNT="${WORK}/nas" SYSTEM_BACKUP_DEST="${WORK}/nas/system-backup" SYSTEM_BACKUP_MAX_ATTEMPTS=1 SYSTEM_BACKUP_BARREN_LIMIT=1 run "$SCRIPT"
+
+  [ "$status" -eq 1 ]
+  [ ! -e "$count_file" ]
+}
+
+@test "writes the sum of rsync counts across a retry" {
+  mkdir -p "${WORK}/nas"
+  count_file="${WORK}/count"
+
+  RSYNC_FAIL_FIRST=1 CRON_COUNT_FILE="$count_file" SYSTEM_BACKUP_MOUNT="${WORK}/nas" SYSTEM_BACKUP_DEST="${WORK}/nas/system-backup" SYSTEM_BACKUP_MAX_ATTEMPTS=2 SYSTEM_BACKUP_BARREN_LIMIT=2 SYSTEM_BACKUP_RETRY_DELAY=0 run "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$count_file")" = "67752" ]
+}
+
+@test "writes a count when rsync exits 24" {
+  mkdir -p "${WORK}/nas"
+  count_file="${WORK}/count"
+
+  RSYNC_RUN_RC=24 CRON_COUNT_FILE="$count_file" SYSTEM_BACKUP_MOUNT="${WORK}/nas" SYSTEM_BACKUP_DEST="${WORK}/nas/system-backup" run "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$count_file")" = "33876" ]
 }

@@ -178,6 +178,8 @@ if len(sys.argv) > 1:
         f.write(f'backup_drill_last_run_timestamp_seconds {int(drill.get("last_run", 0))}\n')
         f.write(f'backup_hold_active {int(hold)}\n')
     os.replace(f.name, target)
+    if os.environ.get('CRON_COUNT_FILE'):
+        pathlib.Path(os.environ['CRON_COUNT_FILE']).write_text(f"{sum(status != 'unknown' for _, _, status, _ in rows)}\n")
 else:
     print(f'{"layer":13} | {"last success":19} | {"age":8} | {"state":11} | last drill')
     for name, last, status, result in rows:
