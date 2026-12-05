@@ -1,4 +1,4 @@
-"""The restored shortcut keeps existing GNOME custom bindings intact."""
+"""Ctrl+Alt+R opens the reply desk, keeping other GNOME bindings."""
 import json
 import os
 import subprocess
@@ -23,17 +23,22 @@ else:
     schema = 'org.gnome.settings-daemon.plugins.media-keys'
     custom = schema + '.custom-keybinding:'
     other = PREFIX + 'custom0/'
-    target = PREFIX + 'reply-next/'
+    legacy = PREFIX + 'reply-next/'
+    target = PREFIX + 'reply-desk/'
     state = tmp_path / 'state'
-    state.write_text(json.dumps({schema + '|custom-keybindings': str([other]),
-                                 custom + other + '|binding': "'<Primary><Alt>a'"}))
+    # The old cycle key held Ctrl+Alt+R; the desk takes its place, not a conflict.
+    state.write_text(json.dumps({schema + '|custom-keybindings': str([other, legacy]),
+                                 custom + other + '|binding': "'<Primary><Alt>a'",
+                                 custom + legacy + '|binding': "'<Primary><Alt>r'"}))
     env = {**os.environ, 'PATH': f"{tmp_path}:{os.environ['PATH']}", 'SETTINGS': str(state)}
+    env.pop('REPLY_DESK_BIN', None)
     for _ in range(2):
         subprocess.run([str(SCRIPT)], env=env, check=True)
     data = json.loads(state.read_text())
     assert data[schema + '|custom-keybindings'] == str([other, target])
     assert data[custom + target + '|binding'] == '<Primary><Alt>r'
-    assert data[custom + target + '|command'].endswith('/scripts/__reply_next.sh')
+    assert data[custom + target + '|command'].endswith('/.claude/scripts/__reply_desk.py')
+    assert data[custom + target + '|name'] == 'Slack reply desk'
     data[custom + other + '|binding'] = "'<Primary><Alt>r'"
     state.write_text(json.dumps(data))
     failed = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
@@ -52,3 +57,10 @@ def test_desktop_entries_and_boot_use_the_managed_launchers():
     assert '/home/decoder/dev/dotfiles/scripts/__slack_launch.sh 2>/dev/null &' in boot
     autostart = (root / '.config/autostart/reply-keybinding.desktop').read_text()
     assert 'Exec=/home/decoder/dev/dotfiles/scripts/__reply_keybinding.sh' in autostart
+
+
+def test_bindings_list_names_the_desk():
+    conf = (Path(__file__).resolve().parents[2] / 'scripts/__gnome_bindings.conf').read_text()
+    line = [entry for entry in conf.splitlines() if entry.startswith('ctrl+alt+r ')]
+    assert line == ['ctrl+alt+r (M-C-r)|Slack reply desk  /home/decoder/.claude/scripts/__reply_desk.py']
+
