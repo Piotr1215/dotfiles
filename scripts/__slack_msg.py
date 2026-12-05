@@ -16,6 +16,7 @@ Usage: __slack_msg.py [erase] [--cmd]
 """
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -37,6 +38,37 @@ def erase(count):
     if count > 0:
         subprocess.run(["xdotool", "key", "--clearmodifiers", "--delay", "12",
                         *["BackSpace"] * count], check=False)
+
+
+def slack_focused():
+    """Check the active X window class immediately before clearing."""
+    try:
+        active = subprocess.run(["xdotool", "getactivewindow"],
+                                capture_output=True, text=True, check=False)
+        if active.returncode != 0 or not active.stdout.strip().isdigit():
+            return False
+        result = subprocess.run(["xprop", "-id", active.stdout.strip(), "WM_CLASS"],
+                                capture_output=True, text=True, check=False)
+        classes = re.findall(r'"([^"\\]*)"', result.stdout)
+        return result.returncode == 0 and any(c.lower() == "slack" for c in classes)
+    except OSError:
+        return False
+
+
+def gordon_offline():
+    """Use the bus presence cache and intake processor's 30 second TTL."""
+    path = Path(os.environ.get("INTAKE_PRESENCE", Path.home() / ".cache/agents-presence.tsv"))
+    try:
+        rows = path.read_text().splitlines()
+    except OSError:
+        return False  # Unknown is not evidence that Gordon is offline.
+    now = time.time() * 1000
+    for row in rows:
+        fields = row.split("\t")
+        if len(fields) >= 5 and fields[1] == "triage" and fields[4].isdigit():
+            if 0 <= now - int(fields[4]) <= 30000:
+                return False
+    return True
 
 
 def clear_composer():
@@ -92,7 +124,7 @@ def emit(seen, mode="msg"):
     title, extra = seen["words"] or "(no words)", []
     if mode == "cmd":
         where = seen.get("label") or seen["channel"]
-        title, extra = f"Piotr via ;;cmd on {where} {link(seen)}: {seen['words']}", ["--meta", f"link={link(seen)}"]
+        title, extra = f"Piotr via ;;cmd on {where} {link(seen)}: {seen['words']}", ["--meta", f"link={link(seen)}", "--meta", f"words={seen['words']}"]
     return subprocess.run([emitter, "--source", "slack-msg", "--kind", MODES[mode][1],
                            "--title", title,
                            "--meta", f"ch={seen['channel']}",
@@ -133,6 +165,9 @@ def main(argv):
         # A command with no words says nothing; the composer is left as it is.
         toast(";;cmd: no command", "type the command before ;;cmd")
         result = 1
+    elif not slack_focused():
+        toast(";;msg: Slack lost focus, composer kept", "")
+        result = 1
     else:
         clear_composer()
         try:
@@ -142,6 +177,8 @@ def main(argv):
             result = int(emitted.returncode != 0)
             if result:
                 fail(seen, emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}", trigger)
+            elif mode == "cmd" and gordon_offline():
+                toast(";;cmd queued: Gordon is offline, he gets it when he is back", "")
         except OSError as e:
             record["emit"] = {"error": str(e)}
             fail(seen, str(e), trigger)

@@ -127,9 +127,9 @@ def test_msg_reports_the_place_and_strips_the_trigger(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls"
-    for tool in ("xdotool", "notify-send"):
+    for tool in ("xdotool", "notify-send", "xprop"):
         stub = bin_dir / tool
-        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
+        stub.write_text(f'''#!/bin/sh\nif [ "$1" = getactivewindow ]; then echo 123; exit 0; fi\nif [ "{tool}" = xprop ]; then printf 'WM_CLASS = "%s"\n' "${{FAKE_WINDOW_CLASS:-Slack}}"; exit 0; fi\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n''')
         stub.chmod(0o755)
     emitter = bin_dir / "emit"
     emit_log = tmp_path / "emit.json"
@@ -160,9 +160,9 @@ def test_msg_toasts_emitter_failure_after_capture(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls"
-    for tool in ("xdotool", "notify-send"):
+    for tool in ("xdotool", "notify-send", "xprop"):
         stub = bin_dir / tool
-        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
+        stub.write_text(f'''#!/bin/sh\nif [ "$1" = getactivewindow ]; then echo 123; exit 0; fi\nif [ "{tool}" = xprop ]; then printf 'WM_CLASS = "%s"\n' "${{FAKE_WINDOW_CLASS:-Slack}}"; exit 0; fi\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n''')
         stub.chmod(0o755)
     clip = tmp_path / "clip"
     xclip = bin_dir / "xclip"
@@ -190,9 +190,9 @@ def test_msg_empty_top_level_uses_defaults(tmp_path):
     proc, sock, _ = start(tmp_path, {**PLACE, "thread": "", "words": ";;msg"})
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("xdotool", "notify-send"):
+    for tool in ("xdotool", "notify-send", "xprop"):
         stub = bin_dir / tool
-        stub.write_text('#!/bin/sh\nexit 0\n')
+        stub.write_text('''#!/bin/sh\nif [ "$1" = getactivewindow ]; then echo 123; elif [ "$1" = -id ]; then echo 'WM_CLASS = "Slack"'; fi\nexit 0\n''')
         stub.chmod(0o755)
     emitter = bin_dir / "emit"
     emitter.write_text('#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["EMIT_LOG"], "w").write(json.dumps(sys.argv[1:]))\n')
@@ -210,15 +210,15 @@ def test_msg_empty_top_level_uses_defaults(tmp_path):
         proc.wait(5)
 
 
-def run_msg(tmp_path, place, *args):
+def run_msg(tmp_path, place, *args, window_class="Slack", presence=None):
     """Run __slack_msg.py against a fake helper; (exit code, emit argv or None, tool calls)."""
     proc, sock, _ = start(tmp_path, place)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls"
-    for tool in ("xdotool", "notify-send"):
+    for tool in ("xdotool", "notify-send", "xprop"):
         stub = bin_dir / tool
-        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
+        stub.write_text(f'''#!/bin/sh\nif [ "$1" = getactivewindow ]; then echo 123; exit 0; fi\nif [ "{tool}" = xprop ]; then printf 'WM_CLASS = "%s"\n' "${{FAKE_WINDOW_CLASS:-Slack}}"; exit 0; fi\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n''')
         stub.chmod(0o755)
     emitter = bin_dir / "emit"
     emit_log = tmp_path / "emit.json"
@@ -226,6 +226,11 @@ def run_msg(tmp_path, place, *args):
     emitter.chmod(0o755)
     env = {**os.environ, "SLACK_PLACE_SOCK": str(sock), "XDG_STATE_HOME": str(tmp_path / "state"),
            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "SLACK_MSG_EMIT": str(emitter), "EMIT_LOG": str(emit_log)}
+    env["FAKE_WINDOW_CLASS"] = window_class
+    presence_path = tmp_path / "presence.tsv"
+    if presence is not None:
+        presence_path.write_text(presence)
+    env["INTAKE_PRESENCE"] = str(presence_path)
     try:
         code = subprocess.run([sys.executable, str(MSG), *args], env=env, timeout=10).returncode
     finally:
@@ -243,7 +248,8 @@ def test_cmd_sends_piotrs_words_to_gordon_with_the_thread_link(tmp_path):
     assert emitted == ["--source", "slack-msg", "--kind", "command",
         "--title", f"Piotr via ;;cmd on Reply to thread in infra-alerts {link}: check this with the agent",
         "--meta", "ch=C1", "--meta", "thread=1796435626.970189", "--meta", "how=page",
-        "--meta", "label=Reply to thread in infra-alerts", "--meta", f"link={link}"]
+        "--meta", "label=Reply to thread in infra-alerts", "--meta", f"link={link}",
+        "--meta", "words=check this with the agent"]
     lines = calls.splitlines()
     assert lines[0].count("BackSpace") == 6 and lines[1] == "xdotool key --clearmodifiers ctrl+a BackSpace"
     assert "notify-send" not in calls
@@ -252,7 +258,7 @@ def test_cmd_sends_piotrs_words_to_gordon_with_the_thread_link(tmp_path):
 def test_cmd_on_a_channel_links_the_channel(tmp_path):
     code, emitted, _ = run_msg(tmp_path, {**PLACE, "thread": "", "words": "file a task for this ;;cmd"}, "6", "--cmd")
     assert code == 0
-    assert emitted[-1] == "link=https://loft-labs-inc.slack.com/archives/C1"
+    assert "link=https://loft-labs-inc.slack.com/archives/C1" in emitted
     assert "thread=top" in emitted
 
 
@@ -279,3 +285,33 @@ def test_msg_says_so_when_the_helper_is_not_running(tmp_path):
     text = calls.read_text()
     assert "__slack_launch.sh" in text
     assert "ctrl+a" not in text  # a failed capture leaves his words in the composer
+
+
+def test_msg_keeps_composer_when_slack_loses_x_focus(tmp_path):
+    code, emitted, calls = run_msg(tmp_path, PLACE, "6", window_class="Firefox")
+    assert code == 1 and emitted is None
+    assert "ctrl+a" not in calls
+    assert ";;msg: Slack lost focus, composer kept" in calls
+
+
+def test_cmd_keeps_composer_when_slack_loses_x_focus(tmp_path):
+    code, emitted, calls = run_msg(tmp_path, {**PLACE, "words": "act ;;cmd"}, "--cmd", window_class="Firefox")
+    assert code == 1 and emitted is None
+    assert "ctrl+a" not in calls
+    assert ";;msg: Slack lost focus, composer kept" in calls
+
+
+def test_cmd_warns_when_gordon_presence_is_stale(tmp_path):
+    stale = int((time.time() - 31) * 1000)
+    code, emitted, calls = run_msg(tmp_path, {**PLACE, "words": "act ;;cmd"}, "--cmd",
+                                   presence=f"id\ttriage\ttasks\thost\t{stale}\n")
+    assert code == 0 and "words=act" in emitted
+    assert ";;cmd queued: Gordon is offline, he gets it when he is back" in calls
+
+
+def test_cmd_does_not_warn_when_gordon_is_present(tmp_path):
+    now = int(time.time() * 1000)
+    code, emitted, calls = run_msg(tmp_path, {**PLACE, "words": "act ;;cmd"}, "--cmd",
+                                   presence=f"id\ttriage\ttasks\thost\t{now}\n")
+    assert code == 0 and "words=act" in emitted
+    assert "notify-send" not in calls
