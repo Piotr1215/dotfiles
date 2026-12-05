@@ -6,7 +6,8 @@ if [[ -e "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/speak-mode" ]]; then printf '%s
 # (~/.claude/scripts/__reply_desk.py, also Ctrl+Alt+R) on that job.
 # Piotr, 28 Nov: "I don't want to see notifications", "but argos". Piotr,
 # 5 Dec: "I also need slightly better way of seeing what's queued etc".
-# Nothing shows when no job is open. A consumer of `list --json` only.
+# Nothing shows when no job is open. An amber ~N counts jobs the engine flags
+# stale (idle 3 days); they stay open and listed with a STALE badge. A consumer of `list --json` only.
 #
 # A red S:! means Slack runs but its place helper socket does not answer:
 # Slack was started outside __slack_launch.sh, and every ;;msg fails in that
@@ -107,9 +108,13 @@ if not jobs and not degraded:
 counts = {"ready": 0, "drafting": 0, "failed": 0}
 for job in jobs:
     counts[group(job)] += 1
+# Idle 3 days: the engine flags `stale: true` and keeps the job open.
+stale = sum(1 for j in jobs if j.get("stale") is True and group(j) != "failed")
 label = f"<span color='{'#44ff44' if counts['ready'] else '#888888'}'>{counts['ready']}</span>"
 if counts["drafting"]:
     label += f"<span color='#f1fa8c'>+{counts['drafting']}</span>"
+if stale:
+    label += f"<span color='#ffb86c'>~{stale}</span>"
 if counts["failed"]:
     label += f"<span color='#ff4444'>!{counts['failed']}</span>"
 if degraded:
@@ -131,7 +136,7 @@ def prio(job):
 
 
 rank = {"ready": 0, "drafting": 1, "failed": 2}
-colour = {"ready": "#44ff44", "drafting": "#f1fa8c", "failed": "#ff4444"}
+colour = {"ready": "#44ff44", "drafting": "#f1fa8c", "failed": "#ff4444", "stale": "#ffb86c"}
 for job in sorted(jobs, key=lambda j: (rank[group(j)], prio(j) if group(j) == "ready" else 0, str(j.get("created", "")))):
     g = group(job)
     desk_name = job.get("desk") if job.get("desk") not in (None, "", "general") else job.get("label") or job.get("channel")
@@ -140,6 +145,9 @@ for job in sorted(jobs, key=lambda j: (rank[group(j)], prio(j) if group(j) == "r
         text = f"old draft, re-draft failed: {job.get('error')}"
     else:
         text = job.get("error") if g == "failed" else (str(job.get("draft") or "").strip().split("\n", 1)[0] or "no draft yet")
-    print(f"<span color='{colour[g]}'>{g.upper()}</span> {safe(desk_name, 24)} {when}  {safe(text)}"
+    badge = "stale" if job.get("stale") is True and g != "failed" else g
+    if badge == "stale":
+        when = age(job.get("stale_since") or job.get("updated"))
+    print(f"<span color='{colour[badge]}'>{badge.upper()}</span> {safe(desk_name, 24)} {when}  {safe(text)}"
           f" | bash='{desk} --key {job['key']}' terminal=false font=monospace emojize=false")
 PY

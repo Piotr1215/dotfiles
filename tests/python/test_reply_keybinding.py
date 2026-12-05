@@ -137,3 +137,13 @@ def test_argos_counts_an_old_draft_after_a_failed_redraft_as_failed(tmp_path):
     assert out[0] == ("<tt><b>S:</b></tt><tt><span color='#888888'>0</span><span color='#ff4444'>!1</span></tt>"
                       " | font='monospace' size=12")
     assert 'FAILED' in out[4] and 'old draft, re-draft failed: model timed out' in out[4]
+
+
+def test_argos_counts_stale_jobs_in_amber_and_badges_them(tmp_path):
+    base = {'state': 'ready', 'desk': 'infra-alerts', 'draft': 'text',
+            'created': '2026-12-01T10:00:00+00:00', 'updated': '2026-12-01T10:00:00+00:00'}
+    jobs = [dict(base, key='C1-1.1', stale=True, stale_since='2026-12-02T10:00:00+00:00'), dict(base, key='C2-2.2')]
+    out = argos(tmp_path, jobs)
+    assert out[0] == ("<tt><b>S:</b></tt><tt><span color='#44ff44'>2</span><span color='#ffb86c'>~1</span></tt>"
+                      " | font='monospace' size=12")
+    assert "<span color='#ffb86c'>STALE</span>" in out[4] and "<span color='#44ff44'>READY</span>" in out[5]
