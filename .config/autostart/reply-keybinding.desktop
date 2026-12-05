@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Reply shortcut
+Exec=/home/decoder/dev/dotfiles/scripts/__reply_keybinding.sh
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

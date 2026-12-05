@@ -51,14 +51,14 @@ PLACE = {"title": "t", "path": "/client/E1/C1/thread/C1-1.2", "team": "E1", "foc
          "words": "draft a reply ;;msg"}
 
 
-def start(tmp_path):
+def start(tmp_path, place=PLACE):
     fake = tmp_path / "slack"
     fake.write_text(FAKE_SLACK)
     fake.chmod(0o755)
     sock = tmp_path / "place.sock"
     log = tmp_path / "slack.log"
     env = {**os.environ, "SLACK_BIN": str(fake), "SLACK_PLACE_SOCK": str(sock),
-           "FAKE_LOG": str(log), "FAKE_PLACE": json.dumps(PLACE)}
+           "FAKE_LOG": str(log), "FAKE_PLACE": json.dumps(place)}
     proc = subprocess.Popen([sys.executable, str(HELPER), "--user-data-dir=/x"], env=env)
     for _ in range(100):
         if sock.exists() and log.exists():
@@ -131,8 +131,12 @@ def test_msg_reports_the_place_and_strips_the_trigger(tmp_path):
         stub = bin_dir / tool
         stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
         stub.chmod(0o755)
+    emitter = bin_dir / "emit"
+    emit_log = tmp_path / "emit.json"
+    emitter.write_text('#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["EMIT_LOG"], "w").write(json.dumps(sys.argv[1:]))\n')
+    emitter.chmod(0o755)
     env = {**os.environ, "SLACK_PLACE_SOCK": str(sock), "XDG_STATE_HOME": str(tmp_path / "state"),
-           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "SLACK_MSG_EMIT": str(emitter), "EMIT_LOG": str(emit_log)}
     try:
         out = subprocess.run([sys.executable, str(MSG), "6"], env=env, timeout=10)
         assert out.returncode == 0
@@ -141,7 +145,59 @@ def test_msg_reports_the_place_and_strips_the_trigger(tmp_path):
         lines = calls.read_text().splitlines()
         assert lines[0].count("BackSpace") == 6
         assert lines[1] == "xdotool key --clearmodifiers ctrl+a BackSpace"  # all text goes, after the read
-        assert "C1 thread 1796435626.970189" in lines[2]
+        assert len(lines) == 2  # no toast on success
+        assert json.loads(emit_log.read_text()) == ["--source", "slack-msg", "--kind", "reply-request",
+            "--title", "draft a reply", "--meta", "ch=C1", "--meta", "thread=1796435626.970189",
+            "--meta", "how=page", "--meta", "label=Reply to thread in infra-alerts"]
+        assert rec["emit"]["returncode"] == 0
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_msg_toasts_emitter_failure_after_capture(tmp_path):
+    proc, sock, _ = start(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    for tool in ("xdotool", "notify-send"):
+        stub = bin_dir / tool
+        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
+        stub.chmod(0o755)
+    emitter = bin_dir / "emit"
+    emitter.write_text('#!/bin/sh\necho intake-unavailable >&2\nexit 7\n')
+    emitter.chmod(0o755)
+    env = {**os.environ, "SLACK_PLACE_SOCK": str(sock), "XDG_STATE_HOME": str(tmp_path / "state"),
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "SLACK_MSG_EMIT": str(emitter)}
+    try:
+        assert subprocess.run([sys.executable, str(MSG)], env=env, timeout=10).returncode == 1
+        assert "intake-unavailable" in calls.read_text()
+        rec = json.loads((tmp_path / "state/slack-msg/debug.jsonl").read_text())
+        assert rec["emit"]["returncode"] == 7
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_msg_empty_top_level_uses_defaults(tmp_path):
+    proc, sock, _ = start(tmp_path, {**PLACE, "thread": "", "words": ";;msg"})
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("xdotool", "notify-send"):
+        stub = bin_dir / tool
+        stub.write_text('#!/bin/sh\nexit 0\n')
+        stub.chmod(0o755)
+    emitter = bin_dir / "emit"
+    emitter.write_text('#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["EMIT_LOG"], "w").write(json.dumps(sys.argv[1:]))\n')
+    emitter.chmod(0o755)
+    env = {**os.environ, "SLACK_PLACE_SOCK": str(sock), "XDG_STATE_HOME": str(tmp_path / "state"),
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "SLACK_MSG_EMIT": str(emitter),
+           "EMIT_LOG": str(tmp_path / "emit.json")}
+    try:
+        assert subprocess.run([sys.executable, str(MSG)], env=env, timeout=10).returncode == 0
+        assert json.loads((tmp_path / "emit.json").read_text()) == ["--source", "slack-msg", "--kind", "reply-request",
+            "--title", "(no words)", "--meta", "ch=C1", "--meta", "thread=top", "--meta", "how=page",
+            "--meta", "label=Reply to thread in infra-alerts"]
     finally:
         proc.terminate()
         proc.wait(5)

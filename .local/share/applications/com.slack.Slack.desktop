@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Slack
+StartupWMClass=Slack
+Comment=Slack Desktop
+GenericName=Slack Client for Linux
+Exec=/home/decoder/dev/dotfiles/scripts/__slack_launch.sh %U
+Icon=com.slack.Slack
+Type=Application
+Categories=GNOME;GTK;Network;InstantMessaging;
+MimeType=x-scheme-handler/slack;
+X-Desktop-File-Install-Version=0.29
+X-GNOME-UsesNotifications=true
+X-Flatpak-RenamedFrom=slack.desktop
+X-Flatpak=com.slack.Slack

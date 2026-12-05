@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-""";;msg: say which Slack place the focused composer is in, and what it holds.
+""";;msg: capture the focused Slack composer and request a reply draft.
 
-Debug stage of plan Piotr1215/claude#245. Asks the place helper
-(__slack_place_helper.py, started by __slack_launch.sh) over its unix socket,
-shows the answer in a toast and appends it to a log. The helper answers only
-this one read-only question. ;;msg then empties the composer with ctrl+a and
-BackSpace in the focused window, its receipt; on any failure the text stays.
+The place helper reads the composer over its unix socket. A successful capture
+clears the composer and emits an intake event; failures are reported by toast.
 
 Usage: __slack_msg.py [erase]
   erase  characters to erase first (the trigger and its space), from AutoKey.
@@ -63,6 +60,17 @@ def toast(title, body):
     subprocess.run(["notify-send", "-a", "slack-msg", "-t", "15000", title, body], check=False)
 
 
+def emit(seen):
+    """Send the captured place and words to intake."""
+    emitter = os.environ.get("SLACK_MSG_EMIT", str(Path.home() / ".claude/scripts/__intake_emit.py"))
+    return subprocess.run([emitter, "--source", "slack-msg", "--kind", "reply-request",
+                           "--title", seen["words"] or "(no words)",
+                           "--meta", f"ch={seen['channel']}",
+                           "--meta", f"thread={seen.get('thread') or 'top'}",
+                           "--meta", "how=page", "--meta", f"label={seen.get('label') or ''}"],
+                          capture_output=True, text=True, check=False)
+
+
 def main(argv):
     count = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
     erase(count)
@@ -76,19 +84,29 @@ def main(argv):
     if seen:
         seen["words"] = (seen.get("words") or "").replace(TRIGGER, "").strip()
         record.update(seen)
+    if not seen:
+        toast(";;msg failed", record.get("error", "unknown"))
+        result = 1
+    elif not seen.get("focused"):
+        toast(";;msg: no composer focused", f"{seen.get('title')}\n{seen.get('path')}")
+        result = 1
+    else:
+        clear_composer()
+        try:
+            emitted = emit(seen)
+            record["emit"] = {"returncode": emitted.returncode, "stdout": emitted.stdout.strip(),
+                              "stderr": emitted.stderr.strip()}
+            result = int(emitted.returncode != 0)
+            if result:
+                toast(";;msg failed", emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}")
+        except OSError as e:
+            record["emit"] = {"error": str(e)}
+            toast(";;msg failed", str(e))
+            result = 1
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
         f.write(json.dumps(record) + "\n")
-    if not seen:
-        toast(";;msg failed", record.get("error", "unknown"))
-        return 1
-    if not seen.get("focused"):
-        toast(";;msg: no composer focused", f"{seen.get('title')}\n{seen.get('path')}")
-        return 1
-    clear_composer()
-    where = seen["channel"] + (f" thread {seen['thread']}" if seen.get("thread") else " (top level)")
-    toast(f";;msg {where}", f"{seen.get('label')}\nwords: {seen['words'] or '(none)'}")
-    return 0
+    return result
 
 
 if __name__ == "__main__":

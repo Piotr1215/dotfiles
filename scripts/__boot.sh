@@ -87,7 +87,7 @@ if [[ " ${weekdays[*]} " =~ $current_day ]] && [[ "$timeoff" == 0 ]]; then
 	xdg-settings set default-web-browser google-chrome.desktop 2>/dev/null
 	/home/decoder/dev/dotfiles/scripts/__create_recurring_tasks.sh
 	start_task_session
-	flatpak run com.slack.Slack 2>/dev/null &
+	/home/decoder/dev/dotfiles/scripts/__slack_launch.sh 2>/dev/null &
 	nohup google-chrome-stable >/dev/null 2>&1 &
 	alacritty &
 	move_alacritty_to_main_screen
