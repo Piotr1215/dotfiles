@@ -198,6 +198,49 @@ pick_next() {
   [ "$output" = $'left:222\nright:333' ]
 }
 
+# Layout 19: the reply desk hands over its own window; Slack left, desk right.
+desk_split() {
+  SLACK="$1" bash -c '
+    source <(sed -n "/^slack_desk_vertical()/,/^}/p" "$1")
+    WA_Y=64 WA_H=2100 HALF_W=1920 MID_X=1920
+    xdotool() { [[ -n "$SLACK" ]] && echo "$SLACK"; return 0; }
+    tile_left() { echo "left:$1"; }
+    tile_right() { echo "right:$1"; }
+    tile_place() { echo "place:$*"; }
+    slack_desk_vertical
+  ' bash "$LAYOUTS"
+}
+
+@test "reply desk split tiles slack left and the desk right" {
+  LAYOUT_DESK_WINDOW=444 run desk_split 222
+  [ "$status" -eq 0 ]
+  [ "$output" = $'left:222\nright:444' ]
+}
+
+@test "reply desk editing splits the right half: desk top two thirds, editor bottom third" {
+  LAYOUT_DESK_WINDOW=444 LAYOUT_DESK_PLACE=split LAYOUT_EDITOR_WINDOW=555 run desk_split 222
+  [ "$status" -eq 0 ]
+  # 64 + 1400 = 1464 and 1400 + 700 = 2100: no gap, no overlap.
+  [ "$output" = $'left:222\nplace:444 1920 64 1920 1400\nplace:555 1920 1464 1920 700' ]
+}
+
+@test "reply desk split without the editor window keeps the full right half" {
+  LAYOUT_DESK_WINDOW=444 LAYOUT_DESK_PLACE=split LAYOUT_EDITOR_WINDOW="" run desk_split 222
+  [ "$output" = $'left:222\nright:444' ]
+}
+
+@test "reply desk split without slack moves nothing and succeeds quietly" {
+  LAYOUT_DESK_WINDOW=444 run desk_split ""
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "reply desk split without the desk window moves nothing" {
+  LAYOUT_DESK_WINDOW="" run desk_split 222
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
 # Layout 5 (ctrl+alt+e) placed the window at the full work area before
 # maximizing it. A maximized browser went to its saved size and back, and a
 # half-tiled LibreWolf drew its client-side shadow border at full size before

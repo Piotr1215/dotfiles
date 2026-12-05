@@ -6,7 +6,7 @@
 IFS=$'\n\t'
 
 if [[ -z "$1" ]]; then
-	echo "Usage: $0 {1-18}"
+	echo "Usage: $0 {1-19}"
 	exit 1
 fi
 
@@ -27,6 +27,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/__lib_screen.sh"
 # there instead of on the primary laptop panel. LAYOUT_MONITOR still wins.
 if [[ -z "${LAYOUT_MONITOR:-}" && -n "${LAYOUT_ALACRITTY_WINDOW:-}" ]]; then
 	LAYOUT_MONITOR=$(window_monitor "$LAYOUT_ALACRITTY_WINDOW") || LAYOUT_MONITOR=""
+elif [[ -z "${LAYOUT_MONITOR:-}" && -n "${LAYOUT_DESK_WINDOW:-}" ]]; then
+	LAYOUT_MONITOR=$(window_monitor "$LAYOUT_DESK_WINDOW") || LAYOUT_MONITOR=""
 fi
 IFS=' ' read -r WA_X WA_Y WA_W WA_H < <(get_target_work_area)
 IFS=$'\n\t'
@@ -330,6 +332,28 @@ slack_alacritty_vertical() {
 	tile_right "$alacritty_window"
 }
 
+# The reply desk (~/.claude/scripts/__reply_desk.py) passes its own window as
+# LAYOUT_DESK_WINDOW: Slack left half, desk right half. Piotr, 5 Dec: "can it
+# do __layouts.sh slack app side by side?", "when invoked". While the desk edits
+# a draft (LAYOUT_DESK_PLACE=split, the nvim window as LAYOUT_EDITOR_WINDOW) the
+# right half splits: desk on the top two thirds, editor on the bottom third
+# ("and 1/3 would nvim take?", "so it looks nice and tidy?"). No Slack window
+# leaves everything where it is and says nothing; no desk window fails quietly.
+slack_desk_vertical() {
+	local slack_window desk_window="${LAYOUT_DESK_WINDOW:-}" editor_window="${LAYOUT_EDITOR_WINDOW:-}" top_h
+	[[ -n "$desk_window" ]] || return 1
+	slack_window=$(xdotool search --onlyvisible --classname Slack | head -n 1)
+	[[ -n "$slack_window" ]] || return 0
+	tile_left "$slack_window"
+	if [[ "${LAYOUT_DESK_PLACE:-half}" == split && -n "$editor_window" ]]; then
+		top_h=$((WA_H * 2 / 3))
+		tile_place "$desk_window" "$MID_X" "$WA_Y" "$HALF_W" "$top_h"
+		tile_place "$editor_window" "$MID_X" "$((WA_Y + top_h))" "$HALF_W" "$((WA_H - top_h))"
+	else
+		tile_right "$desk_window"
+	fi
+}
+
 firefox_firefox_alacritty() {
 	# 3-window layout: 2 browser top, alacritty bottom
 	local half_w=$((WA_W / 2))
@@ -555,8 +579,9 @@ case $1 in
 14) browser_browser_browser_alacritty ;;
 17) alacritty_alacritty_vertical ;;
 18) alacritty_firefox_vertical_focus_terminal ;;
+19) slack_desk_vertical ;;
 *)
-	echo "Usage: $0 {1-18}"
+	echo "Usage: $0 {1-19}"
 	exit 1
 	;;
 esac
