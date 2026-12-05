@@ -1,0 +1,30 @@
+{
+  "type": "script",
+  "description": "send a command about this Slack thread to Gordon",
+  "store": {},
+  "modes": [
+    1
+  ],
+  "usageCount": 0,
+  "prompt": false,
+  "omitTrigger": true,
+  "showInTrayMenu": false,
+  "abbreviation": {
+    "abbreviations": [
+      ";;cmd"
+    ],
+    "backspace": false,
+    "ignoreCase": false,
+    "immediate": false,
+    "triggerInside": true,
+    "wordChars": "[\\w;]"
+  },
+  "hotkey": {
+    "modifiers": [],
+    "hotKey": null
+  },
+  "filter": {
+    "regex": null,
+    "isRecursive": false
+  }
+}

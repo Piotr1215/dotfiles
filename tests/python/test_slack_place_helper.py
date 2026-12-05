@@ -210,6 +210,59 @@ def test_msg_empty_top_level_uses_defaults(tmp_path):
         proc.wait(5)
 
 
+def run_msg(tmp_path, place, *args):
+    """Run __slack_msg.py against a fake helper; (exit code, emit argv or None, tool calls)."""
+    proc, sock, _ = start(tmp_path, place)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    for tool in ("xdotool", "notify-send"):
+        stub = bin_dir / tool
+        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
+        stub.chmod(0o755)
+    emitter = bin_dir / "emit"
+    emit_log = tmp_path / "emit.json"
+    emitter.write_text('#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["EMIT_LOG"], "w").write(json.dumps(sys.argv[1:]))\n')
+    emitter.chmod(0o755)
+    env = {**os.environ, "SLACK_PLACE_SOCK": str(sock), "XDG_STATE_HOME": str(tmp_path / "state"),
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "SLACK_MSG_EMIT": str(emitter), "EMIT_LOG": str(emit_log)}
+    try:
+        code = subprocess.run([sys.executable, str(MSG), *args], env=env, timeout=10).returncode
+    finally:
+        proc.terminate()
+        proc.wait(5)
+    emitted = json.loads(emit_log.read_text()) if emit_log.exists() else None
+    return code, emitted, calls.read_text() if calls.exists() else ""
+
+
+def test_cmd_sends_piotrs_words_to_gordon_with_the_thread_link(tmp_path):
+    # Piotr, 5 Dec: a ;;cmd "simply forwards the command to Gordon" instead of a draft.
+    code, emitted, calls = run_msg(tmp_path, {**PLACE, "words": "check this with the agent ;;cmd"}, "6", "--cmd")
+    link = "https://loft-labs-inc.slack.com/archives/C1/p1796435626970189"
+    assert code == 0
+    assert emitted == ["--source", "slack-msg", "--kind", "command",
+        "--title", f"Piotr via ;;cmd on Reply to thread in infra-alerts {link}: check this with the agent",
+        "--meta", "ch=C1", "--meta", "thread=1796435626.970189", "--meta", "how=page",
+        "--meta", "label=Reply to thread in infra-alerts", "--meta", f"link={link}"]
+    lines = calls.splitlines()
+    assert lines[0].count("BackSpace") == 6 and lines[1] == "xdotool key --clearmodifiers ctrl+a BackSpace"
+    assert "notify-send" not in calls
+
+
+def test_cmd_on_a_channel_links_the_channel(tmp_path):
+    code, emitted, _ = run_msg(tmp_path, {**PLACE, "thread": "", "words": "file a task for this ;;cmd"}, "6", "--cmd")
+    assert code == 0
+    assert emitted[-1] == "link=https://loft-labs-inc.slack.com/archives/C1"
+    assert "thread=top" in emitted
+
+
+def test_cmd_with_no_words_sends_nothing_and_keeps_the_composer(tmp_path):
+    code, emitted, calls = run_msg(tmp_path, {**PLACE, "words": ";;cmd"}, "6", "--cmd")
+    assert code == 1 and emitted is None
+    assert "ctrl+a" not in calls  # the composer is not cleared
+    assert ";;cmd: no command" in calls
+
+
 def test_msg_says_so_when_the_helper_is_not_running(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

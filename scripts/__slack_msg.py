@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-""";;msg: capture the focused Slack composer and request a reply draft.
+""";;msg and ;;cmd: capture the focused Slack composer and hand it on.
+
+;;msg asks for a reply draft. ;;cmd sends Piotr's words to Gordon as a command
+about this thread, with its link, instead of a draft. Piotr, 5 Dec: "I see a
+Slack thread, I don't necessarily want to respond to it, but I want to make a
+command that at the end should end up with Gordon ... rather than ending up as
+a message draft Slack, it's simply forwards the command to Gordon".
 
 The place helper reads the composer over its unix socket. A successful capture
 clears the composer and emits an intake event; failures are reported by toast.
 
-Usage: __slack_msg.py [erase]
+Usage: __slack_msg.py [erase] [--cmd]
   erase  characters to erase first (the trigger and its space), from AutoKey.
+  --cmd  the ;;cmd form: a command for Gordon, not a reply request.
 """
 import json
 import os
@@ -20,7 +27,9 @@ SOCK = os.environ.get("SLACK_PLACE_SOCK") or os.path.join(
     "app", "com.slack.Slack", "slack-place.sock")
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 LOG = STATE / "slack-msg" / "debug.jsonl"
-TRIGGER = ";;msg"
+WORKSPACE = os.environ.get("SLACK_WORKSPACE_URL", "https://loft-labs-inc.slack.com")
+# mode: (trigger, intake kind)
+MODES = {"msg": (";;msg", "reply-request"), "cmd": (";;cmd", "command")}
 
 
 def erase(count):
@@ -69,25 +78,39 @@ def toast(title, body):
     subprocess.run(["notify-send", "-a", "slack-msg", "-t", "15000", title, body], check=False)
 
 
-def emit(seen):
-    """Send the captured place and words to intake."""
+def link(seen):
+    """The thread's permalink, or the channel's when there is no thread."""
+    base = f"{WORKSPACE}/archives/{seen['channel']}"
+    thread = seen.get("thread") or ""
+    return f"{base}/p{thread.replace('.', '')}" if thread and thread != "top" else base
+
+
+def emit(seen, mode="msg"):
+    """Send the captured place and words to intake. A command's title says it
+    is Piotr's and where it points, so Gordon reads it as an instruction."""
     emitter = os.environ.get("SLACK_MSG_EMIT", str(Path.home() / ".claude/scripts/__intake_emit.py"))
-    return subprocess.run([emitter, "--source", "slack-msg", "--kind", "reply-request",
-                           "--title", seen["words"] or "(no words)",
+    title, extra = seen["words"] or "(no words)", []
+    if mode == "cmd":
+        where = seen.get("label") or seen["channel"]
+        title, extra = f"Piotr via ;;cmd on {where} {link(seen)}: {seen['words']}", ["--meta", f"link={link(seen)}"]
+    return subprocess.run([emitter, "--source", "slack-msg", "--kind", MODES[mode][1],
+                           "--title", title,
                            "--meta", f"ch={seen['channel']}",
                            "--meta", f"thread={seen.get('thread') or 'top'}",
-                           "--meta", "how=page", "--meta", f"label={seen.get('label') or ''}"],
+                           "--meta", "how=page", "--meta", f"label={seen.get('label') or ''}", *extra],
                           capture_output=True, text=True, check=False)
 
 
-def fail(seen, why):
+def fail(seen, why, trigger=";;msg"):
     """The composer is already empty: keep his words on the clipboard and say so."""
     kept = seen["words"] and set_clipboard(seen["words"])
-    toast(";;msg failed", why + ("\nyour words are on the clipboard" if kept else ""))
+    toast(f"{trigger} failed", why + ("\nyour words are on the clipboard" if kept else ""))
 
 
 def main(argv):
     count = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
+    mode = "cmd" if "--cmd" in argv[1:] else "msg"
+    trigger = MODES[mode][0]
     erase(count)
     time.sleep(0.15)
     record = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -97,26 +120,31 @@ def main(argv):
         record["error"] = str(e)
         seen = None
     if seen:
-        seen["words"] = (seen.get("words") or "").replace(TRIGGER, "").strip()
+        seen["words"] = (seen.get("words") or "").replace(trigger, "").strip()
         record.update(seen)
+    record["mode"] = mode
     if not seen:
-        toast(";;msg failed", record.get("error", "unknown"))
+        toast(f"{trigger} failed", record.get("error", "unknown"))
         result = 1
     elif not seen.get("focused"):
-        toast(";;msg: no composer focused", f"{seen.get('title')}\n{seen.get('path')}")
+        toast(f"{trigger}: no composer focused", f"{seen.get('title')}\n{seen.get('path')}")
+        result = 1
+    elif mode == "cmd" and not seen["words"]:
+        # A command with no words says nothing; the composer is left as it is.
+        toast(";;cmd: no command", "type the command before ;;cmd")
         result = 1
     else:
         clear_composer()
         try:
-            emitted = emit(seen)
+            emitted = emit(seen, mode)
             record["emit"] = {"returncode": emitted.returncode, "stdout": emitted.stdout.strip(),
                               "stderr": emitted.stderr.strip()}
             result = int(emitted.returncode != 0)
             if result:
-                fail(seen, emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}")
+                fail(seen, emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}", trigger)
         except OSError as e:
             record["emit"] = {"error": str(e)}
-            fail(seen, str(e))
+            fail(seen, str(e), trigger)
             result = 1
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
