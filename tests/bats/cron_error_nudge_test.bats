@@ -1,5 +1,5 @@
 setup() {
-    SCRIPT="$BATS_TEST_DIRNAME/../../scripts/__cron_error_nudge.sh"
+    SCRIPT="${CRON_NUDGE_TEST_SCRIPT:-$BATS_TEST_DIRNAME/../../scripts/__cron_error_nudge.sh}"
     export HOME="$BATS_TEST_TMPDIR/home"
     mkdir -p "$HOME"
     export CRON_STATE_DIR="$BATS_TEST_TMPDIR/jobs"
@@ -7,8 +7,24 @@ setup() {
     export CRON_ERROR_GRACE_STATE="$BATS_TEST_TMPDIR/grace.json"
     export CRON_ERROR_NUDGE_LOCK="$BATS_TEST_TMPDIR/lock"
     export CRON_OVERRUN_NUDGE_STATE="$BATS_TEST_TMPDIR/overrun.json"
+    export CRON_BLIND_NUDGE_STATE="$BATS_TEST_TMPDIR/blind.json"
     export SND_NODE_BIN=snd.js
     mkdir -p "$CRON_STATE_DIR" "$BATS_TEST_TMPDIR/bin"
+    export CRON_VOLUME_BIN="$BATS_TEST_TMPDIR/bin/volume.py"
+    export VOLUME_DOCUMENT="$BATS_TEST_TMPDIR/volume.json"
+    printf '%s\n' '{"at":"2026-12-05T00:00:00Z","jobs":{},"totals":{"ok":0,"learning":0,"unverified":0,"blind":0,"reminders":0}}' >"$VOLUME_DOCUMENT"
+    cat >"$CRON_VOLUME_BIN" <<'PY'
+import os
+import sys
+
+assert sys.argv[1:] == ['check', '--json']
+if os.environ.get('VOLUME_FAIL'):
+    print('crontab unreadable', file=sys.stderr)
+    print('second line', file=sys.stderr)
+    sys.exit(1)
+with open(os.environ['VOLUME_DOCUMENT']) as document:
+    print(document.read())
+PY
     SENT="$BATS_TEST_TMPDIR/sent"
     ROUTED="$BATS_TEST_TMPDIR/routed"
     EMITTED="$BATS_TEST_TMPDIR/emitted"
@@ -59,7 +75,12 @@ job() {
     printf '{"job":"%s","state":"%s","exit_code":%s,"duration_s":3,"message":"boom","log_path":"/l"}\n' \
         "$1" "$2" "${3:-1}" >"$CRON_STATE_DIR/$1.json"
 }
-seeded() { echo '[]' >"$CRON_ERROR_NUDGE_STATE"; echo '[]' >"$CRON_OVERRUN_NUDGE_STATE"; }
+seeded() { echo '[]' >"$CRON_ERROR_NUDGE_STATE"; echo '[]' >"$CRON_OVERRUN_NUDGE_STATE"; echo '[]' >"$CRON_BLIND_NUDGE_STATE"; }
+
+volume_job() {
+    jq -n --arg verdict "$1" --arg detail 'saw 0 then 0' \
+        '{at:"2026-12-05T00:00:00Z", jobs:{backup:{verdict:$verdict,detail:$detail}}, totals:{ok:0,learning:0,unverified:0,blind:0,reminders:0}}' >"$VOLUME_DOCUMENT"
+}
 
 transient_job() {
     local name="$1" ts="$2" exit_code="${3:-1}"
@@ -84,6 +105,94 @@ wrapper() {
 running() {
     printf '{"job":"%s","state":"running","ts":%s,"pid":%s,"log_path":"/l","prev_duration_s":%s}\n' \
         "$1" "$(($(date +%s) - $2))" "${4:-$WRAPPER_PID}" "$3" >"$CRON_STATE_DIR/$1.json"
+}
+
+@test "a newly blind job is emitted once with the blind kind" {
+    seeded
+    volume_job blind
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$EMITTED")" == *'--kind'$'\t''cron-blind'$'\t''--title'$'\t''cron-blind: backup: saw 0 then 0; find why it sees less'* ]]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '["backup"]' ]
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l <"$EMITTED")" -eq 1 ]
+}
+
+@test "a recovered blind job is announced again on relapse" {
+    seeded
+    volume_job blind
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    volume_job ok
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '[]' ]
+    volume_job blind
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(wc -l <"$EMITTED")" -eq 2 ]
+}
+
+@test "a blind cold start seeds silently" {
+    volume_job blind
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$EMITTED" ]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '["backup"]' ]
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$EMITTED" ]
+}
+
+@test "a failing volume check reports failure after delivering an error" {
+    seeded
+    job backup error
+    VOLUME_FAIL=1 FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'volume check failed: crontab unreadable'* ]]
+    [[ "$output" != *'second line'* ]]
+    [[ "$(cat "$EMITTED")" == *'cron-error: backup'* ]]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '[]' ]
+}
+
+@test "dry run prints blind notices and leaves blind state unchanged" {
+    seeded
+    volume_job blind
+    run bash "$SCRIPT" --dry-run
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'would deliver: cron-blind: backup: saw 0 then 0; find why it sees less'* ]]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '[]' ]
+    [ ! -e "$EMITTED" ]
+    rm "$CRON_BLIND_NUDGE_STATE"
+    run bash "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e "$CRON_BLIND_NUDGE_STATE" ]
+}
+
+@test "failed blind delivery remains eligible for retry" {
+    seeded
+    volume_job blind
+    FAKE_EMIT_RC=1 FAKE_SND_FAIL=1 run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '[]' ]
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '["backup"]' ]
+}
+
+@test "invalid volume output fails without clearing blind state" {
+    seeded
+    printf '["backup"]\n' >"$CRON_BLIND_NUDGE_STATE"
+    printf '{}\n' >"$VOLUME_DOCUMENT"
+    run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'volume check failed: invalid JSON document'* ]]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '["backup"]' ]
+    printf 'not json\n' >"$VOLUME_DOCUMENT"
+    run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(jq -c . "$CRON_BLIND_NUDGE_STATE")" = '["backup"]' ]
 }
 
 @test "a newly broken job goes to intake while Kendra holds the stream" {

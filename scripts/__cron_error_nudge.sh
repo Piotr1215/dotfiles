@@ -3,7 +3,7 @@
 # See: __cron_run.sh (writes the state this reads), __cron_status_dump.sh,
 #      __pr_movement_nudge.sh (same delivery path and watermark shape)
 #
-# Announce new cron errors and overruns through intake, source cron-watch and
+# Announce new cron errors, overruns and blind jobs through intake, source cron-watch and
 # class events-cron-watch. Direct DM is the fallback; CRON_ERROR_NUDGE_TO
 # overrides intake with an explicit recipient. Silent when nothing is wrong.
 #
@@ -70,6 +70,8 @@ SELF_JOB="${CRON_ERROR_NUDGE_SELF:-__cron_error_nudge}"
 OVERRUN_STATE="${CRON_OVERRUN_NUDGE_STATE:-$HOME/.claude/data/cron-overrun-nudged.json}"
 OVERRUN_MIN_S="${CRON_OVERRUN_MIN_S:-1800}"
 OVERRUN_FACTOR="${CRON_OVERRUN_FACTOR:-4}"
+BLIND_STATE="${CRON_BLIND_NUDGE_STATE:-$HOME/.claude/data/cron-blind-nudged.json}"
+VOLUME_BIN="${CRON_VOLUME_BIN:-$(dirname "${BASH_SOURCE[0]}")/__cron_volume.py}"
 
 # Delivery: the Node snd binary publishing to the NATS agents comms bus, the
 # same transport __auto_triage_nudge.sh and __pr_movement_nudge.sh use to reach
@@ -251,6 +253,62 @@ announce_overruns() {
         mv "$tmp" "$OVERRUN_STATE"
 }
 
+# Check volume and announce each transition into blind, retrying failed sends.
+announce_blind() {
+    BLIND_N=0
+    BLIND_FAILED=0
+    local err doc blind told keep final job detail line where sent='[]' tmp cold=0
+    err=$(mktemp) || { log "volume check failed: cannot create stderr file"; BLIND_FAILED=1; return; }
+    if ! doc=$(timeout 60 python3 "$VOLUME_BIN" check --json 2>"$err"); then
+        log "volume check failed: $(head -n 1 "$err")"
+        rm -f "$err"
+        BLIND_FAILED=1
+        return
+    fi
+    rm -f "$err"
+    if ! blind=$(jq -ce 'if type == "object" and (.jobs | type == "object") and all(.jobs[]; type == "object" and (.verdict | type == "string") and (.detail | type == "string")) then [.jobs | to_entries[] | select(.value.verdict == "blind") | .key] else error("invalid document") end' <<<"$doc" 2>/dev/null); then
+        log "volume check failed: invalid JSON document"
+        BLIND_FAILED=1
+        return
+    fi
+    if [ ! -f "$BLIND_STATE" ]; then
+        cold=1
+        told='[]'
+    else
+        told=$(jq -c 'if type == "array" then . else [] end' "$BLIND_STATE" 2>/dev/null || echo '[]')
+    fi
+    [ "$cold" -eq 1 ] || [ "$blind" != '[]' ] || [ "$told" != '[]' ] || return 0
+    keep=$(jq -cn --argjson told "$told" --argjson doc "$doc" \
+        '$told | map(select(. as $job | $doc.jobs[$job].verdict == "blind"))')
+    if [ "$cold" -eq 1 ]; then
+        final="$blind"
+    else
+        while IFS= read -r job; do
+            [ -n "$job" ] || continue
+            jq -e --arg job "$job" 'index($job)' <<<"$keep" >/dev/null && continue
+            detail=$(jq -r --arg job "$job" '.jobs[$job].detail' <<<"$doc")
+            line="cron-blind: $job: $detail; find why it sees less"
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "would deliver: $line"
+            elif where=$(deliver "$line"); then
+                log "sent to ${where}: $line"
+                sent=$(jq -c --arg job "$job" '. + [$job]' <<<"$sent")
+            else
+                log "ERROR: delivery failed for blind job $job"
+                BLIND_FAILED=1
+                continue
+            fi
+            BLIND_N=$((BLIND_N + 1))
+        done < <(jq -r '.jobs | to_entries[] | select(.value.verdict == "blind") | .key' <<<"$doc")
+        final=$(jq -cn --argjson keep "$keep" --argjson sent "$sent" '$keep + $sent | unique')
+    fi
+    if [ "$DRY_RUN" -eq 0 ]; then
+        mkdir -p "$(dirname "$BLIND_STATE")"
+        tmp=$(mktemp "${BLIND_STATE}.XXXXXX") || { log "ERROR: mktemp failed"; BLIND_FAILED=1; return; }
+        printf '%s\n' "$final" >"$tmp" && mv "$tmp" "$BLIND_STATE"
+    fi
+}
+
 # The notice itself. One line, scannable, and it names the log so the next move
 # is obvious: `__cron_watch.sh <job>` or open the path.
 notice_for() {
@@ -401,14 +459,16 @@ main() {
 
     announce_overruns
     [ "$OVERRUN_FAILED" -eq 0 ] || rc=1
+    announce_blind
+    [ "$BLIND_FAILED" -eq 0 ] || rc=1
 
     # Unconditional summary: the wrapper lifts the last non-blank line into the
     # JSON `message` the dashboard shows, and a tally printed only when
     # something happened is indistinguishable from a job that never ran.
-    echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n"
+    echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n blind=$BLIND_N"
 
     [ "$rc" -ne 0 ] && return 1
-    [ "$((announced_n + OVERRUN_N))" -gt 0 ] && return 2
+    [ "$((announced_n + OVERRUN_N + BLIND_N))" -gt 0 ] && return 2
     return 0
 }
 
