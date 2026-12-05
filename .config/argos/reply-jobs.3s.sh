@@ -45,9 +45,11 @@ def safe(value, limit=80):
 
 
 def group(job):
-    if job.get("state") == "ready":
-        return "ready"
-    return "failed" if job.get("error") else "drafting"
+    # An error wins over ready: after a failed re-draft the engine keeps the old
+    # draft in a ready job, and that must not count as a fresh reply.
+    if job.get("error"):
+        return "failed"
+    return "ready" if job.get("state") == "ready" else "drafting"
 
 
 def age(value):
@@ -134,7 +136,10 @@ for job in sorted(jobs, key=lambda j: (rank[group(j)], prio(j) if group(j) == "r
     g = group(job)
     desk_name = job.get("desk") if job.get("desk") not in (None, "", "general") else job.get("label") or job.get("channel")
     when = age(job.get("created") if g == "ready" else job.get("updated"))
-    text = job.get("error") if g == "failed" else (str(job.get("draft") or "").strip().split("\n", 1)[0] or "no draft yet")
+    if g == "failed" and str(job.get("draft") or "").strip():
+        text = f"old draft, re-draft failed: {job.get('error')}"
+    else:
+        text = job.get("error") if g == "failed" else (str(job.get("draft") or "").strip().split("\n", 1)[0] or "no draft yet")
     print(f"<span color='{colour[g]}'>{g.upper()}</span> {safe(desk_name, 24)} {when}  {safe(text)}"
           f" | bash='{desk} --key {job['key']}' terminal=false font=monospace emojize=false")
 PY

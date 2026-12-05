@@ -128,3 +128,12 @@ def test_argos_flags_slack_without_the_place_helper(tmp_path):
     finally:
         server.close()
     assert argos(tmp_path, [], REPLY_SLACK_PS='echo org.other.App') == ['---']
+
+
+def test_argos_counts_an_old_draft_after_a_failed_redraft_as_failed(tmp_path):
+    stale = {'key': 'C1-1.1', 'state': 'ready', 'desk': 'infra-alerts', 'draft': 'old text',
+             'error': 'model timed out', 'created': '2026-12-05T10:00:00+00:00', 'updated': '2026-12-05T10:00:00+00:00'}
+    out = argos(tmp_path, [stale])
+    assert out[0] == ("<tt><b>S:</b></tt><tt><span color='#888888'>0</span><span color='#ff4444'>!1</span></tt>"
+                      " | font='monospace' size=12")
+    assert 'FAILED' in out[4] and 'old draft, re-draft failed: model timed out' in out[4]
