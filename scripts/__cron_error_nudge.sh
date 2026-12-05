@@ -149,15 +149,21 @@ errored_jobs() {
 import json
 import pathlib
 import sys
+import time
 
 # Historical reminder states accumulate here. Scan them in one process rather
 # than launching basename and jq for every file on each watchdog tick.
+# The count is status files written in the last 8 days (every live job, the
+# weekly ones included), so retired reminders' leftovers neither inflate it
+# nor make a cleanup read as a drop.
+recent = time.time() - 8 * 86400
 count = 0
 errors = []
 for path in sorted(pathlib.Path(sys.argv[1]).glob('*.json')):
     try:
         contents = path.read_text()
-        count += 1
+        if path.stat().st_mtime >= recent:
+            count += 1
         state = json.loads(contents)
         if path.stem != sys.argv[2] and isinstance(state, dict) and state.get('state') == 'error':
             errors.append(path.stem)

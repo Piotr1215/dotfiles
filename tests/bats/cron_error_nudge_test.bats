@@ -677,7 +677,7 @@ S
     [ "$(jq -c . "$CRON_ERROR_GRACE_STATE")" = '{}' ]
 }
 
-@test "counts status files read, including zero and an unset count path" {
+@test "counts status files written in the last 8 days, including zero and an unset count path" {
     export CRON_COUNT_FILE="$BATS_TEST_TMPDIR/count"
     seeded
     job alpha no-hit 0
@@ -685,6 +685,10 @@ S
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
     [ "$(cat "$CRON_COUNT_FILE")" = 2 ]
+    touch -d '9 days ago' "$CRON_STATE_DIR/beta.json"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$CRON_COUNT_FILE")" = 1 ]
     rm "$CRON_STATE_DIR/alpha.json" "$CRON_STATE_DIR/beta.json"
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
