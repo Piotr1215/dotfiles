@@ -56,6 +56,15 @@ def ask_place():
     return reply
 
 
+def set_clipboard(text):
+    """Put text on the clipboard; False when xclip is missing or fails."""
+    try:
+        return subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True,
+                              check=False).returncode == 0
+    except OSError:
+        return False
+
+
 def toast(title, body):
     subprocess.run(["notify-send", "-a", "slack-msg", "-t", "15000", title, body], check=False)
 
@@ -69,6 +78,12 @@ def emit(seen):
                            "--meta", f"thread={seen.get('thread') or 'top'}",
                            "--meta", "how=page", "--meta", f"label={seen.get('label') or ''}"],
                           capture_output=True, text=True, check=False)
+
+
+def fail(seen, why):
+    """The composer is already empty: keep his words on the clipboard and say so."""
+    kept = seen["words"] and set_clipboard(seen["words"])
+    toast(";;msg failed", why + ("\nyour words are on the clipboard" if kept else ""))
 
 
 def main(argv):
@@ -98,10 +113,10 @@ def main(argv):
                               "stderr": emitted.stderr.strip()}
             result = int(emitted.returncode != 0)
             if result:
-                toast(";;msg failed", emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}")
+                fail(seen, emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}")
         except OSError as e:
             record["emit"] = {"error": str(e)}
-            toast(";;msg failed", str(e))
+            fail(seen, str(e))
             result = 1
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:

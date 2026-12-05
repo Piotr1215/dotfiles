@@ -164,6 +164,10 @@ def test_msg_toasts_emitter_failure_after_capture(tmp_path):
         stub = bin_dir / tool
         stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
         stub.chmod(0o755)
+    clip = tmp_path / "clip"
+    xclip = bin_dir / "xclip"
+    xclip.write_text(f'#!/bin/sh\ncat > "{clip}"\n')
+    xclip.chmod(0o755)
     emitter = bin_dir / "emit"
     emitter.write_text('#!/bin/sh\necho intake-unavailable >&2\nexit 7\n')
     emitter.chmod(0o755)
@@ -172,6 +176,9 @@ def test_msg_toasts_emitter_failure_after_capture(tmp_path):
     try:
         assert subprocess.run([sys.executable, str(MSG)], env=env, timeout=10).returncode == 1
         assert "intake-unavailable" in calls.read_text()
+        # The composer was already emptied, so his words must survive on the clipboard.
+        assert clip.read_text() == "draft a reply"
+        assert "your words are on the clipboard" in calls.read_text()
         rec = json.loads((tmp_path / "state/slack-msg/debug.jsonl").read_text())
         assert rec["emit"]["returncode"] == 7
     finally:
