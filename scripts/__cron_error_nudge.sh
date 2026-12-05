@@ -3,7 +3,7 @@
 # See: __cron_run.sh (writes the state this reads), __cron_status_dump.sh,
 #      __pr_movement_nudge.sh (same delivery path and watermark shape)
 #
-# Announce new cron errors, overruns and blind jobs through intake, source cron-watch and
+# Announce new cron errors, overruns, blind jobs and timer-stuck notices through intake, source cron-watch and
 # class events-cron-watch. Direct DM is the fallback; CRON_ERROR_NUDGE_TO
 # overrides intake with an explicit recipient. Silent when nothing is wrong.
 #
@@ -72,6 +72,8 @@ OVERRUN_MIN_S="${CRON_OVERRUN_MIN_S:-1800}"
 OVERRUN_FACTOR="${CRON_OVERRUN_FACTOR:-4}"
 BLIND_STATE="${CRON_BLIND_NUDGE_STATE:-$HOME/.claude/data/cron-blind-nudged.json}"
 VOLUME_BIN="${CRON_VOLUME_BIN:-$(dirname "${BASH_SOURCE[0]}")/__cron_volume.py}"
+TIMER_STATE="${CRON_TIMER_NUDGE_STATE:-$HOME/.claude/data/cron-timer-nudged.json}"
+TIMER_BIN="${CRON_TIMER_BIN:-$(dirname "${BASH_SOURCE[0]}")/__timer_check.py}"
 
 # Delivery: the Node snd binary publishing to the NATS agents comms bus, the
 # same transport __auto_triage_nudge.sh and __pr_movement_nudge.sh use to reach
@@ -314,6 +316,62 @@ announce_blind() {
     fi
 }
 
+# Check timer and announce each transition into stuck, retrying failed sends.
+announce_stuck() {
+    TIMER_N=0
+    TIMER_FAILED=0
+    local err doc stuck told keep final job detail line where sent='[]' tmp cold=0
+    err=$(mktemp) || { log "timer check failed: cannot create stderr file"; TIMER_FAILED=1; return; }
+    if ! doc=$(timeout 60 python3 "$TIMER_BIN" check --json 2>"$err"); then
+        log "timer check failed: $(head -n 1 "$err")"
+        rm -f "$err"
+        TIMER_FAILED=1
+        return
+    fi
+    rm -f "$err"
+    if ! stuck=$(jq -ce 'if type == "object" and (.timers | type == "object") and all(.timers[]; type == "object" and (.verdict | type == "string") and (.detail | type == "string")) then [.timers | to_entries[] | select((.value.verdict == "stopped" or .value.verdict == "overdue")) | .key] else error("invalid document") end' <<<"$doc" 2>/dev/null); then
+        log "timer check failed: invalid JSON document"
+        TIMER_FAILED=1
+        return
+    fi
+    if [ ! -f "$TIMER_STATE" ]; then
+        cold=1
+        told='[]'
+    else
+        told=$(jq -c 'if type == "array" then . else [] end' "$TIMER_STATE" 2>/dev/null || echo '[]')
+    fi
+    [ "$cold" -eq 1 ] || [ "$stuck" != '[]' ] || [ "$told" != '[]' ] || return 0
+    keep=$(jq -cn --argjson told "$told" --argjson doc "$doc" \
+        '$told | map(select(. as $job | ($doc.timers[$job].verdict == "stopped" or $doc.timers[$job].verdict == "overdue")))')
+    if [ "$cold" -eq 1 ]; then
+        final="$stuck"
+    else
+        while IFS= read -r job; do
+            [ -n "$job" ] || continue
+            jq -e --arg job "$job" 'index($job)' <<<"$keep" >/dev/null && continue
+            detail=$(jq -r --arg job "$job" '.timers[$job].detail' <<<"$doc")
+            line="timer-stuck: $job: $detail; find why it stopped firing"
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "would deliver: $line"
+            elif where=$(deliver "$line"); then
+                log "sent to ${where}: $line"
+                sent=$(jq -c --arg job "$job" '. + [$job]' <<<"$sent")
+            else
+                log "ERROR: delivery failed for timer $job"
+                TIMER_FAILED=1
+                continue
+            fi
+            TIMER_N=$((TIMER_N + 1))
+        done < <(jq -r '.timers | to_entries[] | select((.value.verdict == "stopped" or .value.verdict == "overdue")) | .key' <<<"$doc")
+        final=$(jq -cn --argjson keep "$keep" --argjson sent "$sent" '$keep + $sent | unique')
+    fi
+    if [ "$DRY_RUN" -eq 0 ]; then
+        mkdir -p "$(dirname "$TIMER_STATE")"
+        tmp=$(mktemp "${TIMER_STATE}.XXXXXX") || { log "ERROR: mktemp failed"; TIMER_FAILED=1; return; }
+        printf '%s\n' "$final" >"$tmp" && mv "$tmp" "$TIMER_STATE"
+    fi
+}
+
 # The notice itself. One line, scannable, and it names the log so the next move
 # is obvious: `__cron_watch.sh <job>` or open the path.
 notice_for() {
@@ -472,17 +530,19 @@ main() {
     [ "$OVERRUN_FAILED" -eq 0 ] || rc=1
     announce_blind
     [ "$BLIND_FAILED" -eq 0 ] || rc=1
+    announce_stuck
+    [ "$TIMER_FAILED" -eq 0 ] || rc=1
 
     # Unconditional summary: the wrapper lifts the last non-blank line into the
     # JSON `message` the dashboard shows, and a tally printed only when
     # something happened is indistinguishable from a job that never ran.
-    echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n blind=$BLIND_N"
+    echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n blind=$BLIND_N timers=$TIMER_N"
 
     [ "$rc" -ne 0 ] && return 1
     if [ -n "${CRON_COUNT_FILE:-}" ]; then
         printf '%s\n' "$count" >"$CRON_COUNT_FILE"
     fi
-    [ "$((announced_n + OVERRUN_N + BLIND_N))" -gt 0 ] && return 2
+    [ "$((announced_n + OVERRUN_N + BLIND_N + TIMER_N))" -gt 0 ] && return 2
     return 0
 }
 

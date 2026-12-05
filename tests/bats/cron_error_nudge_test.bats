@@ -7,6 +7,9 @@ setup() {
     export CRON_ERROR_GRACE_STATE="$BATS_TEST_TMPDIR/grace.json"
     export CRON_ERROR_NUDGE_LOCK="$BATS_TEST_TMPDIR/lock"
     export CRON_OVERRUN_NUDGE_STATE="$BATS_TEST_TMPDIR/overrun.json"
+    export CRON_TIMER_NUDGE_STATE="$BATS_TEST_TMPDIR/timer-nudged.json"
+    export CRON_TIMER_BIN="$BATS_TEST_TMPDIR/bin/timer.py"
+    export TIMER_DOCUMENT="$BATS_TEST_TMPDIR/timer.json"
     export CRON_BLIND_NUDGE_STATE="$BATS_TEST_TMPDIR/blind.json"
     export SND_NODE_BIN=snd.js
     mkdir -p "$CRON_STATE_DIR" "$BATS_TEST_TMPDIR/bin"
@@ -25,6 +28,18 @@ if os.environ.get('VOLUME_FAIL'):
 with open(os.environ['VOLUME_DOCUMENT']) as document:
     print(document.read())
 PY
+    printf '%s\n' '{"timers":{}}' >"$TIMER_DOCUMENT"
+    cat >"$CRON_TIMER_BIN" <<'PYTIMER'
+import os
+import sys
+assert sys.argv[1:] == ['check', '--json']
+if os.environ.get('TIMER_FAIL'):
+    print('systemd unavailable', file=sys.stderr)
+    print('second line', file=sys.stderr)
+    sys.exit(1)
+with open(os.environ['TIMER_DOCUMENT']) as document:
+    print(document.read())
+PYTIMER
     SENT="$BATS_TEST_TMPDIR/sent"
     ROUTED="$BATS_TEST_TMPDIR/routed"
     EMITTED="$BATS_TEST_TMPDIR/emitted"
@@ -75,11 +90,15 @@ job() {
     printf '{"job":"%s","state":"%s","exit_code":%s,"duration_s":3,"message":"boom","log_path":"/l"}\n' \
         "$1" "$2" "${3:-1}" >"$CRON_STATE_DIR/$1.json"
 }
-seeded() { echo '[]' >"$CRON_ERROR_NUDGE_STATE"; echo '[]' >"$CRON_OVERRUN_NUDGE_STATE"; echo '[]' >"$CRON_BLIND_NUDGE_STATE"; }
+seeded() { echo '[]' >"$CRON_ERROR_NUDGE_STATE"; echo '[]' >"$CRON_OVERRUN_NUDGE_STATE"; echo '[]' >"$CRON_BLIND_NUDGE_STATE"; echo '[]' >"$CRON_TIMER_NUDGE_STATE"; }
 
 volume_job() {
     jq -n --arg verdict "$1" --arg detail 'saw 0 then 0' \
         '{at:"2026-12-05T00:00:00Z", jobs:{backup:{verdict:$verdict,detail:$detail}}, totals:{ok:0,learning:0,unverified:0,blind:0,reminders:0}}' >"$VOLUME_DOCUMENT"
+}
+
+timer_job() {
+    jq -n --arg verdict "$1" '{timers:{"backup.timer":{verdict:$verdict,detail:"timer is inactive",service:"backup.service"}}}' >"$TIMER_DOCUMENT"
 }
 
 transient_job() {
@@ -684,4 +703,75 @@ S
     FAKE_SND_FAIL=1 run bash "$SCRIPT"
     [ "$status" -eq 1 ]
     [ ! -e "$CRON_COUNT_FILE" ]
+}
+
+@test "timer stuck is emitted once, rearmed after recovery and relapse" {
+    seeded
+    timer_job stopped
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$EMITTED")" == *'--kind'$'\t''timer-stuck'$'\t''--title'$'\t''timer-stuck: backup.timer: timer is inactive; find why it stopped firing'* ]]
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l <"$EMITTED")" -eq 1 ]
+    timer_job ok
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '[]' ]
+    timer_job overdue
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(wc -l <"$EMITTED")" -eq 2 ]
+}
+
+@test "timer cold start seeds silently" {
+    timer_job stopped
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$EMITTED" ]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '["backup.timer"]' ]
+}
+
+@test "timer failure still delivers other errors" {
+    seeded
+    job backup error
+    TIMER_FAIL=1 FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'timer check failed: systemd unavailable'* ]]
+    [[ "$output" != *'second line'* ]]
+    [[ "$(cat "$EMITTED")" == *'cron-error: backup'* ]]
+}
+
+@test "timer dry run does not write state" {
+    seeded
+    timer_job stopped
+    run bash "$SCRIPT" --dry-run
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'would deliver: timer-stuck: backup.timer:'* ]]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '[]' ]
+    rm "$CRON_TIMER_NUDGE_STATE"
+    run bash "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e "$CRON_TIMER_NUDGE_STATE" ]
+}
+
+@test "failed timer delivery is retried" {
+    seeded
+    timer_job overdue
+    FAKE_EMIT_RC=1 FAKE_SND_FAIL=1 run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '[]' ]
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '["backup.timer"]' ]
+}
+
+@test "invalid timer output fails without clearing state" {
+    seeded
+    printf '["backup.timer"]\n' >"$CRON_TIMER_NUDGE_STATE"
+    printf '{}\n' >"$TIMER_DOCUMENT"
+    run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'timer check failed: invalid JSON document'* ]]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '["backup.timer"]' ]
 }
