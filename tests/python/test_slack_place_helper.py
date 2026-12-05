@@ -1,0 +1,165 @@
+"""__slack_place_helper.py and __slack_msg.py against a stand-in for Slack.
+
+The stand-in plays Slack's side of --remote-debugging-pipe: it reads DevTools
+commands on fd 3, writes replies on fd 4 and logs every method it gets. The
+helper must answer only "place", and only through the fixed read expression.
+"""
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+HELPER = SCRIPTS / "__slack_place_helper.py"
+MSG = SCRIPTS / "__slack_msg.py"
+
+FAKE_SLACK = r'''#!/usr/bin/env python3
+import json, os, sys
+log = open(os.environ["FAKE_LOG"], "a")
+log.write(json.dumps({"argv": sys.argv[1:]}) + "\n"); log.flush()
+place = json.loads(os.environ["FAKE_PLACE"])
+buf = b""
+while True:
+    chunk = os.read(3, 65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\0" in buf:
+        raw, buf = buf.split(b"\0", 1)
+        msg = json.loads(raw)
+        log.write(json.dumps(msg) + "\n"); log.flush()
+        m = msg["method"]
+        if m == "Target.getTargets":
+            res = {"targetInfos": [{"type": "service_worker", "url": "https://app.slack.com/sw.js", "targetId": "W"},
+                                   {"type": "page", "url": "https://app.slack.com/client/E1/C1", "targetId": "P"}]}
+        elif m == "Target.attachToTarget":
+            res = {"sessionId": "S-" + msg["params"]["targetId"]}
+        elif m == "Runtime.evaluate":
+            res = {"result": {"type": "object", "value": place}}
+        else:
+            res = None
+        out = {"id": msg["id"], "result": res} if res is not None else {"id": msg["id"], "error": {"message": "unexpected"}}
+        os.write(4, json.dumps(out).encode() + b"\0")
+'''
+
+PLACE = {"title": "t", "path": "/client/E1/C1/thread/C1-1.2", "team": "E1", "focused": True,
+         "channel": "C1", "thread": "1796435626.970189", "label": "Reply to thread in infra-alerts",
+         "words": "draft a reply ;;msg"}
+
+
+def start(tmp_path):
+    fake = tmp_path / "slack"
+    fake.write_text(FAKE_SLACK)
+    fake.chmod(0o755)
+    sock = tmp_path / "place.sock"
+    log = tmp_path / "slack.log"
+    env = {**os.environ, "SLACK_BIN": str(fake), "SLACK_PLACE_SOCK": str(sock),
+           "FAKE_LOG": str(log), "FAKE_PLACE": json.dumps(PLACE)}
+    proc = subprocess.Popen([sys.executable, str(HELPER), "--user-data-dir=/x"], env=env)
+    for _ in range(100):
+        if sock.exists() and log.exists():
+            break
+        time.sleep(0.05)
+    return proc, sock, log
+
+
+def ask(sock, request):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(str(sock))
+        s.sendall(request)
+        return json.loads(s.makefile().readline())
+
+
+def methods(log):
+    return [json.loads(l) for l in log.read_text().splitlines()]
+
+
+def test_place_answers_through_the_fixed_expression_only(tmp_path):
+    proc, sock, log = start(tmp_path)
+    try:
+        assert stat.S_IMODE(sock.stat().st_mode) == 0o600
+        assert ask(sock, b"place\n") == PLACE
+        assert ask(sock, b"place\n")["thread"] == "1796435626.970189"
+        rows = methods(log)
+        assert rows[0]["argv"] == ["--user-data-dir=/x", "--remote-debugging-pipe"]
+        sent = [r["method"] for r in rows[1:]]
+        assert set(sent) <= {"Target.getTargets", "Target.attachToTarget", "Runtime.evaluate"}
+        evals = [r for r in rows[1:] if r["method"] == "Runtime.evaluate"]
+        expr = evals[0]["params"]["expression"]
+        assert all(e["params"]["expression"] == expr for e in evals)
+        assert "data-thread-ts" not in expr and "threadTs" in expr  # reads the attribute, never writes
+        for word in ("click(", "dispatchEvent", "execCommand", "innerHTML =", "chat.postMessage", "fetch("):
+            assert word not in expr
+        assert evals[0]["sessionId"] == "S-P"  # the client page, not the service worker
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_any_other_request_is_refused_and_reaches_no_page(tmp_path):
+    proc, sock, log = start(tmp_path)
+    try:
+        for req in (b"Runtime.evaluate\n", b'{"method":"Input.insertText"}\n', b"send hi\n", b"\n"):
+            assert "error" in ask(sock, req)
+        assert [r for r in methods(log)[1:]] == []
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_socket_goes_when_slack_exits(tmp_path):
+    fake = tmp_path / "slack"
+    fake.write_text("#!/bin/sh\nsleep 0.5\n")
+    fake.chmod(0o755)
+    sock = tmp_path / "place.sock"
+    env = {**os.environ, "SLACK_BIN": str(fake), "SLACK_PLACE_SOCK": str(sock)}
+    assert subprocess.run([sys.executable, str(HELPER)], env=env, timeout=10).returncode == 0
+    assert not sock.exists()
+
+
+def test_msg_reports_the_place_and_strips_the_trigger(tmp_path):
+    proc, sock, _ = start(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    for tool in ("xdotool", "notify-send"):
+        stub = bin_dir / tool
+        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "{tool} $*" >> "{calls}"\n')
+        stub.chmod(0o755)
+    env = {**os.environ, "SLACK_PLACE_SOCK": str(sock), "XDG_STATE_HOME": str(tmp_path / "state"),
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    try:
+        out = subprocess.run([sys.executable, str(MSG), "6"], env=env, timeout=10)
+        assert out.returncode == 0
+        rec = json.loads((tmp_path / "state/slack-msg/debug.jsonl").read_text().splitlines()[-1])
+        assert (rec["channel"], rec["thread"], rec["words"]) == ("C1", "1796435626.970189", "draft a reply")
+        lines = calls.read_text().splitlines()
+        assert lines[0].count("BackSpace") == 6
+        assert lines[1] == "xdotool key --clearmodifiers ctrl+a BackSpace"  # all text goes, after the read
+        assert "C1 thread 1796435626.970189" in lines[2]
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_msg_says_so_when_the_helper_is_not_running(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    stub = bin_dir / "notify-send"
+    stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\n')
+    stub.chmod(0o755)
+    env = {**os.environ, "SLACK_PLACE_SOCK": str(tmp_path / "none.sock"),
+           "XDG_STATE_HOME": str(tmp_path / "state"), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    xdo = bin_dir / "xdotool"
+    xdo.write_text(f'#!/bin/sh\nprintf "%s\\n" "xdotool $*" >> "{calls}"\n')
+    xdo.chmod(0o755)
+    assert subprocess.run([sys.executable, str(MSG), "0"], env=env, timeout=10).returncode == 1
+    text = calls.read_text()
+    assert "__slack_launch.sh" in text
+    assert "ctrl+a" not in text  # a failed capture leaves his words in the composer
