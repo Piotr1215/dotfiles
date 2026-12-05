@@ -30,6 +30,8 @@ STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 LOG = STATE / "slack-msg" / "debug.jsonl"
 WORKSPACE = os.environ.get("SLACK_WORKSPACE_URL", "https://loft-labs-inc.slack.com")
 # mode: (trigger, intake kind)
+# The flatpak window (the one with the composer) reports "com.slack.slack", not "slack".
+SLACK_CLASSES = {"slack", "com.slack.slack"}
 MODES = {"msg": (";;msg", "reply-request"), "cmd": (";;cmd", "command")}
 
 
@@ -50,7 +52,7 @@ def slack_focused():
         result = subprocess.run(["xprop", "-id", active.stdout.strip(), "WM_CLASS"],
                                 capture_output=True, text=True, check=False)
         classes = re.findall(r'"([^"\\]*)"', result.stdout)
-        return result.returncode == 0 and any(c.lower() == "slack" for c in classes)
+        return result.returncode == 0 and any(c.lower() in SLACK_CLASSES for c in classes)
     except OSError:
         return False
 

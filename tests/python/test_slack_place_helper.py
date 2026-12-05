@@ -287,6 +287,15 @@ def test_msg_says_so_when_the_helper_is_not_running(tmp_path):
     assert "ctrl+a" not in text  # a failed capture leaves his words in the composer
 
 
+def test_msg_clears_the_composer_in_the_flatpak_slack_window(tmp_path):
+    # Piotr, 5 Dec: ";;msg does not delete the whole Slack message ... only removes the MSG word".
+    # The flatpak Slack window reports WM_CLASS "com.slack.slack", "com.slack.Slack", never plain "slack".
+    code, emitted, calls = run_msg(tmp_path, PLACE, "6", window_class='com.slack.slack", "com.slack.Slack')
+    assert code == 0 and emitted is not None
+    assert "xdotool key --clearmodifiers ctrl+a BackSpace" in calls
+    assert "lost focus" not in calls
+
+
 def test_msg_keeps_composer_when_slack_loses_x_focus(tmp_path):
     code, emitted, calls = run_msg(tmp_path, PLACE, "6", window_class="Firefox")
     assert code == 1 and emitted is None
