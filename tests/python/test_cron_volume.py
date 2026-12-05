@@ -25,15 +25,20 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(volume.verdict([3, None]), ('learning', '1 of 12 counted runs'))
 
     def test_ok_at_twelve_counted_runs(self):
-        self.assertEqual(volume.verdict([10] * 12), ('ok', 'saw 10, floor 10'))
+        self.assertEqual(volume.verdict([10] * 12), ('ok', 'saw 10, floor 5'))
+
+    def test_flat_baseline_tolerates_a_small_dip(self):
+        self.assertEqual(volume.verdict([200] * 30 + [199, 198]), ('ok', 'saw 198, floor 100'))
+        self.assertEqual(volume.verdict([200] * 30 + [99, 98]),
+                         ('blind', 'saw 99 then 98 on its last two runs, under its floor 100 (usual 200 over 30 runs)'))
 
     def test_two_low_runs_are_blind(self):
         self.assertEqual(volume.verdict([10, 12] * 5 + [4, 3]),
                          ('blind', 'saw 4 then 3 on its last two runs, under its floor 6 (usual 11 over 10 runs)'))
 
     def test_one_low_run_is_not_blind_and_floor_is_strict(self):
-        self.assertEqual(volume.verdict([10] * 10 + [10, 1]), ('ok', 'saw 1, floor 10'))
-        self.assertEqual(volume.verdict([10] * 10 + [1, 10]), ('ok', 'saw 10, floor 10'))
+        self.assertEqual(volume.verdict([10] * 10 + [10, 1]), ('ok', 'saw 1, floor 5'))
+        self.assertEqual(volume.verdict([10] * 10 + [1, 10]), ('ok', 'saw 10, floor 5'))
 
     def test_stopped_counting_after_five(self):
         self.assertEqual(volume.verdict([4] * 5 + [None] * 3),
@@ -49,7 +54,7 @@ class VerdictTest(unittest.TestCase):
 
     def test_only_last_thirty_baseline_counts_are_used(self):
         self.assertEqual(volume.verdict([100] * 20 + [10] * 30 + [2, 1]),
-                         ('blind', 'saw 2 then 1 on its last two runs, under its floor 10 (usual 10 over 30 runs)'))
+                         ('blind', 'saw 2 then 1 on its last two runs, under its floor 5 (usual 10 over 30 runs)'))
 
 
 class IntegrationTest(unittest.TestCase):
@@ -82,7 +87,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             'volume: 0 ok, 0 learning, 1 unverified, 1 blind; 1 reminders not judged',
-            'blind low: saw 2 then 1 on its last two runs, under its floor 10 (usual 10 over 10 runs)'])
+            'blind low: saw 2 then 1 on its last two runs, under its floor 5 (usual 10 over 10 runs)'])
         snapshot = json.loads((self.state / '.volume.json').read_text())
         self.assertRegex(snapshot['at'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
         self.assertEqual(snapshot['totals'], {'ok': 0, 'learning': 0, 'unverified': 1,
