@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# PROJECT: cron-manager
+"""Check cron input counts for missing reports and sustained drops.
+
+Jobs with no counts are unverified; three missing counts after five reports
+are blind; fewer than twelve counts are learning. For the rest, compare the
+last two counts with an XmR floor from up to thirty preceding counts. Two
+counts below a positive floor are blind. Reminders are counted but not judged.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+# Read the crontab without modifying it, or use a supplied fixture.
+def read_crontab():
+    if 'CRON_VOLUME_CRONTAB' in os.environ:
+        return Path(os.environ['CRON_VOLUME_CRONTAB']).read_text()
+    return subprocess.run(['crontab', '-l'], check=True, capture_output=True, text=True).stdout
+
+
+# Find each distinct wrapper job while ignoring comments and the sweep mode.
+def cron_jobs(crontab):
+    jobs = set()
+    for line in crontab.splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        for match in re.finditer(r'(?<![\w.-])__cron_run\.sh[\'"]?\s+([^\s;|&]+)', line):
+            job = match.group(1).strip("'\"")
+            if job != '--sweep-stale':
+                jobs.add(job)
+    return sorted(jobs)
+
+
+# Read valid history rows; a missing history means no reports yet.
+def read_counts(path):
+    try:
+        with path.open() as source:
+            rows = []
+            for line in source:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(row, dict) and 'count' in row
+                        and (row['count'] is None or type(row['count']) is int)):
+                    rows.append(row['count'])
+            return rows
+    except FileNotFoundError:
+        return []
+
+
+# Apply verdict rules in priority order to the valid rows.
+def verdict(rows):
+    numeric = [count for count in rows if type(count) is int]
+    n = len(numeric)
+    if not n:
+        return 'unverified', 'reports no count'
+    if len(rows) >= 3 and rows[-3:] == [None, None, None]:
+        earlier = sum(type(count) is int for count in rows[:-3])
+        if earlier >= 5:
+            return 'blind', f'stopped reporting a count: its last 3 runs gave none after {earlier} counted runs'
+    if n < 12:
+        return 'learning', f'{n} of 12 counted runs'
+    baseline = numeric[-32:-2]
+    a, b = numeric[-2:]
+    mean = sum(baseline) / len(baseline)
+    mr = sum(abs(y - x) for x, y in zip(baseline, baseline[1:])) / (len(baseline) - 1)
+    floor = mean - 2.66 * mr
+    if floor > 0 and a < floor and b < floor:
+        return 'blind', f'saw {a} then {b} on its last two runs, under its floor {floor:.0f} (usual {mean:.0f} over {len(baseline)} runs)'
+    if floor <= 0:
+        return 'ok', f'saw {b}, floor 0: only a stop is detectable'
+    return 'ok', f'saw {b}, floor {floor:.0f}'
+
+
+# Publish a complete snapshot with a same-directory atomic rename.
+def write_snapshot(state_dir, snapshot):
+    state_dir.mkdir(parents=True, exist_ok=True)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=state_dir, prefix='.volume.', delete=False) as target:
+            name = target.name
+            json.dump(snapshot, target)
+            target.write('\n')
+        os.replace(name, state_dir / '.volume.json')
+    finally:
+        if name is not None and os.path.exists(name):
+            os.unlink(name)
+
+
+# Produce both machine-readable state and a concise human-readable report.
+def check(as_json=False):
+    crontab = read_crontab()
+    state_dir = Path(os.environ.get('CRON_STATE_DIR', '~/.local/state/cron-jobs')).expanduser()
+    totals = dict.fromkeys(('ok', 'learning', 'unverified', 'blind', 'reminders'), 0)
+    jobs = {}
+    for job in cron_jobs(crontab):
+        if job.startswith('remind-'):
+            totals['reminders'] += 1
+            continue
+        result, detail = verdict(read_counts(state_dir / f'{job}.counts'))
+        jobs[job] = {'verdict': result, 'detail': detail}
+        totals[result] += 1
+    snapshot = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),
+                'jobs': jobs, 'totals': totals}
+    write_snapshot(state_dir, snapshot)
+    if as_json:
+        print(json.dumps(snapshot))
+    else:
+        print('volume: {ok} ok, {learning} learning, {unverified} unverified, {blind} blind; '
+              '{reminders} reminders not judged'.format(**totals))
+        for job, result in jobs.items():
+            if result['verdict'] == 'blind':
+                print(f"blind {job}: {result['detail']}")
+
+
+# Report read or write errors to callers without claiming a successful check.
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    check_parser = sub.add_parser('check')
+    check_parser.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    try:
+        check(args.json)
+    except (OSError, UnicodeError, subprocess.CalledProcessError) as exc:
+        print(f'volume check failed: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
