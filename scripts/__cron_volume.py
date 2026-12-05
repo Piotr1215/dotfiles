@@ -6,8 +6,8 @@ Jobs with no counts are unverified; three missing counts after five reports
 are blind; fewer than twelve counts are learning, unless five or more never
 varied. For the rest, compare the
 last two counts with a floor from up to thirty preceding counts: the XmR
-lower limit, capped at half the median. Two counts below a positive floor are
-blind. Reminders are counted but not judged.
+lower limit, capped at half the median. Two counts below a floor of
+1 or more are blind. Reminders are counted but not judged.
 """
 
 import argparse
@@ -84,9 +84,12 @@ def verdict(rows):
     # pinned at a page cap would read blind one item under it. Half the
     # median keeps the floor for real drops.
     floor = min(mean - 2.66 * mr, statistics.median(baseline) / 2)
-    if floor > 0 and a < floor and b < floor:
+    # Under a floor of 1 a drop means 0, and a job that usually sees one item,
+    # such as an account with a single notification, sees 0 for real when it
+    # expires. Judge drops only where a floor of 1 or more exists.
+    if floor >= 1 and a < floor and b < floor:
         return 'blind', f'saw {a} then {b} on its last two runs, under its floor {floor:.0f} (usual {mean:.0f} over {len(baseline)} runs)'
-    if floor <= 0:
+    if floor < 1:
         return 'ok', f'saw {b}, floor 0: only a stop is detectable'
     return 'ok', f'saw {b}, floor {floor:.0f}'
 

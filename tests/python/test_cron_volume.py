@@ -31,6 +31,11 @@ class VerdictTest(unittest.TestCase):
                          ('blind', 'saw 40 then 30 on its last two runs, under its floor 96 (usual 193 over 5 runs)'))
         self.assertEqual(volume.verdict([193, 192, 193, 193, 193]), ('learning', '5 of 12 counted runs'))
 
+    def test_a_floor_under_one_only_detects_a_stop(self):
+        self.assertEqual(volume.verdict([1] * 12 + [0, 0]), ('ok', 'saw 0, floor 0: only a stop is detectable'))
+        self.assertEqual(volume.verdict([2] * 12 + [0, 0]),
+                         ('blind', 'saw 0 then 0 on its last two runs, under its floor 1 (usual 2 over 12 runs)'))
+
     def test_ok_at_twelve_counted_runs(self):
         self.assertEqual(volume.verdict([10] * 12), ('ok', 'saw 10, floor 5'))
 
