@@ -7,7 +7,7 @@
 # green on the board.
 
 setup() {
-  CRON_RUN="${BATS_TEST_DIRNAME}/../../scripts/__cron_run.sh"
+  CRON_RUN="${CRON_RUN_TEST_BIN:-${BATS_TEST_DIRNAME}/../../scripts/__cron_run.sh}"
   WORK="$(mktemp -d)"
   BIN="${WORK}/bin"
   mkdir -p "$BIN"
@@ -469,4 +469,106 @@ pause_lib() {
     [ "$status" -eq 0 ]
     [ ! -e "${WORK}/ran" ]
   done
+}
+
+@test "volume count is exported, trimmed, recorded for a hit, and removed" {
+  mkdir -p "$CRON_STATE_DIR"
+  printf '99\n' >"$CRON_STATE_DIR/job.count"
+  run "$CRON_RUN" job -- bash -c 'test ! -e "$CRON_COUNT_FILE" || exit 9; printf "  00042 \n" >"$CRON_COUNT_FILE"; exit 2'
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.state, .count]' "$STATUS")" = '["hit",42]' ]
+  [ "$(jq -c '[.state, .count]' "$CRON_STATE_DIR/job.counts")" = '["hit",42]' ]
+  [ "$(jq -r .ts "$CRON_STATE_DIR/job.counts")" = "$(jq -r .ts "$STATUS")" ]
+  grep -q 'run end: exit=2 state=hit .* count=42' "$LOG"
+  [ ! -e "$CRON_STATE_DIR/job.count" ]
+}
+
+@test "volume zero is a valid no-hit count" {
+  run "$CRON_RUN" job -- bash -c 'printf 000 >"$CRON_COUNT_FILE"'
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.state, .count]' "$STATUS")" = '["no-hit",0]' ]
+  [ "$(jq -r .count "$CRON_STATE_DIR/job.counts")" = 0 ]
+}
+
+@test "volume malformed count is ignored with a bounded warning" {
+  run "$CRON_RUN" job -- bash -c 'printf "  abcdefghijklmnopqrstuvwxyz0123456789EXTRASTUFF  " >"$CRON_COUNT_FILE"'
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .count "$STATUS")" = null ]
+  grep -Fq "[WARN] count file held 'abcdefghijklmnopqrstuvwxyz0123456789EXTR', not a whole number: ignored" "$LOG"
+  grep -q 'run end: exit=0 state=no-hit .* count=none' "$LOG"
+  [ ! -e "$CRON_STATE_DIR/job.counts" ]
+  [ ! -e "$CRON_STATE_DIR/job.count" ]
+}
+
+@test "volume never counted leaves no history and discards stale count" {
+  mkdir -p "$CRON_STATE_DIR"
+  echo 55 >"$CRON_STATE_DIR/job.count"
+  run "$CRON_RUN" job -- true
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .count "$STATUS")" = null ]
+  [ ! -e "$CRON_STATE_DIR/job.counts" ]
+  [ ! -e "$CRON_STATE_DIR/job.count" ]
+}
+
+@test "volume rejects empty, negative, multiline and NUL counts" {
+  for value in empty negative multiline nul; do
+    run "$CRON_RUN" job -- bash -c '
+      case "$1" in
+        empty) : >"$CRON_COUNT_FILE" ;;
+        negative) printf -- "-3" >"$CRON_COUNT_FILE" ;;
+        multiline) printf "12\n34" >"$CRON_COUNT_FILE" ;;
+        nul) printf "12\00034" >"$CRON_COUNT_FILE" ;;
+      esac' _ "$value"
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .count "$STATUS")" = null ]
+    [ ! -e "$CRON_STATE_DIR/job.counts" ]
+    [ ! -e "$CRON_STATE_DIR/job.count" ]
+  done
+}
+
+@test "volume stopped counting appends a null history row" {
+  mkdir -p "$CRON_STATE_DIR"
+  echo '{"ts":1,"state":"no-hit","count":8}' >"$CRON_STATE_DIR/job.counts"
+  run "$CRON_RUN" job -- true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$CRON_STATE_DIR/job.counts")" -eq 2 ]
+  [ "$(tail -1 "$CRON_STATE_DIR/job.counts" | jq -c '[.state, .count]')" = '["no-hit",null]' ]
+}
+
+@test "volume error, interrupted and skipped runs do not append history" {
+  mkdir -p "$CRON_STATE_DIR"
+  echo '{"ts":1,"state":"hit","count":8}' >"$CRON_STATE_DIR/job.counts"
+  for code in 1 75 143; do
+    run "$CRON_RUN" job -- bash -c 'printf 5 >"$CRON_COUNT_FILE"; exit "$1"' _ "$code"
+    [ "$status" -eq "$code" ]
+    [ "$(jq -r .count "$STATUS")" = 5 ]
+    grep -q "run end: exit=${code}.* count=5" "$LOG"
+    [ "$(wc -l <"$CRON_STATE_DIR/job.counts")" -eq 1 ]
+    [ ! -e "$CRON_STATE_DIR/job.count" ]
+  done
+}
+
+@test "volume preflight skips preserve the history and count file" {
+  mkdir -p "$CRON_STATE_DIR" "$WORK/nas"
+  echo '{"ts":1,"state":"hit","count":8}' >"$CRON_STATE_DIR/job.counts"
+  echo 7 >"$CRON_STATE_DIR/job.count"
+  CRON_NEEDS="mount:$WORK/nas" run "$CRON_RUN" job -- true
+  [ "$status" -eq 75 ]
+  [ "$(jq -r .state "$STATUS")" = skipped ]
+  [ "$(jq 'has("count")' "$STATUS")" = false ]
+  [ "$(wc -l <"$CRON_STATE_DIR/job.counts")" -eq 1 ]
+  [ "$(cat "$CRON_STATE_DIR/job.count")" = 7 ]
+}
+
+@test "volume history trims to last 500 only after passing 1000 lines" {
+  mkdir -p "$CRON_STATE_DIR"
+  for n in $(seq 1 999); do printf '{"ts":%s,"state":"hit","count":1}\n' "$n"; done >"$CRON_STATE_DIR/job.counts"
+  run "$CRON_RUN" job -- bash -c 'printf 2 >"$CRON_COUNT_FILE"'
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$CRON_STATE_DIR/job.counts")" -eq 1000 ]
+  run "$CRON_RUN" job -- bash -c 'printf 3 >"$CRON_COUNT_FILE"'
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$CRON_STATE_DIR/job.counts")" -eq 500 ]
+  [ "$(head -1 "$CRON_STATE_DIR/job.counts" | jq -r .ts)" = 502 ]
+  [ "$(tail -1 "$CRON_STATE_DIR/job.counts" | jq -r .count)" = 3 ]
 }

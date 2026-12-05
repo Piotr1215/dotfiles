@@ -19,6 +19,9 @@
 # no other signal channel. Anything the wrapper can't attribute to the job
 # (it crashing before this convention, a shell error) still lands as `error`,
 # never silently as `no-hit` — an unrecognized non-zero/non-2 code is `error`.
+# For input volume checks, a job writes one whole number to $CRON_COUNT_FILE:
+# how much input it could see this run, not how much it changed. A job that
+# writes nothing is unverified.
 set -eo pipefail
 
 # Cron opts in explicitly. The pacer preserves plain reminders' exact times;
@@ -317,6 +320,10 @@ mv "$running_tmp" "$status_file"
 
 run_taskwarrior_recurrence_primary
 
+count_file="${STATE_DIR}/${job}.count"
+rm -f "$count_file"
+export CRON_COUNT_FILE="$count_file"
+
 # Stream the job's output into the log as it is produced, rather than capturing
 # it and writing once at the end. Capturing meant a 65-second job showed a
 # header and then nothing until it exited, so the log was useless for watching
@@ -340,6 +347,21 @@ set -e
 after=$(wc -l <"$log_file")
 end_ts=$(date +%s)
 duration=$(( end_ts - start_ts ))
+
+count=null
+if [ -f "$count_file" ]; then
+    # Bash strings cannot contain NUL; reject it instead of silently dropping it.
+    count_text=$(tr -d '\000' <"$count_file")
+    count_text="${count_text#"${count_text%%[![:space:]]*}"}"
+    count_text="${count_text%"${count_text##*[![:space:]]}"}"
+    if cmp -s "$count_file" <(tr -d '\000' <"$count_file") && [[ "$count_text" =~ ^[0-9]+$ ]]; then
+        count="${count_text#"${count_text%%[!0]*}"}"
+        count="${count:-0}"
+    else
+        wlog WARN "count file held '${count_text:0:40}', not a whole number: ignored"
+    fi
+fi
+rm -f "$count_file"
 
 # Say so explicitly. A blank stretch between the banners reads like truncation.
 if [ "$after" -eq "$before" ]; then
@@ -406,9 +428,9 @@ if [ "$state" = "error" ]; then
     # healthy run if it were logged unconditionally.
     wlog ERROR "env: HOME=${HOME} SHELL=${SHELL:-unset} USER=${USER:-unset}"
     wlog ERROR "env: PATH=${PATH}"
-    wlog ERROR "run end: exit=${code}${detail} state=${state} duration=${duration}s"
+    wlog ERROR "run end: exit=${code}${detail} state=${state} duration=${duration}s count=${count/null/none}"
 else
-    wlog INFO "run end: exit=${code}${detail} state=${state} duration=${duration}s"
+    wlog INFO "run end: exit=${code}${detail} state=${state} duration=${duration}s count=${count/null/none}"
 fi
 
 # The at-a-glance message: the job's own last meaningful line when it produced
@@ -422,10 +444,21 @@ fi
 tmp="$(mktemp)"
 jq -n --arg job "$job" --argjson ts "$end_ts" --arg state "$state" \
     --argjson exit_code "$code" --argjson duration "$duration" \
-    --arg message "$last_line" --arg log_path "$log_file" \
-    '{job: $job, ts: $ts, state: $state, exit_code: $exit_code, duration_s: $duration, message: $message, log_path: $log_path}' \
+    --arg message "$last_line" --arg log_path "$log_file" --argjson count "$count" \
+    '{job: $job, ts: $ts, state: $state, exit_code: $exit_code, duration_s: $duration, message: $message, log_path: $log_path, count: $count}' \
     > "$tmp"
 mv "$tmp" "$status_file"
+
+counts_file="${STATE_DIR}/${job}.counts"
+if { [ "$state" = no-hit ] || [ "$state" = hit ]; } && { [ "$count" != null ] || [ -f "$counts_file" ]; }; then
+    jq -nc --argjson ts "$end_ts" --arg state "$state" --argjson count "$count" \
+        '{ts: $ts, state: $state, count: $count}' >>"$counts_file"
+    if [ "$(wc -l <"$counts_file")" -gt 1000 ]; then
+        counts_tmp=$(mktemp "${counts_file}.XXXXXX")
+        tail -n 500 "$counts_file" >"$counts_tmp"
+        mv "$counts_tmp" "$counts_file"
+    fi
+fi
 
 # Surface output only when there is something to say: an `error` or a `hit`.
 # A clean no-hit run stays silent, so cron's mailer is not handed a payload on
