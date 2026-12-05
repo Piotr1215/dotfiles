@@ -82,7 +82,7 @@ fail() {
 # mirror_dirs: add and update files on the NAS, never delete. A missing source
 # dir stops the mirror. rsync exit 24 (a file vanished mid-run) is normal here.
 mirror_dirs() {
-	local d rc try
+	local d rc try output files total=0 verified=1
 	for d in "${DIRS[@]}"; do
 		if [[ ! -d "$d" ]]; then
 			ERR_FILE=.dirs-error fail "$d is missing, NAS copy kept"
@@ -93,8 +93,10 @@ mirror_dirs() {
 		for try in 1 2 3; do
 			rc=0
 			# -R recreates $d under state/. Not --mkpath: the NAS end of the
-			# relay runs rsync 3.1.2, which refuses it.
-			timeout -k 5 900 rsync -rlpt -R "${ROUTE_OPTS[@]}" "$d/" "$DEST/state/" || rc=$?
+			# relay runs rsync 3.1.2, which refuses it. Keep stdout unchanged
+			# while retaining --stats for the cron volume count.
+			output=$(timeout -k 5 900 rsync --stats -rlpt -R "${ROUTE_OPTS[@]}" "$d/" "$DEST/state/") || rc=$?
+			printf '%s\n' "$output" | sed '/^Number of files:/,$d' | sed '${/^$/d;}'
 			(( (rc == 12 || rc == 255) && ${#ROUTE_OPTS[@]} > 0 && try < 3 )) || break
 			sleep 15
 		done
@@ -102,7 +104,15 @@ mirror_dirs() {
 			ERR_FILE=.dirs-error fail "rsync of $d failed (exit $rc)"
 			return 1
 		fi
+		files=$(awk '/^Number of files:/ { sub(/^Number of files:[[:space:]]*/, ""); split($0, fields, /[[:space:]]+/); gsub(/,/, "", fields[1]); print fields[1]; exit }' <<<"$output")
+		if [[ "$files" =~ ^[0-9]+$ ]]; then
+			total=$((total + files))
+		else
+			verified=0
+		fi
 	done
+	MIRROR_COUNT=$total
+	MIRROR_COUNT_VERIFIED=$verified
 }
 
 # pick_route: on LAN, or with no relay, write to the NFS mount. Off LAN, write
@@ -142,7 +152,10 @@ cmd_mirror() {
 		return 1
 	fi
 	mirror_dirs || return 1
-	mark_ok
+	mark_ok || return $?
+	if ((MIRROR_COUNT_VERIFIED)) && [[ -n "${CRON_COUNT_FILE:-}" ]]; then
+		printf '%s\n' "$MIRROR_COUNT" >"$CRON_COUNT_FILE"
+	fi
 }
 
 # mark_ok: stamp the success where the check reads it. Through the relay the

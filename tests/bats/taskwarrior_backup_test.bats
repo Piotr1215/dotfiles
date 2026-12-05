@@ -243,3 +243,56 @@ fake_relay() {
 	[ -f "$T/share/taskwarrior-mirror/state$T/briefs/b1.md" ]
 	[ -s "$T/share/taskwarrior-mirror/.dirs-ok-at" ]
 }
+
+# Install an rsync fake that returns per-source stats without touching the NAS.
+fake_rsync_stats() {
+	cat >"$T/stubs/rsync" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+	*briefs*) count=${RSYNC_BRIEFS_COUNT:-1}; rc=${RSYNC_BRIEFS_EXIT:-0} ;;
+	*gordon*) count=${RSYNC_GORDON_COUNT:-1}; rc=${RSYNC_GORDON_EXIT:-0} ;;
+	*) exit 99 ;;
+esac
+printf 'sending incremental file list\none\n\nNumber of files: %s (reg: 1, dir: 1)\n' "$count"
+exit "$rc"
+STUB
+	chmod +x "$T/stubs/rsync"
+}
+
+@test "mirror records the summed first rsync stats fields without changing stdout" {
+	fake_rsync_stats
+	export CRON_COUNT_FILE="$T/count" RSYNC_BRIEFS_COUNT=1,234 RSYNC_GORDON_COUNT=9
+	run bash "$SCRIPT" mirror
+	[ "$status" -eq 0 ]
+	[ "$(cat "$CRON_COUNT_FILE")" = 1243 ]
+	[[ "$output" == $'route: NFS mount\nsending incremental file list\none\nsending incremental file list\none' ]]
+}
+
+@test "mirror records zero for empty source directories" {
+	fake_rsync_stats
+	export CRON_COUNT_FILE="$T/count" RSYNC_BRIEFS_COUNT=0 RSYNC_GORDON_COUNT=0
+	rm -f "$T/briefs/b1.md" "$T/gordon/cases/c1.json"
+	run bash "$SCRIPT" mirror
+	[ "$status" -eq 0 ]
+	[ "$(cat "$CRON_COUNT_FILE")" = 0 ]
+}
+
+@test "mirror leaves the count unset after rsync skips or errors" {
+	fake_rsync_stats
+	export CRON_COUNT_FILE="$T/count" RSYNC_BRIEFS_EXIT=24
+	run bash "$SCRIPT" mirror
+	[ "$status" -eq 0 ]
+	[ "$(cat "$CRON_COUNT_FILE")" = 2 ]
+	rm -f "$CRON_COUNT_FILE"
+	export RSYNC_BRIEFS_EXIT=23
+	run bash "$SCRIPT" mirror
+	[ "$status" -eq 1 ]
+	[ ! -e "$CRON_COUNT_FILE" ]
+}
+
+@test "mirror works when cron counting is unset" {
+	fake_rsync_stats
+	unset CRON_COUNT_FILE
+	run bash "$SCRIPT" mirror
+	[ "$status" -eq 0 ]
+}
