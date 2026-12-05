@@ -2154,6 +2154,18 @@ selected_sync() {
     fi
 }
 
+# Write the successfully fetched issue count to the cron metric file when configured.
+write_cron_issue_count() {
+    local issues="$1" count
+    [[ -n "${CRON_COUNT_FILE:-}" ]] || return 0
+    if [[ -z "$issues" ]]; then
+        count=0
+    elif ! count=$(jq -sr 'map(if type == "array" then .[] else . end) | length' <<<"$issues" 2>/dev/null); then
+        return 0
+    fi
+    printf '%s\n' "$count" >"$CRON_COUNT_FILE" 2>/dev/null || true
+}
+
 # Main function to orchestrate the synchronization
 main() {
     # Phase 1: Environment and Setup
@@ -2173,7 +2185,11 @@ main() {
         fi
         log "No issues retrieved from Linear. Checking existing Triage tags only."
         find_and_clean_reassigned_tasks "" true
-        return
+        local cleanup_status=$?
+        if [[ "$cleanup_status" -eq 0 ]]; then
+            write_cron_issue_count "$linear_issues"
+        fi
+        return "$cleanup_status"
     fi
 
     # Phase 3 & 4: Task Management & Synchronization
@@ -2247,6 +2263,7 @@ main() {
         log "Triggering auto-triage nudge"
         "$HOME/.claude/scripts/__auto_triage_nudge.sh" 7>&- || log "WARN: auto-triage nudge failed (continuing)"
     fi
+    write_cron_issue_count "$linear_issues"
 }
 
 # Serialize feed and selected refreshes through the lookup and add steps.

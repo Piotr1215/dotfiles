@@ -3377,6 +3377,66 @@ EOF
     [ ! -f "${TEST_DIR}/calls.log" ]
 }
 
+@test "main counts fetched issues for cron metrics" {
+    export HOME="$TEST_DIR"
+    export CRON_COUNT_FILE="$TEST_DIR/issue-count"
+    get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-101"}' '{"issue_id":"DEVOPS-102"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    sync_issues_to_taskwarrior() { :; }
+
+    run main
+    [ "$status" -eq 0 ]
+    [ "$(cat "$CRON_COUNT_FILE")" = "2" ]
+}
+
+@test "main writes zero issues for a successful empty fetch" {
+    export HOME="$TEST_DIR"
+    export CRON_COUNT_FILE="$TEST_DIR/issue-count"
+    get_linear_issues() { :; }
+    find_and_clean_reassigned_tasks() { :; }
+
+    run main
+    [ "$status" -eq 0 ]
+    [ "$(cat "$CRON_COUNT_FILE")" = "0" ]
+}
+
+@test "main skips cron issue count when synchronization fails" {
+    export HOME="$TEST_DIR"
+    export CRON_COUNT_FILE="$TEST_DIR/issue-count"
+    get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-101"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    sync_issues_to_taskwarrior() { return 3; }
+
+    run main
+    [ "$status" -eq 3 ]
+    [ ! -e "$CRON_COUNT_FILE" ]
+}
+
+@test "main skips cron issue count when the fetch fails" {
+    export HOME="$TEST_DIR"
+    export CRON_COUNT_FILE="$TEST_DIR/issue-count"
+    get_linear_issues() { return 2; }
+    find_and_clean_reassigned_tasks() { :; }
+
+    run main
+    [ "$status" -eq 2 ]
+    [ ! -e "$CRON_COUNT_FILE" ]
+}
+
+@test "main succeeds when cron issue count path is unset" {
+    export HOME="$TEST_DIR"
+    unset CRON_COUNT_FILE
+    get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-101"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    sync_issues_to_taskwarrior() { :; }
+
+    run main
+    [ "$status" -eq 0 ]
+}
+
 @test "main does not complete/delete anything when the feed is empty" {
     export HOME="$TEST_DIR"
     get_linear_issues() { printf ''; return 0; }
