@@ -4,6 +4,8 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 job_bin="${REPLY_JOB_BIN:-$HOME/.claude/scripts/__reply_job.py}"
 launcher="${SLACK_LAUNCH_BIN:-$SCRIPT_DIR/__slack_launch.sh}"
+# shellcheck source=scripts/__lib_alacritty_popup.sh
+source "$SCRIPT_DIR/__lib_alacritty_popup.sh"
 
 # Find the next job whose thread has not moved since its draft.
 next_job() {
@@ -32,6 +34,13 @@ team_id() {
     printf '%s\n' "$team"
 }
 
+# Give the keyboard to the editor popup once its window exists.
+focus_editor() {
+    local window
+    window=$(timeout 5 xdotool search --sync --limit 1 --class '^reply-job$' 2>/dev/null) || return 0
+    xdotool windowactivate --sync "$window" 2>/dev/null || xdotool windowfocus "$window" 2>/dev/null || true
+}
+
 # Open the thread and wait for an editor on a private copy of the draft.
 edit_job() (
     local job=$1 channel thread label team link work before after first window
@@ -46,9 +55,12 @@ edit_job() (
     jq -jr '.draft' <<<"$job" > "$work/draft"
     before="$(stat -c '%y:%s' "$work/draft"):$(sha256sum "$work/draft" | cut -d ' ' -f1)"
     "$launcher" "$link" >/dev/null 2>&1 &
-    # The existing Pop Shell float rule matches this class and title.
-    "${REPLY_TERMINAL_BIN:-$HOME/.cargo/bin/alacritty}" --class pop-shell-example --title pop-shell-example \
-        -o 'window.startup_mode="Windowed"' -e /usr/local/bin/nvim -n -- "$work/draft" || return 0
+    # Slack raises itself when it takes the link; open the editor after that so
+    # Slack does not take the focus back.
+    sleep "${REPLY_SLACK_SETTLE:-1}"
+    focus_editor &
+    POPUP_COLUMNS="${REPLY_POPUP_COLUMNS:-110}" POPUP_LINES="${REPLY_POPUP_LINES:-24}" \
+        "${REPLY_POPUP_BIN:-alacritty_popup}" reply-job /usr/local/bin/nvim -n -- "$work/draft" || return 0
     after="$(stat -c '%y:%s' "$work/draft"):$(sha256sum "$work/draft" | cut -d ' ' -f1)"
     [[ $before != "$after" ]] || return 0
     IFS= read -r first < "$work/draft" || true

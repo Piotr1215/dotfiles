@@ -47,7 +47,7 @@ if action == 'steer': open(p, 'w').write('>> make it shorter\\nignore me\\n')
     executable(bindir / "xdotool", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$XDOS"\n[ "$1" != search ] || echo 123\n')
     executable(bindir / "notify-send", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TOAST"\n')
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "REPLY_JOB_BIN": job,
-           "SLACK_LAUNCH_BIN": launcher, "REPLY_TERMINAL_BIN": terminal, "STATE": str(state),
+           "SLACK_LAUNCH_BIN": launcher, "REPLY_POPUP_BIN": terminal, "REPLY_SLACK_SETTLE": "0", "STATE": str(state),
            "SLACK_TEAM_ID": "T123", "ACTION": action, "LAUNCH": str(tmp_path / "launch"),
            "CLIP": str(tmp_path / "clip"), "XDOS": str(tmp_path / "xdos"), "TOAST": str(tmp_path / "toast"),
            "TMPDIR": str(tmp_path)}
@@ -73,7 +73,9 @@ def test_moved_then_next_saves_to_clipboard(tmp_path):
         ['next', '--json'], ['refresh', JOB['key']]]
     assert json.loads((tmp_path / 'launch').read_text()) == ['slack://channel?team=T123&id=C1&message=1.000001&thread_ts=1.000001']
     assert (tmp_path / 'clip').read_text() == 'edited reply\nsecond line\n'
-    assert (tmp_path / 'xdos').read_text().splitlines() == ['search --class Slack', 'windowactivate 123']
+    xdos = (tmp_path / 'xdos').read_text().splitlines()
+    assert xdos[-2:] == ['search --class Slack', 'windowactivate 123']  # Slack gets the keyboard for the paste
+    assert sorted(xdos[:-2]) == ['search --sync --limit 1 --class ^reply-job$', 'windowactivate --sync 123']  # the editor got it first
     assert 'pasted to clipboard: infra' in (tmp_path / 'toast').read_text()
     assert not list(tmp_path.glob('tmp.*/draft'))
 
