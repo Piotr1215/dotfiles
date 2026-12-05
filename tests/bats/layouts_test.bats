@@ -203,7 +203,14 @@ desk_split() {
   SLACK="$1" bash -c '
     source <(sed -n "/^slack_desk_vertical()/,/^}/p" "$1")
     WA_Y=64 WA_H=2100 HALF_W=1920 MID_X=1920
-    xdotool() { [[ -n "$SLACK" ]] && echo "$SLACK"; return 0; }
+    xdotool() {
+      case "$1" in
+      search) [[ -n "$SLACK" ]] && echo "$SLACK" ;;
+      get_desktop) echo 1 ;;
+      set_desktop_for_window) echo "desktop:$2:$3" ;;
+      esac
+      return 0
+    }
     tile_left() { echo "left:$1"; }
     tile_right() { echo "right:$1"; }
     tile_place() { echo "place:$*"; }
@@ -214,19 +221,19 @@ desk_split() {
 @test "reply desk split tiles slack left and the desk right" {
   LAYOUT_DESK_WINDOW=444 run desk_split 222
   [ "$status" -eq 0 ]
-  [ "$output" = $'left:222\nright:444' ]
+  [ "$output" = $'desktop:222:1\ndesktop:444:1\nleft:222\nright:444' ]
 }
 
 @test "reply desk editing splits the right half: desk top two thirds, editor bottom third" {
   LAYOUT_DESK_WINDOW=444 LAYOUT_DESK_PLACE=split LAYOUT_EDITOR_WINDOW=555 run desk_split 222
   [ "$status" -eq 0 ]
   # 64 + 1400 = 1464 and 1400 + 700 = 2100: no gap, no overlap.
-  [ "$output" = $'left:222\nplace:444 1920 64 1920 1400\nplace:555 1920 1464 1920 700' ]
+  [ "$output" = $'desktop:222:1\ndesktop:444:1\ndesktop:555:1\nleft:222\nplace:444 1920 64 1920 1400\nplace:555 1920 1464 1920 700' ]
 }
 
 @test "reply desk split without the editor window keeps the full right half" {
   LAYOUT_DESK_WINDOW=444 LAYOUT_DESK_PLACE=split LAYOUT_EDITOR_WINDOW="" run desk_split 222
-  [ "$output" = $'left:222\nright:444' ]
+  [ "$output" = $'desktop:222:1\ndesktop:444:1\nleft:222\nright:444' ]
 }
 
 @test "reply desk split without slack moves nothing and succeeds quietly" {

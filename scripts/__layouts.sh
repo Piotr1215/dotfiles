@@ -340,10 +340,20 @@ slack_alacritty_vertical() {
 # ("and 1/3 would nvim take?", "so it looks nice and tidy?"). No Slack window
 # leaves everything where it is and says nothing; no desk window fails quietly.
 slack_desk_vertical() {
-	local slack_window desk_window="${LAYOUT_DESK_WINDOW:-}" editor_window="${LAYOUT_EDITOR_WINDOW:-}" top_h
+	local slack_window desk_window="${LAYOUT_DESK_WINDOW:-}" editor_window="${LAYOUT_EDITOR_WINDOW:-}" top_h here w
 	[[ -n "$desk_window" ]] || return 1
 	slack_window=$(xdotool search --onlyvisible --classname Slack | head -n 1)
 	[[ -n "$slack_window" ]] || return 0
+	# A window on another workspace comes to this one first: TileXid
+	# unminimizes and unmaximizes, but activating a window elsewhere would
+	# switch workspaces (Piotr, 5 Dec: "ctrl-alt-r doesn't bring slack and the
+	# gtk app together").
+	here=$(xdotool get_desktop 2>/dev/null) || here=""
+	if [[ "$here" =~ ^[0-9]+$ ]]; then
+		for w in "$slack_window" "$desk_window" $editor_window; do
+			xdotool set_desktop_for_window "$w" "$here" 2>/dev/null || true
+		done
+	fi
 	tile_left "$slack_window"
 	if [[ "${LAYOUT_DESK_PLACE:-half}" == split && -n "$editor_window" ]]; then
 		top_h=$((WA_H * 2 / 3))
