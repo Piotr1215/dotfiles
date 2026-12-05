@@ -21,8 +21,15 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(volume.verdict([None] * 5), ('unverified', 'reports no count'))
 
     def test_learning_up_to_eleven_counted_runs(self):
-        self.assertEqual(volume.verdict([3] * 11), ('learning', '11 of 12 counted runs'))
+        self.assertEqual(volume.verdict([3, 4] * 5 + [3]), ('learning', '11 of 12 counted runs'))
         self.assertEqual(volume.verdict([3, None]), ('learning', '1 of 12 counted runs'))
+
+    def test_a_count_that_never_varied_is_judged_after_five_runs(self):
+        self.assertEqual(volume.verdict([193] * 4), ('learning', '4 of 12 counted runs'))
+        self.assertEqual(volume.verdict([193] * 5), ('ok', 'saw 193, floor 96'))
+        self.assertEqual(volume.verdict([193] * 5 + [40, 30]),
+                         ('blind', 'saw 40 then 30 on its last two runs, under its floor 96 (usual 193 over 5 runs)'))
+        self.assertEqual(volume.verdict([193, 192, 193, 193, 193]), ('learning', '5 of 12 counted runs'))
 
     def test_ok_at_twelve_counted_runs(self):
         self.assertEqual(volume.verdict([10] * 12), ('ok', 'saw 10, floor 5'))
@@ -44,7 +51,7 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(volume.verdict([4] * 5 + [None] * 3),
                          ('blind', 'stopped reporting a count: its last 3 runs gave none after 5 counted runs'))
         self.assertEqual(volume.verdict([4] * 4 + [None] * 3), ('learning', '4 of 12 counted runs'))
-        self.assertEqual(volume.verdict([4] * 5 + [None] * 2), ('learning', '5 of 12 counted runs'))
+        self.assertEqual(volume.verdict([4, 5, 4, 5, 4] + [None] * 2), ('learning', '5 of 12 counted runs'))
 
     def test_nonpositive_floor_is_ok_even_if_last_two_zero(self):
         self.assertEqual(volume.verdict([0, 10] * 5 + [0, 0]),

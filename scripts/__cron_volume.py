@@ -3,7 +3,8 @@
 """Check cron input counts for missing reports and sustained drops.
 
 Jobs with no counts are unverified; three missing counts after five reports
-are blind; fewer than twelve counts are learning. For the rest, compare the
+are blind; fewer than twelve counts are learning, unless five or more never
+varied. For the rest, compare the
 last two counts with a floor from up to thirty preceding counts: the XmR
 lower limit, capped at half the median. Two counts below a positive floor are
 blind. Reminders are counted but not judged.
@@ -69,7 +70,11 @@ def verdict(rows):
         earlier = sum(type(count) is int for count in rows[:-3])
         if earlier >= 5:
             return 'blind', f'stopped reporting a count: its last 3 runs gave none after {earlier} counted runs'
-    if n < 12:
+    # A count that never varied, such as a fixed exam size, has nothing left to
+    # learn after 5 runs, which matters for weekly jobs. The latest two are
+    # left out of that test so a drop in them is judged, not learned.
+    flat = n >= 5 and len(set(numeric[:-2])) == 1
+    if n < 12 and not flat:
         return 'learning', f'{n} of 12 counted runs'
     baseline = numeric[-32:-2]
     a, b = numeric[-2:]
