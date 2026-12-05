@@ -15,11 +15,25 @@ if [ "${1:-}" != "--update" ]; then
     # filename, so map them to '-' for the cache key (matches the writer).
     cache_file="$CACHE_DIR/${session//\//-}"
     if [ -f "$cache_file" ]; then
-        cat "$cache_file"
+        line=$(cat "$cache_file")
     else
         m="work"; [[ -f /tmp/timeoff_mode ]] && m="home"
-        echo "$(date +"%a %H:%M") | $m"
+        line="$(date +"%a %H:%M") | $m"
     fi
+    # The monitor writes this compact JSON every five minutes. Read only the
+    # cached line here so status refreshes never scan the queue or call the bus.
+    backlog="${TMUX_INTAKE_STATUS:-${XDG_STATE_HOME:-$HOME/.local/state}/intake/backlog-status}"
+    if [[ -r "$backlog" ]] && IFS= read -r status <"$backlog"; then
+        if [[ "$status" =~ ^\{\"count\":([0-9]+),\"oldest_age_seconds\":([0-9]+),\"triage_present\":false, ]]; then
+            count=${BASH_REMATCH[1]} age=${BASH_REMATCH[2]}
+            if (( count > 0 )); then
+                if (( age >= 3600 )); then oldest="$((age / 3600))h"; else oldest="$((age / 60))m"; fi
+                line="G off: $count waiting, oldest $oldest | $line"
+            fi
+        fi
+        [[ "$status" != *'"stall":"yes"'* ]] || line="intake STALL | $line"
+    fi
+    printf '%s\n' "$line"
     exit 0
 fi
 
