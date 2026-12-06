@@ -112,8 +112,18 @@ gsettings set org.gnome.desktop.interface enable-animations true
 # source ~/.oh-my-zsh/plugins/tmuxinator/_ms
 source ~/.zsh/completions/*
 source ~/dev/dotfiles/scripts/__gh_cli.sh
-# Source functions and aliases
-source ~/.zsh_aliases
+# Source functions and aliases. Aliases are for Piotr's convenience, so agent
+# shells (Claude Code snapshots them into every Bash call, Codex sources this
+# file) skip them and get coreutils and real tools under their own names,
+# oh-my-zsh's ls and grep flavours included (its grep skips .git and .venv).
+# On 6 Dec 2026 `$(ls ...)` in an agent loop got eza's colored long columns,
+# one cage per word, 518M copied each. A command agents need goes on PATH as a
+# script or symlink (~/.local/bin/said, ~/.local/bin/jev), never as an alias.
+if [[ -n $CLAUDECODE || -n $CODEX_MANAGED_BY_NPM ]]; then
+    unalias ls grep egrep fgrep 2>/dev/null
+else
+    source ~/.zsh_aliases
+fi
 source ~/.zsh_functions
 source ~/.zsh_abbreviations
 source ~/.zsh_claude
