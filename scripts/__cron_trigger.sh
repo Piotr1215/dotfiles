@@ -63,7 +63,11 @@ cmd="$HOME/dev/dotfiles/scripts/__cron_run.sh${cmd}"
 # all, grep exits 1 on no match, and under `set -eo pipefail` that killed the
 # script before its first echo. A click on "run now" then opened alacritty and
 # closed it again with nothing shown, so the job silently never ran.
-env_prefix=$(grep -oE '[A-Z_][A-Z0-9_]*=[^ ]+' <<<"${line%%__cron_run.sh*}" | tr '\n' ' ' || true)
+#
+# A quoted value keeps its quotes and its spaces: cutting
+# CRON_NEEDS="mount:... tcp:..." at the space left an open quote, bash would
+# not start the command, and "run now" on the backup drill failed (6 Dec).
+env_prefix=$(grep -oE "[A-Z_][A-Z0-9_]*=(\"[^\"]*\"|'[^']*'|[^ ]+)" <<<"${line%%__cron_run.sh*}" | tr '\n' ' ' || true)
 
 status_file="${HOME}/.local/state/cron-jobs/${job}.json"
 
