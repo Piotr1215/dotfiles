@@ -1,3 +1,9 @@
+# Credential decoys must never be read by a backup.
+- /.aws/credentials.old
+- /.ssh/id_rsa_old
+- /.config/solana/id.json
+- /.electrum/wallets/default_wallet
+
 # Include these specific files/directories
 + /haruna_playlist.m3u
 + /Documents/
