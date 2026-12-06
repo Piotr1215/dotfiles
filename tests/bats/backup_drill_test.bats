@@ -169,6 +169,8 @@ PY
   [ "$status" -eq 1 ]
   [[ "$output" == *"1 .envrc missing"* && "$output" == *"$HOME/dev/missing/.envrc"* ]]
   jq -e '.layers.envrc.ok == false and (.layers.envrc.detail | contains("dev/missing/.envrc"))' "$HOME/.local/state/backup-drill/last.json"
+  # The cron dashboard shows the last line; it must name the failed layer.
+  [ "${lines[-1]}" = "SUMMARY: ran=1 ok=0 failed=envrc" ]
 }
 
 @test "missing envrc output shows the total and at most ten paths" {

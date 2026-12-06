@@ -368,6 +368,7 @@ except (OSError, ValueError):
     data = {}
 data.setdefault('layers', {})
 failed = False
+failed_names = []
 ran = 0
 for name in selected:
     start = time.monotonic()
@@ -383,6 +384,7 @@ for name in selected:
         detail = str(exc)
         ok = False
         failed = True
+        failed_names.append(name)
     seconds = round(time.monotonic() - start, 2)
     previous = data['layers'].get(name, {})
     last_run = int(time.time())
@@ -402,5 +404,8 @@ with tempfile.NamedTemporaryFile(mode='w', dir=state.parent, prefix='.drill-', d
 os.replace(f.name, state)
 if ran and not failed and os.environ.get('CRON_COUNT_FILE'):
     pathlib.Path(os.environ['CRON_COUNT_FILE']).write_text(f'{ran}\n')
+# The cron dashboard shows the last line, so name the failed layers there:
+# without it a failed drill showed the last layer's "ok" on a red row.
+print(f"SUMMARY: ran={ran} ok={ran - len(failed_names)} failed={','.join(failed_names) or 'none'}", flush=True)
 sys.exit(1 if failed else 0)
 PY
