@@ -105,3 +105,15 @@ run_ca() {
 	[[ "$output" == *"history-finder:haiku/low  Read-only history finder."* ]]
 	[[ "$output" == *"researcher:inherit/-  Web research specialist with sources."* ]]
 }
+
+@test "slack-curator starts the curator agent on the work account with its arguments" {
+	cat >"$FAKE_HOME/.claude/scripts/__claude_with_monitor.sh" <<'STUB'
+#!/bin/sh
+printf '<%s>\n' "$@" >"$STUB_LOG/launcher.args"
+printf '%s %s\n' "$AGENT_LAUNCH" "$AGENT_ACCOUNT" >"$STUB_LOG/launcher.env"
+STUB
+	run_ca slack-curator review the digest
+	[ "$status" -eq 0 ]
+	[ "$(cat "$STUB_LOG/launcher.args")" = "$(printf '<%s>\n' --agent slack-writer-curator review the digest)" ]
+	[ "$(cat "$STUB_LOG/launcher.env")" = "1 work" ]
+}

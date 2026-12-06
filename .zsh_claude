@@ -315,6 +315,15 @@ function ca() {
   "$HOME/.claude/scripts/__claude_with_monitor.sh" --agent "$pick" "$@"
 }
 
+# slack-curator: a session with the slack-writer-curator agent as its system prompt, for reviewing
+# the reply drafters' misses and tuning their fitness spec. Always the work account (its Slack,
+# Linear and Notion reads), wherever it starts: the launcher's explicit account selection, since a
+# plain CLAUDE_CONFIG_DIR is dropped outside work folders. Piotr, 6 Dec: "give me alias for
+# slack-curator that starts claude with --agent", "so it should always start with work variable".
+function slack-curator() {
+  AGENT_LAUNCH=1 AGENT_ACCOUNT=work "$HOME/.claude/scripts/__claude_with_monitor.sh" --agent slack-writer-curator "$@"
+}
+
 # True when ROWS (from _ca_rows) has an agent named NAME.
 function _ca_known() {
   print -r -- "$1" | awk -F'\t' -v n="$2" '$1 == n { found = 1 } END { exit !found }'
