@@ -35,20 +35,26 @@ const document = {title: 'Slack', activeElement: null};
 const location = {pathname: input.path};
 let focused = [];
 const els = input.boxes.map((box, i) => ({
-  closest: () => ({dataset: {channelId: box.channel, threadTs: box.thread}}),
+  closest: sel => sel.includes('flexpane') ? (box.side ? {} : null)
+    : sel.includes('message_input') ? {} : ({dataset: {channelId: box.channel, threadTs: box.thread}}),
   getClientRects: () => box.hidden ? [] : [1],
+  isContentEditable: box.live !== false,
   focus: function () { focused.push(i); document.activeElement = this; },
-  contains: function (el) { return this === el; },
+  contains: function (el) { return this === el || (el && el.parent === i); },
+  parent: box.parent === undefined ? -1 : box.parent,
   getAttribute: () => 'composer', innerText: 'existing text'
 }));
+if (input.active !== undefined) document.activeElement = els[input.active];
 document.querySelectorAll = () => els;
 const result = eval(input.expression);
 process.stdout.write(JSON.stringify({focused, result}));
 '''
 
 
-def evaluate(boxes, path="/client/T1/C1", thread="1.2", channel="C1"):
+def evaluate(boxes, path="/client/T1/C1", thread="1.2", channel="C1", active=None):
     data = {"boxes": boxes, "path": path, "expression": expression(channel, thread)}
+    if active is not None:
+        data["active"] = active
     return json.loads(subprocess.check_output(["node", "-e", NODE, json.dumps(data)], text=True))
 
 
@@ -75,13 +81,34 @@ def test_focus_top_selects_main_composer_even_with_thread_open():
     ([box(thread="2.3")], "/client/T1/C1"),
     ([box()], "/client/T1/C2"),
     ([box()], "/client/T1/C1/thread/C1-2.3"),
-    ([box(), box()], "/client/T1/C1"),
     ([box(hidden=True)], "/client/T1/C1"),
+    ([box(live=False)], "/client/T1/C1"),
 ])
 def test_focus_refuses_wrong_or_ambiguous_composer(boxes, path):
     result = evaluate(boxes, path=path)
     assert result["focused"] == []
     assert result["result"]["focused"] is False
+
+
+def test_focus_takes_the_side_pane_editor_of_several_for_the_thread():
+    """Slack can keep two editors for one thread; the old rule focused neither and left the cursor in the channel box
+    with the thread open (Piotr, 6 Dec: "it opens it but placces cursor in wrong place")."""
+    assert evaluate([box(thread=None), box(), box(side=True)])["focused"] == [2]
+    assert evaluate([box(thread=None), box(side=True), box()])["focused"] == [1]
+    result = evaluate([box(thread=None), box(), box()])
+    assert result["focused"] == [2] and result["result"]["candidates"] == 2
+    assert result["result"]["thread"] == "1.2"
+
+
+def test_focus_takes_the_innermost_of_nested_editors():
+    result = evaluate([box(thread=None), box(), box(parent=1)])
+    assert result["focused"] == [2] and result["result"]["candidates"] == 1
+
+
+def test_focus_leaves_an_already_focused_composer_alone():
+    result = evaluate([box(thread=None), box()], active=1)
+    assert result["focused"] == []
+    assert result["result"]["focused"] is True and result["result"]["thread"] == "1.2"
 
 
 def serve_at(path):
@@ -106,6 +133,7 @@ def test_socket_accepts_only_narrow_focus_request(tmp_path):
                 return json.loads(conn.makefile().readline())
         assert '"C1", "1.2"' in ask(b"focus C1 1.2")["expression"]
         assert '"C1", null' in ask(b"focus C1 top")["expression"]
+        assert ask(b"composers")["composers"]["expression"] == helper.COMPOSERS
         for request in (b"focus C1 1.2;alert(1)", b"focus C1", b"focus C1 1.2 extra", b"focus C1 x"):
             assert "error" in ask(request)
     finally:

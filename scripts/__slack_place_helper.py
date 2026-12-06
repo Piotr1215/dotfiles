@@ -9,8 +9,9 @@ can reach them. No TCP port exists.
 
 The helper serves a unix socket (mode 0600) in the app's runtime dir, which the
 host sees at the same path. "place" reads the focused composer; "focus CHANNEL
-THREAD|top" focuses the matching composer and then reads it. Focus never types,
-clicks or sends. Neither request can run arbitrary code.
+THREAD|top" focuses the matching composer and then reads it; "composers" lists
+the page's editors by place and state, never their text. Focus never types,
+clicks or sends. No request can run arbitrary code.
 
 Usage (inside the sandbox): python3 __slack_place_helper.py [slack args...]
 """
@@ -48,20 +49,52 @@ PROBE = r"""(() => {
 })()"""
 
 # Only a composer belonging to the open channel and the requested thread may
-# receive focus. Refuse ambiguous or hidden matches during Slack navigation.
+# receive focus. Every candidate already carries that channel and thread, and
+# the reply reads the focused composer back, so the desk still verifies the
+# destination. Slack nests editable nodes and can keep a second editor for the
+# same thread, which made the old "exactly one" rule focus nothing and left the
+# cursor in the channel box with the thread open (Piotr, 6 Dec: "it opens it but
+# placces cursor in wrong place"). The innermost editors count; of several, the
+# one in the side pane (the thread view), else the last on the page.
 FOCUS = r"""((channel, thread) => {
   const m = /^\/client\/([TE][A-Z0-9]+)\/([A-Z0-9]+)(?:\/thread\/([A-Z0-9]+)-([0-9]+\.[0-9]+))?\/?$/.exec(location.pathname);
+  let candidates = 0;
   if (m && m[2] === channel && (thread === null || !m[3] || (m[3] === channel && m[4] === thread))) {
-    const matches = [...document.querySelectorAll('[data-qa="message_input"] [contenteditable="true"]')]
+    let matches = [...document.querySelectorAll('[data-qa="message_input"] [contenteditable]')]
       .filter(el => {
         const box = el.closest('[data-channel-id]');
-        return box && box.dataset.channelId === channel &&
+        return el.isContentEditable && box && box.dataset.channelId === channel &&
           (box.dataset.threadTs || null) === thread && el.getClientRects().length;
       });
-    if (matches.length === 1) matches[0].focus();
+    matches = matches.filter(el => !matches.some(other => other !== el && el.contains(other)));
+    candidates = matches.length;
+    const side = matches.filter(el => el.closest('[data-qa*="flexpane"], [class*="flexpane"]'));
+    const pick = thread !== null && side.length ? side[side.length - 1] : matches[matches.length - 1];
+    if (pick && document.activeElement !== pick && !pick.contains(document.activeElement)) pick.focus();
   }
-  return PROBE_RESULT;
+  return Object.assign(PROBE_RESULT, {candidates});
 })(CHANNEL, THREAD)"""
+
+# Read only, for diagnosis: every editable node and message box on the page by
+# its place and state, never its text. "composers" answers it.
+COMPOSERS = r"""(() => [...new Set([
+    ...document.querySelectorAll('[data-qa="message_input"]'),
+    ...document.querySelectorAll('[contenteditable]'),
+  ])].slice(0, 40).map(el => {
+    const box = el.closest('[data-channel-id]');
+    return {
+      qa: el.getAttribute('data-qa'),
+      editable: el.getAttribute('contenteditable'),
+      live: !!el.isContentEditable,
+      in_input: !!el.closest('[data-qa="message_input"]'),
+      channel: box ? box.dataset.channelId || null : null,
+      thread: box ? box.dataset.threadTs || null : null,
+      side: !!el.closest('[data-qa*="flexpane"], [class*="flexpane"]'),
+      visible: el.getClientRects().length > 0,
+      active: el === document.activeElement || el.contains(document.activeElement),
+      label: el.getAttribute('aria-label'),
+    };
+  }))()"""
 
 
 class Pipe:
@@ -128,8 +161,8 @@ class Place:
                 "Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]}
         return self.sessions[target]
 
-    def read(self, channel=None, thread=None):
-        expression = PROBE
+    def read(self, channel=None, thread=None, composers=False):
+        expression = COMPOSERS if composers else PROBE
         if channel is not None:
             expression = (FOCUS.replace("PROBE_RESULT", PROBE)
                           .replace("CHANNEL", json.dumps(channel))
@@ -167,10 +200,12 @@ def serve(place):
                 req = conn.recv(256).decode(errors="replace").strip()
                 if req == "place":
                     reply = place.read()
+                elif req == "composers":
+                    reply = {"composers": place.read(composers=True)}
                 elif match := re.fullmatch(r"focus ([A-Z0-9]+) (top|[0-9]+\.[0-9]+)", req):
                     reply = place.read(*match.groups())
                 else:
-                    reply = {"error": "unknown request; use place or focus CHANNEL THREAD|top"}
+                    reply = {"error": "unknown request; use place, composers or focus CHANNEL THREAD|top"}
             except Exception as e:
                 reply = {"error": str(e)}
             try:
