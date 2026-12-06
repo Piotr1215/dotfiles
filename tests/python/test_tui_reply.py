@@ -2,6 +2,9 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import time
+
+import pytest
 
 PATH = Path(__file__).resolve().parents[2] / 'scripts/__tui_reply.py'
 spec = importlib.util.spec_from_file_location('tui_reply', PATH)
@@ -9,6 +12,10 @@ reply = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reply)
 TASK = '926280b1-b742-42af-9524-46b716abbc6b'
 DRAFT = '11f6585d-2e90-487c-b800-a119ac9a0f68'
+
+@pytest.fixture(autouse=True)
+def no_live_reply_jobs(monkeypatch, tmp_path):
+    monkeypatch.setenv('REPLY_JOB_BIN', str(tmp_path / 'missing-job-bin'))
 
 def row(uuid, *notes, tags=(), status='pending'):
     return {'uuid': uuid, 'status': status, 'tags': list(tags),
@@ -99,3 +106,92 @@ def test_missing_reply_notifies_in_interactive_mode(monkeypatch, capsys):
     assert reply.main([TASK]) == 0
     assert capsys.readouterr().out == 'No pending reply for this task.\n'
     assert calls == [['notify-send', 'No pending reply for this task.']]
+
+def stub_commands(tmp_path, monkeypatch, task, jobs):
+    (tmp_path / 'rows.json').write_text(json.dumps([task]))
+    (tmp_path / 'jobs.json').write_text(json.dumps(jobs))
+    task_bin = tmp_path / 'task'
+    job_bin = tmp_path / 'job'
+    desk_bin = tmp_path / 'desk'
+    task_bin.write_text('#!/bin/sh\ncat "$STUB_DIR/rows.json"\n')
+    job_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$STUB_DIR/job.log"\n'
+                       'cat "$STUB_DIR/jobs.json"\nexit "${JOB_EXIT:-0}"\n')
+    desk_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$STUB_DIR/desk.log"\n')
+    for path in (task_bin, job_bin, desk_bin):
+        path.chmod(0o755)
+    monkeypatch.setenv('STUB_DIR', str(tmp_path))
+    monkeypatch.setenv('TUI_TASK_COMMAND', str(task_bin))
+    monkeypatch.setenv('REPLY_JOB_BIN', str(job_bin))
+    monkeypatch.setenv('REPLY_DESK_BIN', str(desk_bin))
+    monkeypatch.delenv('JOB_EXIT', raising=False)
+    return job_bin
+
+def test_linked_thread_opens_first_job(tmp_path, monkeypatch, capsys):
+    """Piotr, 6 Dec: "key 2 opens the desk on the thread's open reply job when the task has one"."""
+    task = row(TASK, 'slack:https://slack.example/archives/C123/p1796076764160429', 'draft: old')
+    jobs = [{'key': 'first', 'channel': 'C123', 'thread': '1796076764.160429', 'state': 'drafting'},
+            {'key': 'second', 'channel': 'C123', 'thread': '1796076764.160429', 'state': 'ready'}]
+    stub_commands(tmp_path, monkeypatch, task, jobs)
+    assert reply.main([TASK, '--print']) == 0
+    assert capsys.readouterr().out == 'desk: first\n'
+    assert not (tmp_path / 'desk.log').exists()
+    assert reply.main([TASK]) == 0
+    deadline = time.monotonic() + 2
+    while (not (tmp_path / 'desk.log').exists() or
+           (tmp_path / 'desk.log').read_text() != '--key\nfirst\n') and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert (tmp_path / 'desk.log').read_text() == '--key\nfirst\n'
+    assert (tmp_path / 'job.log').read_text() == 'list\n--json\nlist\n--json\n'
+
+def test_top_job_and_target_annotation(tmp_path, monkeypatch, capsys):
+    job = {'key': 'channel-job', 'channel': 'C123', 'thread': 'top', 'state': 'ready'}
+    for prefix in ('slack:', 'target:'):
+        stub_commands(tmp_path, monkeypatch, row(TASK, prefix + 'C123/top'), [job])
+        assert reply.main([TASK, '--print']) == 0
+        assert capsys.readouterr().out == 'desk: channel-job\n'
+
+def test_prose_thread_uses_existing_reply(tmp_path, monkeypatch, capsys):
+    task = row(TASK, 'See https://slack.example/archives/C123/p1796076764160429', 'draft: hello')
+    jobs = [{'key': 'job', 'channel': 'C123', 'thread': '1796076764.160429', 'state': 'ready'}]
+    stub_commands(tmp_path, monkeypatch, task, jobs)
+    assert reply.main([TASK, '--print']) == 0
+    assert capsys.readouterr().out == f'reply: {TASK}\nopen: (no destination)\ndraft: hello\n'
+
+@pytest.mark.parametrize('failure', ['missing', 'exit', 'json', 'shape', 'timeout'])
+def test_job_list_failure_uses_existing_reply(tmp_path, monkeypatch, capsys, failure):
+    task = row(TASK, 'slack:C123/top', 'draft: hello')
+    job_bin = stub_commands(tmp_path, monkeypatch, task, [])
+    if failure == 'missing':
+        job_bin.unlink()
+    elif failure == 'exit':
+        monkeypatch.setenv('JOB_EXIT', '1')
+    elif failure == 'json':
+        (tmp_path / 'jobs.json').write_text('{')
+    elif failure == 'shape':
+        (tmp_path / 'jobs.json').write_text('{}')
+    else:
+        run = reply.subprocess.run
+        def timeout(argv, **kwargs):
+            if argv[0] == str(job_bin):
+                raise subprocess.TimeoutExpired(argv, 3)
+            return run(argv, **kwargs)
+        monkeypatch.setattr(reply.subprocess, 'run', timeout)
+    assert reply.main([TASK, '--print']) == 0
+    assert capsys.readouterr().out == f'reply: {TASK}\nopen: (no destination)\ndraft: hello\n'
+
+def test_desk_that_cannot_start_falls_back_to_the_tasks_reply(tmp_path, monkeypatch, capsys):
+    task = row(TASK, 'slack:C123/top', 'draft: hello')
+    stub_commands(tmp_path, monkeypatch, task, [{'key': 'job', 'channel': 'C123', 'thread': 'top', 'state': 'ready'}])
+    monkeypatch.setenv('REPLY_DESK_BIN', str(tmp_path / 'no-desk'))
+    monkeypatch.setattr(reply.nav, 'copy_to_clipboard', lambda text: True)
+    assert reply.main([TASK]) == 0
+    assert capsys.readouterr().out == 'hello\n'
+
+def test_notice_never_lists_jobs(tmp_path, monkeypatch, capsys):
+    task = row(TASK, 'slack:C123/top')
+    stub_commands(tmp_path, monkeypatch, task,
+                  [{'key': 'job', 'channel': 'C123', 'thread': 'top', 'state': 'ready'}])
+    assert reply.main([TASK, '--notice']) == 0
+    assert capsys.readouterr().out == ''
+    assert not (tmp_path / 'job.log').exists()
+    assert not (tmp_path / 'desk.log').exists()
