@@ -1,6 +1,8 @@
 # Every agent on the agents bus, in every group, active and dormant, with its status (~/.claude/scripts/__agents_roster.py).
 # Reply drafters show in group drafters while they draft. Piotr, 6 Dec: "so I need new one called agents", "showing all agents
-# in all groups (dormant or active)". Takes the place of the claude-cockpit session removed in 980c7631.
+# in all groups (dormant or active)". The second pane is the reply jobs, one line per open job and the ledger's latest changes,
+# redrawn by inotify with no model and no polling (Piotr, 6 Dec: "I might think ok an interesting thread I need a drafter ;; msg and
+# in the background something is already drafting"). Takes the place of the claude-cockpit session removed in 980c7631.
 name: agents
 root: ~/.claude
 on_project_start:
@@ -9,5 +11,10 @@ on_project_start:
 
 windows:
   - agents:
+      # The intake graph of the Slack class on the left (Piotr, 7 Dec: "the visualizer should be on the left"), the reply jobs
+      # top right, the roster under them.
+      layout: main-vertical
       panes:
+        - intake rules map events-slack --follow
+        - python3 ~/.claude/scripts/__reply_trace.py jobs --follow
         - python3 ~/.claude/scripts/__agents_roster.py --watch
