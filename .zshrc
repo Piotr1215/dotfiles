@@ -121,11 +121,7 @@ source ~/dev/dotfiles/scripts/__gh_cli.sh
 # script or symlink (~/.local/bin/said, ~/.local/bin/jev), never as an alias.
 if [[ -n $CLAUDECODE || -n $CODEX_MANAGED_BY_NPM ]]; then
     unalias ls grep egrep fgrep 2>/dev/null
-    # Agents must be able to trust a search result. rg reads ~/.ripgreprc
-    # (--hidden, skip .git); fd has no config file, so without this plain fd
-    # missed every dot-path (.zshrc, .claude/) and said a file did not exist.
-    # Same rules as rg; --no-hidden or `command fd` opts out.
-    fd() { command fd --hidden --exclude .git "$@"; }
+    # The agent fd function lives in .zshenv: Codex shells never read this file.
 else
     source ~/.zsh_aliases
 fi

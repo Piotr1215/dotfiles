@@ -8,5 +8,15 @@ skip_global_compinit=1
 export EDITOR=nvim
 export VISUAL=nvim
 
+# Agents must be able to trust a search result. rg reads ~/.ripgreprc
+# (--hidden, skip .git); fd has no config file, so plain fd missed every
+# dot-path (.zshrc, .claude/) and agents concluded files did not exist. This
+# lives here, not .zshrc, because Codex runs commands in a non-login,
+# non-interactive zsh that reads only .zshenv (measured 6 Dec 2026).
+# Piotr's own shells keep his fd alias. `fd --no-hidden` or `command fd` opts out.
+if [[ -n $CLAUDECODE || -n $CODEX_MANAGED_BY_NPM ]]; then
+    fd() { command fd --hidden --exclude .git "$@"; }
+fi
+
 if [ -e /home/decoder/.nix-profile/etc/profile.d/nix.sh ]; then . /home/decoder/.nix-profile/etc/profile.d/nix.sh; fi # added by Nix installer
 . "$HOME/.cargo/env"
