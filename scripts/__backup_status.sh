@@ -74,7 +74,7 @@ except ValueError:
 cron_state = pathlib.Path(os.getenv('CRON_STATE_DIR', str(state_dir / 'cron-jobs')))
 sync_lines = read(cron_state / '__task_sync.log').splitlines()
 sync_time = max((stamp(line) for line in sync_lines if re.match(
-    r'^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] \[INFO\] run end: exit=0 state=no-hit duration=\d+s$', line)), default=0)
+    r'^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] \[INFO\] run end: exit=0 state=no-hit duration=\d+s( |$)', line)), default=0)
 system_lines = read(os.getenv('SYSTEM_BACKUP_LOG', str(state_dir / 'cron-jobs/system-backup-rsync.log'))).splitlines()
 system_good = [stamp(line) for line in system_lines if 'SUMMARY: backup complete in' in line]
 system_bad = [stamp(line) for line in system_lines if 'SUMMARY: backup FAILED' in line or 'SUMMARY: backup aborted' in line]

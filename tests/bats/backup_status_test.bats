@@ -8,7 +8,7 @@ setup() {
   mkdir -p "$HOME/.local/state/cron-jobs" "$HOME/.local/state/backup-drill" "$BACKUP_ROOT/taskwarrior-mirror" "$BATS_TEST_TMPDIR/bin"
   date +%s > "$HOME/.local/state/backup-last-success"
   date +%s > "$BACKUP_ROOT/taskwarrior-mirror/.dirs-ok-at"
-  printf '[%s] [INFO] run end: exit=0 state=no-hit duration=1s\n' "$(date '+%F %T')" > "$HOME/.local/state/cron-jobs/__task_sync.log"
+  printf '[%s] [INFO] run end: exit=0 state=no-hit duration=1s count=none\n' "$(date '+%F %T')" > "$HOME/.local/state/cron-jobs/__task_sync.log"
   printf '[%s] [INFO] Backup completed in 1s\n' "$(date '+%F %T')" > "$HOME/backup.log"
   printf '[%s] [INFO] SUMMARY: backup complete in 1s\n' "$(date '+%F %T')" > "$HOME/.local/state/cron-jobs/system-backup-rsync.log"
   cat > "$BATS_TEST_TMPDIR/bin/restic" <<'STUB'
@@ -65,8 +65,8 @@ layer_state() {
   [ "$status" -eq 0 ]
   grep -Fx 'backup_layer_ok{layer="task-files"} 1' "$BATS_TEST_TMPDIR/metrics.prom"
   grep -Fx 'backup_layer_ok{layer="task-sync"} 1' "$BATS_TEST_TMPDIR/metrics.prom"
-  printf '[2000-01-01 00:00:00] [INFO] run end: exit=0 state=no-hit duration=1s\n' > "$HOME/.local/state/cron-jobs/__task_sync.log"
-  printf '[%s] [ERROR] run end: exit=1 state=error duration=1s\n' "$(date '+%F %T')" >> "$HOME/.local/state/cron-jobs/__task_sync.log"
+  printf '[2000-01-01 00:00:00] [INFO] run end: exit=0 state=no-hit duration=1s count=none\n' > "$HOME/.local/state/cron-jobs/__task_sync.log"
+  printf '[%s] [ERROR] run end: exit=1 state=error duration=1s count=none\n' "$(date '+%F %T')" >> "$HOME/.local/state/cron-jobs/__task_sync.log"
   run "$STATUS_SCRIPT" --prom "$BATS_TEST_TMPDIR/metrics.prom"
   [ "$status" -eq 0 ]
   grep -Fx 'backup_layer_ok{layer="task-files"} 1' "$BATS_TEST_TMPDIR/metrics.prom"

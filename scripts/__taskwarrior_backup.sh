@@ -181,10 +181,12 @@ mark_ok() {
 
 # The cron wrapper appends an end line only after the task command exits.
 # Its JSON state holds only the latest run, so a failure would erase the time
-# of the previous success. Read only the wrapper's success timestamp.
+# of the previous success. Read only the wrapper's success timestamp. The
+# line may gain fields after duration (count= since ff1ec624), so do not
+# anchor at its end.
 last_sync() {
 	local stamp
-	stamp=$(sed -nE 's/^\[([^]]+)\] \[INFO\] run end: exit=0 state=no-hit duration=[0-9]+s$/\1/p' "$SYNC_LOG" 2>/dev/null | tail -n 1 || true)
+	stamp=$(sed -nE 's/^\[([^]]+)\] \[INFO\] run end: exit=0 state=no-hit duration=[0-9]+s( .*)?$/\1/p' "$SYNC_LOG" 2>/dev/null | tail -n 1 || true)
 	if [[ -n "$stamp" ]]; then
 		date -d "$stamp" +%s 2>/dev/null || echo 0
 	else

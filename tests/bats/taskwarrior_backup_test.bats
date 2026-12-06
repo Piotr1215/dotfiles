@@ -32,7 +32,7 @@ setup() {
 
 # A real wrapper end line, without including job output in the freshness signal.
 fake_sync() {
-	printf '[%s] [INFO] run end: exit=0 state=no-hit duration=1s\n' "$1" >"$CRON_STATE_DIR/__task_sync.log"
+	printf '[%s] [INFO] run end: exit=0 state=no-hit duration=1s count=none\n' "$1" >"$CRON_STATE_DIR/__task_sync.log"
 }
 
 make_tasks() { : >"$1"; }
@@ -127,7 +127,7 @@ fake_restic() {
 @test "failed sync after a success does not refresh the success timestamp or expose output" {
 	bash "$SCRIPT" mirror
 	fake_sync "$(date -d '-20 minutes' '+%F %T')"
-	printf '[%s] [ERROR] run end: exit=1 state=error duration=1s\n    secret-marker\n' "$(date '+%F %T')" >>"$CRON_STATE_DIR/__task_sync.log"
+	printf '[%s] [ERROR] run end: exit=1 state=error duration=1s count=none\n    secret-marker\n' "$(date '+%F %T')" >>"$CRON_STATE_DIR/__task_sync.log"
 	fake_restic "$(date -Iseconds)"
 	run bash "$SCRIPT" check
 	[ "$status" -eq 2 ]
