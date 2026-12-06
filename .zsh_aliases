@@ -35,7 +35,13 @@ alias -s html='xdg-open'
 
 # Directories and files
 alias la='/usr/bin/ls'
-alias ls='eza --color=always --long --all --header --icons --git'
+# Agent shells get plain ls. Claude Code snapshots these aliases into every
+# Bash call, and `$(ls ...)` there split eza's colored long columns into words:
+# on 6 Dec a test loop started a 518M cage copy per word (sysadmin measured
+# 235-346 MB/s of writes). Piotr, 6 Dec: "drop the alias".
+if [[ -z $CLAUDECODE && -z $CODEX_MANAGED_BY_NPM ]]; then
+    alias ls='eza --color=always --long --all --header --icons --git'
+fi
 alias lsa='eza --color=always --long --all --sort=age --reverse --header --icons'
 alias lsf='fd --max-depth=1 --type=file'
 alias lst='eza --tree --level=2 --icons --color=always --git'
