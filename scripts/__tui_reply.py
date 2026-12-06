@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -58,6 +59,42 @@ def find_job(task):
             return key
     return None
 
+THREAD_LINK = re.compile(r'/archives/([CDG][A-Z0-9]+)/p(\d{10})(\d{6})(?:\S*?[?&]thread_ts=(\d{10}\.\d{6}))?')
+THREAD_REF = re.compile(r'^(?:slack|target):\s*(?:slack:)?([CDG][A-Z0-9]+)/(\d{10}\.\d{6}|top)\b')
+CONTEXT_SKIP = ('slack:', 'target:', 'link:', 'intake:', 'trace:', 'reply-sent:', 'linear', 'tab:')
+
+def task_thread(task):
+    """The Slack thread the task's newest slack: or target: note names, as (channel, thread ts or 'top'), else None."""
+    notes = sorted(task.get('annotations') or [], key=lambda a: str(a.get('entry', '')), reverse=True)
+    for note in notes:
+        text = str(note.get('description', '')).strip()
+        if not text.startswith(('slack:', 'target:')):
+            continue
+        link = THREAD_LINK.search(text)
+        if link:
+            return link[1], link[4] or f'{link[2]}.{link[3]}'
+        ref = THREAD_REF.match(text)
+        if ref:
+            return ref[1], ref[2]
+    return None
+
+def start_job(task, thread):
+    """Open a reply job on the task's thread and return its key, or None when the job tool fails.
+    Piotr, 6 Dec: "can hitting 2 on no reply create one?". The drafter reads the thread; the steer says which task it serves."""
+    job_bin = os.environ.get('REPLY_JOB_BIN', str(Path.home() / '.claude/scripts/__reply_job.py'))
+    title = str(task.get('description', '')).strip()
+    notes = [str(a.get('description', '')).strip()[:300]
+             for a in sorted(task.get('annotations') or [], key=lambda a: str(a.get('entry', '')))
+             if not str(a.get('description', '')).strip().lower().startswith(CONTEXT_SKIP)][-3:]
+    words = f"Reply here for task {task.get('uuid', '')[:8]}: {title}" + (". Notes: " + ' | '.join(notes) if notes else '')
+    try:
+        result = subprocess.run([job_bin, 'open', '--ch', thread[0], '--thread', thread[1], '--label', title[:60], '--words', words],
+                                capture_output=True, text=True, check=True, timeout=15)
+        key = json.loads(result.stdout).get('key')
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    return key if isinstance(key, str) and key else None
+
 def open_desk(key):
     """Raise the reply desk on the job; False when it cannot start, so key 2 falls back to the task's own reply."""
     desk_bin = os.environ.get('REPLY_DESK_BIN', str(Path.home() / '.claude/scripts/__reply_desk.py'))
@@ -92,6 +129,14 @@ def main(args):
     if key and open_desk(key):
         return 0
     reply = find_reply(selected, rows) if selected else None
+    thread = task_thread(selected) if selected and not reply and not notice else None
+    if thread and dry:
+        print(f'new job: {thread[0]}/{thread[1]}')
+        return 0
+    if thread:
+        key = start_job(selected, thread)
+        if key and open_desk(key):
+            return 0
     if not reply:
         if not notice:
             print('No pending reply for this task.')

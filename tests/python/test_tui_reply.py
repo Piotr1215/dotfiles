@@ -195,3 +195,32 @@ def test_notice_never_lists_jobs(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out == ''
     assert not (tmp_path / 'job.log').exists()
     assert not (tmp_path / 'desk.log').exists()
+
+def test_task_thread_reads_the_newest_tie_note():
+    task = {'annotations': [
+        {'entry': '20261206T090000Z', 'description': 'target: slack:C111/top'},
+        {'entry': '20261206T100000Z', 'description': 'slack: https://x.slack.com/archives/C222/p1796076764160429?thread_ts=1796070000.000100&cid=C222'},
+        {'entry': '20261206T110000Z', 'description': 'see https://x.slack.com/archives/C333/p1796076764160429'}]}
+    assert reply.task_thread(task) == ('C222', '1796070000.000100')
+    assert reply.task_thread({'annotations': task['annotations'][:1]}) == ('C111', 'top')
+    assert reply.task_thread({'annotations': [{'description': 'slack:https://x/archives/D9/p1796076764160429'}]}) == ('D9', '1796076764.160429')
+    assert reply.task_thread({'annotations': task['annotations'][2:]}) is None
+
+def test_key_two_without_a_job_opens_one_for_the_tasks_thread(tmp_path, monkeypatch, capsys):
+    """Piotr, 6 Dec: "can hitting 2 on no reply create one?"."""
+    task = row(TASK, 'brief: move the key to the vault', 'slack: https://x.slack.com/archives/C123/p1796076764160429')
+    task['description'] = 'Move the key'
+    job_bin = stub_commands(tmp_path, monkeypatch, task, [])
+    job_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$STUB_DIR/job.log"\n'
+                       'if [ "$1" = open ]; then echo \'{"state":"ok","key":"C123-1796076764.160429","action":"opened"}\'; else echo "[]"; fi\n')
+    assert reply.main([TASK, '--print']) == 0
+    assert capsys.readouterr().out == 'new job: C123/1796076764.160429\n'
+    assert (tmp_path / 'job.log').read_text() == 'list\n--json\n'
+    assert reply.main([TASK]) == 0
+    deadline = time.monotonic() + 2
+    while not (tmp_path / 'desk.log').exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert (tmp_path / 'desk.log').read_text() == '--key\nC123-1796076764.160429\n'
+    opened = (tmp_path / 'job.log').read_text().split('list\n--json\n')[-1].splitlines()
+    assert opened == ['open', '--ch', 'C123', '--thread', '1796076764.160429', '--label', 'Move the key', '--words',
+                      'Reply here for task 926280b1: Move the key. Notes: brief: move the key to the vault']
