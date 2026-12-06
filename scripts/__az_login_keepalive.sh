@@ -6,7 +6,8 @@
 # has expired due to inactivity ... inactive for 12:00:00", which forces a new
 # interactive `az login`. AADSTS700082 is the inactivity code; a Conditional
 # Access sign-in frequency would have been AADSTS70043. So using the token often
-# enough keeps the session alive.
+# enough keeps the session alive, but only while serval runs: on 6 Dec 2026 it
+# died again after a night off longer than the tenant's 12-hour idle limit.
 #
 # The CLI's ARM access token lives about 75 minutes, so a run every 4 hours
 # always finds it expired and redeems the refresh token, which resets the idle
@@ -35,8 +36,22 @@ first_error_line() {
 		grep -v -e '^[[:space:]]*$' | head -n 1 | cut -c1-200
 }
 
+# idle_detail turns Entra's idle-expiry text into ", unused since <time> for
+# over <limit>, longer than serval stayed on;" so the failure record says why
+# the timer could not save it: a token is only refreshed while serval runs, and
+# a night off past the tenant's idle limit (12 hours) kills it. Prints nothing
+# when the text carries no issue time.
+idle_detail() {
+	local issued limit
+	issued="$(grep -oE 'issued on [0-9T:-]+' <<<"$1" | head -n 1 | cut -c11- || true)"
+	limit="$(grep -oE 'inactive for [0-9.:]+' <<<"$1" | head -n 1 | cut -c14- || true)"
+	[[ -n $issued ]] || return 0
+	limit="${limit%.}"
+	printf ', unused since %sZ for over %s, longer than serval stayed on;' "$issued" "${limit:-the idle limit}"
+}
+
 main() {
-	local out err rc code err_file
+	local out err rc code err_file detail
 
 	if ! command -v "$AZ_BIN" >/dev/null 2>&1; then
 		say "skip: az not found on PATH"
@@ -69,7 +84,8 @@ main() {
 
 	code="$(grep -oE 'AADSTS[0-9]+' <<<"$err" | head -n 1 || true)"
 	if [[ -n $code ]] || grep -qiE 'az login|interaction_required|invalid_grant' <<<"$err"; then
-		say "fail: login expired${code:+ ($code)}, run: az login --tenant $TENANT"
+		detail="$(idle_detail "$err")"
+		say "fail: login expired${code:+ ($code)}${detail:-,} run: az login --tenant $TENANT"
 		return 1
 	fi
 	say "fail: az exit $rc: $(first_error_line "$err")"

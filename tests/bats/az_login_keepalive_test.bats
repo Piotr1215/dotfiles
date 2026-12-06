@@ -82,6 +82,15 @@ EOF
     [[ "$output" == "fail: login expired (AADSTS700082), run: az login --tenant f1e389fd-172f-4426-9f75-88ebdaffac4a" ]]
 }
 
+@test "an idle expiry names when the token was last used and the idle limit" {
+    # Entra's real text on 6 Dec 2026, after serval was off overnight: the timer
+    # cannot refresh a token while the machine is down.
+    export AZ_RC=1 AZ_STDERR='ERROR: AADSTS700082: The refresh token has expired due to inactivity. The token was issued on 2026-12-05T19:09:19.4146495Z and was inactive for 12:00:00. Trace ID: 9f17'
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "fail: login expired (AADSTS700082), unused since 2026-12-05T19:09:19Z for over 12:00:00, longer than serval stayed on; run: az login --tenant f1e389fd-172f-4426-9f75-88ebdaffac4a" ]]
+}
+
 @test "any other az error fails with its first line, redacting a JWT" {
     export AZ_RC=2 AZ_STDERR=$'\nERROR: unexpected eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.sig here\nmore'
     run "$SCRIPT"
