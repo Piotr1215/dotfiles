@@ -22,15 +22,10 @@ if [ "${1:-}" != "--update" ]; then
     fi
     # The monitor writes this compact JSON every five minutes. Read only the
     # cached line here so status refreshes never scan the queue or call the bus.
+    # Only a stall shows: Piotr, 6 Dec, on the Gordon backlog count: "I know
+    # gordon is off and 9 waiting and x olders't don't tel lme anyting useful".
     backlog="${TMUX_INTAKE_STATUS:-${XDG_STATE_HOME:-$HOME/.local/state}/intake/backlog-status}"
     if [[ -r "$backlog" ]] && IFS= read -r status <"$backlog"; then
-        if [[ "$status" =~ ^\{\"count\":([0-9]+),\"oldest_age_seconds\":([0-9]+),\"triage_present\":false, ]]; then
-            count=${BASH_REMATCH[1]} age=${BASH_REMATCH[2]}
-            if (( count > 0 )); then
-                if (( age >= 3600 )); then oldest="$((age / 3600))h"; else oldest="$((age / 60))m"; fi
-                line="G off: $count waiting, oldest $oldest | $line"
-            fi
-        fi
         [[ "$status" != *'"stall":"yes"'* ]] || line="intake STALL | $line"
     fi
     printf '%s\n' "$line"

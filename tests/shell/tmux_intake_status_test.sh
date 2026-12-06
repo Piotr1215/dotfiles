@@ -9,7 +9,7 @@ printf 'headline\n' > "$tmp/cache/session"
 export PATH="$tmp/bin:$PATH" TMUX_TASK_CACHE_DIR="$tmp/cache" TMUX_INTAKE_STATUS="$tmp/status"
 script="$HOME/dev/dotfiles/scripts/__tmux_active_task.sh"
 printf '%s\n' '{"count":2,"oldest_age_seconds":10800,"triage_present":false,"stall":"no"}' > "$tmp/status"
-[[ $(bash "$script") == 'G off: 2 waiting, oldest 3h | headline' ]]
+[[ $(bash "$script") == headline ]]
 printf '%s\n' '{"count":2,"oldest_age_seconds":10800,"triage_present":true,"stall":"no"}' > "$tmp/status"
 [[ $(bash "$script") == headline ]]
 printf '%s\n' '{"count":0,"oldest_age_seconds":null,"triage_present":false,"stall":"no"}' > "$tmp/status"
