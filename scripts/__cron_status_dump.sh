@@ -31,7 +31,9 @@ human_age() {
 state_glyph() {
     case "$1" in
         no-hit) echo "🟢" ;;
-        hit) echo "🟢" ;;
+        # Ran clean and found something: a watchdog alarm lands here, so it
+        # must not read as green. The star matches the widget's N★ badge.
+        hit) echo "🌟" ;;
         error) echo "🔴" ;;
         # Amber, alongside stale, and pointedly not red. Red means the last run
         # failed and wants diagnosing; interrupted means something took the
