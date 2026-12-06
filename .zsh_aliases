@@ -122,7 +122,7 @@ alias chrome='google-chrome-stable'
 alias home='nohup flatpak run io.gitlab.librewolf-community > /dev/null 2>&1 &'
 alias lg='lazygit'
 alias lvim='nvim -c "normal '\''0"'
-alias lzd='docker run --rm -it -v "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock:/var/run/docker.sock" -v /config/lazydocker:/.config/jesseduffield/lazydocker lazyteam/lazydocker'
+alias lzd='docker run --rm -it -v "$(docker context inspect --format "{{.Endpoints.docker.Host}}" | sed "s#^unix://##"):/var/run/docker.sock" -v /config/lazydocker:/.config/jesseduffield/lazydocker lazyteam/lazydocker'
 alias relog="DISPLAY=:0 gnome-session-quit --force"
 alias rest='shutdown now'
 alias rm='rm -v'
