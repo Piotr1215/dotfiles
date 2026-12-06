@@ -27,7 +27,9 @@ days="${NEXT_BLOG_DAYS:-30}"
 posts="${NEXT_BLOG_POSTS:-$HOME/dev/cloudrumble/blog}"
 feedback="${NEXT_BLOG_FEEDBACK:-${XDG_DATA_HOME:-$HOME/.local/share}/next-blog/medium.tsv}"
 IFS=: read -ra roots <<<"${NEXT_BLOG_ROOTS:-$HOME/dev:$HOME/.claude}"
-me="$(git config --global user.email || true)"
+# Me by name: my commits carry several emails (gmail, noreply, work), and the
+# identity lives in an included file, which --global alone does not read.
+me="$(git config --global --includes user.name || true)"
 blog="CloudRumble is a developer blog: hands-on posts about terminal workflows, Neovim, tmux, Kubernetes, homelab and local AI tooling that a reader can follow and reproduce."
 # NAME, the answer that counts, QUESTION; each is asked with context_of NAME.
 questions=(
@@ -49,7 +51,7 @@ active_repos() {
 		fi
 	done | while read -r repo; do
 		[[ "$(realpath "$repo")" == "$(realpath "$posts/.." 2>/dev/null)" ]] && continue
-		if [[ -n "$(git -C "$repo" log -1 --since="$days days ago" --author="$me" --format=%h 2>/dev/null)" ]]; then
+		if [[ -n "$(git -C "$repo" log -1 --since="$days days ago" --author="^$me <" --format=%h 2>/dev/null)" ]]; then
 			echo "$repo"
 		fi
 	done
@@ -62,7 +64,7 @@ candidates() {
 		jq -cn --arg name "$(basename "$repo")" --arg text "$(
 			echo "Project: $(basename "$repo")"
 			echo "Recent commits:"
-			git -C "$repo" log --since="$days days ago" -n 20 --author="$me" --format='- %s'
+			git -C "$repo" log --since="$days days ago" -n 20 --author="^$me <" --format='- %s'
 		)" '{name: $name, text: $text}'
 	done
 }

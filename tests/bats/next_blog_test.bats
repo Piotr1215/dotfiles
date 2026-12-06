@@ -62,10 +62,11 @@ STUB
 }
 
 # A repo at $1 with one commit by $2 (default me@example.com), $3 days ago.
+# The author name is the email's local part, so someone@ is not me.
 repo() {
-  local when="@$(($(date +%s) - ${3:-0} * 86400)) +0000"
+  local when="@$(($(date +%s) - ${3:-0} * 86400)) +0000" email="${2:-me@example.com}"
   git init -q "$1"
-  GIT_AUTHOR_EMAIL="${2:-me@example.com}" GIT_COMMITTER_DATE="$when" GIT_AUTHOR_DATE="$when" \
+  GIT_AUTHOR_EMAIL="$email" GIT_AUTHOR_NAME="${email%%@*}" GIT_COMMITTER_DATE="$when" GIT_AUTHOR_DATE="$when" \
     git -C "$1" commit -q --allow-empty -m "feat: work in $(basename "$1")"
 }
 
@@ -84,6 +85,17 @@ rows() {
   [ "$status" -eq 0 ]
   [ "$(jq -sc 'map(.name) | sort | unique' <<<"$output")" = '["alpha","solo"]' ]
   [ "$(jq -sr '.[0].text' <<<"$output")" = $'Project: alpha\nRecent commits:\n- feat: work in alpha' ]
+}
+
+@test "my commits count under every email of mine, with the identity in an included file" {
+  printf '[user]\n\temail = me@users.noreply.example.com\n\tname = me\n' >"$T/personal"
+  printf '[include]\n\tpath = %s\n' "$T/personal" >"$GIT_CONFIG_GLOBAL"
+  repo "$T/dev/alpha" me@users.noreply.example.com
+  repo "$T/dev/beta" me@gmail.example.com
+  repo "$T/dev/theirs" someone@example.com
+  run "$SCRIPT" candidates
+  [ "$status" -eq 0 ]
+  [ "$(jq -sc 'map(.name) | sort' <<<"$output")" = '["alpha","beta"]' ]
 }
 
 @test "DAYS reaches the candidates command" {
