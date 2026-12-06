@@ -32,12 +32,14 @@ PROJECT_VIEW_LINEAR_URL, PROJECT_VIEW_STATE (~/.local/state/project-view).
 import argparse
 import json
 import os
+import random
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -637,14 +639,25 @@ def read_attached_prs(refs):
     return prs, unavailable
 
 
+TASK_LOCK_RETRIES = 5
+
+
 def task_json(*args):
-    """Export tasks through Taskwarrior with no context and no hooks."""
-    result = subprocess.run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off", "rc.verbose=nothing",
-                             "rc.confirmation=off", *args, "export"],
-                            capture_output=True, text=True, timeout=60, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(f"task export failed: {result.stderr.strip()}")
-    return json.loads(result.stdout or "[]")
+    """Export tasks through Taskwarrior with no context and no hooks.
+
+    A concurrent Taskwarrior writer holds the SQLite lock for moments; on 6 Dec
+    one such moment failed project-page.service outright ("database is locked").
+    Retry only that error, with jitter, as __github_issue_sync.sh does."""
+    for attempt in range(TASK_LOCK_RETRIES + 1):
+        result = subprocess.run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off", "rc.verbose=nothing",
+                                 "rc.confirmation=off", *args, "export"],
+                                capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode == 0:
+            return json.loads(result.stdout or "[]")
+        if attempt == TASK_LOCK_RETRIES or "database is locked" not in result.stderr.lower():
+            break
+        time.sleep(0.1 + random.random() * 0.2 * (attempt + 1))
+    raise RuntimeError(f"task export failed: {result.stderr.strip()}")
 
 
 # Rows ------------------------------------------------------------------------

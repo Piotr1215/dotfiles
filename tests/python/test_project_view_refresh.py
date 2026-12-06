@@ -113,6 +113,26 @@ class LinearStatusTests(unittest.TestCase):
             pv.apply_statuses(pv.status_plan(snapshot, [task]))
             self.assertIn("-backlog", run.call_args.args[0])
 
+    def test_task_export_retries_a_locked_database_only(self):
+        locked = subprocess.CompletedProcess([], 1, "", "database is locked: Error code 5: The database file is locked")
+        done = subprocess.CompletedProcess([], 0, '[{"uuid": "u1"}]', "")
+        with mock.patch.object(pv.subprocess, "run", side_effect=[locked, locked, done]) as run, \
+                mock.patch.object(pv.time, "sleep") as sleep:
+            self.assertEqual(pv.task_json("status:pending"), [{"uuid": "u1"}])
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        other = subprocess.CompletedProcess([], 2, "", "Unknown filter")
+        with mock.patch.object(pv.subprocess, "run", side_effect=[other]) as run, \
+                mock.patch.object(pv.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Unknown filter"):
+                pv.task_json("status:pending")
+        self.assertEqual(run.call_count, 1)
+        with mock.patch.object(pv.subprocess, "run", return_value=locked) as run, \
+                mock.patch.object(pv.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "database is locked"):
+                pv.task_json("status:pending")
+        self.assertEqual(run.call_count, pv.TASK_LOCK_RETRIES + 1)
+
     def test_exact_linear_ids_are_fetched_for_regular_tasks(self):
         self.assertEqual(pv.referenced_identifiers([{"linear_issue_id": "DEVOPS-1688", "tags": ["work"]}]), {"DEVOPS-1688"})
 
