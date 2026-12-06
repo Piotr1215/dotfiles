@@ -8,7 +8,7 @@ export DRILL_SCRATCH="$T"
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-/mnt/nas-backup/secure-store}"
 export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$HOME/.config/restic/password}"
 python3 - "$@" <<'PY'
-import datetime, json, os, pathlib, random, re, shutil, sqlite3, stat, subprocess, sys, time
+import datetime, fnmatch, json, os, pathlib, random, re, shutil, sqlite3, stat, subprocess, sys, time
 
 home = pathlib.Path(os.environ['HOME'])
 nas = pathlib.Path(os.getenv('BACKUP_ROOT', '/mnt/nas-backup'))
@@ -183,14 +183,25 @@ def envrc_check():
             if node.get('type') == 'file' and node.get('name') == '.envrc':
                 copies[node['path']] = (node['size'], node['mtime'])
 
+    # Never enter trees whose copies are skipped below anyway: walking agent
+    # worktrees and caches grew to over 300s and timed the layer out (6 Dec).
+    # fd globs; a pattern with a slash is anchored at home.
+    prune = ['node_modules', 'vendor', '.cache', '*worktree*', '.cargo/registry', 'go/pkg/mod']
     if shutil.which('fd'):
-        output = run('fd', '-H', '-I', '-t', 'f', '-g', '.envrc', '--print0', str(home))
+        excludes = [arg for pattern in prune for arg in ('-E', pattern)]
+        output = run('fd', '-H', '-I', '-t', 'f', '-g', '.envrc', '--print0', *excludes, str(home))
         paths = (pathlib.Path(os.fsdecode(p)) for p in output.split(b'\0') if p)
     else:
         def walk_error(error):
             raise error
-        paths = (pathlib.Path(root) / '.envrc' for root, _, files in os.walk(home, followlinks=False, onerror=walk_error)
-                 if '.envrc' in files)
+        def walk_paths():
+            for root, dirs, files in os.walk(home, followlinks=False, onerror=walk_error):
+                rel = pathlib.Path(root).relative_to(home)
+                dirs[:] = [d for d in dirs if not any(
+                    fnmatch.fnmatch(str(rel / d) if '/' in p else d, p) for p in prune)]
+                if '.envrc' in files:
+                    yield pathlib.Path(root) / '.envrc'
+        paths = walk_paths()
     found = covered = 0
     skipped = {'worktree': 0, 'third-party': 0, 'newer': 0}
     missing, mismatched = [], []

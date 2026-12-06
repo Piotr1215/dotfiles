@@ -182,7 +182,7 @@ PY
   [[ "$output" != *"$HOME/dev/repo10/.envrc"* && "$output" != *"$HOME/dev/repo11/.envrc"* ]]
 }
 
-@test "worktrees and third-party copies are counted and skipped" {
+@test "worktree and third-party trees are never walked, nested registries are still skipped" {
   envrc_file '.task-worktrees/task/.envrc' skipped
   envrc_file 'dev/repo-worktrees/branch/.envrc' skipped
   envrc_file 'dev/repo/node_modules/pkg/.envrc' skipped
@@ -190,12 +190,35 @@ PY
   envrc_file '.cache/pkg/.envrc' skipped
   envrc_file '.cargo/registry/src/pkg/.envrc' skipped
   envrc_file 'go/pkg/mod/pkg/.envrc' skipped
+  # The anchored prunes stop at home; a registry deeper down is walked and skipped.
+  envrc_file 'dev/tool/.cargo/registry/src/pkg/.envrc' skipped
   envrc_snapshots
   envrc_listing explicit
   envrc_listing home
   run "$DRILL_SCRIPT" --layer envrc
   [ "$status" -eq 0 ]
-  [[ "$output" == *"7 .envrc found; 0 in the latest run's snapshots; skipped 2 worktree, 5 third-party, 0 newer than the run"* ]]
+  [[ "$output" == *"1 .envrc found; 0 in the latest run's snapshots; skipped 0 worktree, 1 third-party, 0 newer than the run"* ]]
+  if [[ -n "$test_fd" ]]; then
+    [[ "$(cat "$BATS_TEST_TMPDIR/fd-calls")" == *"-E node_modules -E vendor -E .cache -E *worktree* -E .cargo/registry -E go/pkg/mod $HOME" ]]
+  fi
+}
+
+@test "the walk prunes the same trees without fd" {
+  envrc_file '.task-worktrees/task/.envrc' skipped
+  envrc_file 'dev/repo/node_modules/pkg/.envrc' skipped
+  envrc_file 'go/pkg/mod/pkg/.envrc' skipped
+  envrc_file 'dev/tool/.cargo/registry/src/pkg/.envrc' skipped
+  envrc_snapshots
+  envrc_listing explicit
+  envrc_listing home
+  local tool
+  mkdir -p "$BATS_TEST_TMPDIR/nofd"
+  for tool in bash python3 mktemp; do ln -s "$(command -v "$tool")" "$BATS_TEST_TMPDIR/nofd/$tool"; done
+  ln -s /usr/bin/rm "$BATS_TEST_TMPDIR/nofd/rm"
+  ln -s "$BATS_TEST_TMPDIR/bin/restic" "$BATS_TEST_TMPDIR/nofd/restic"
+  PATH="$BATS_TEST_TMPDIR/nofd" run "$DRILL_SCRIPT" --layer envrc
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 .envrc found; 0 in the latest run's snapshots; skipped 0 worktree, 1 third-party, 0 newer than the run"* ]]
 }
 
 @test "files at or after the earliest selected snapshot are skipped" {
