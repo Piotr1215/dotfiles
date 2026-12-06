@@ -153,7 +153,7 @@ fi
 # lock is a clean skip: the process holding it is already doing the same work.
 # The lock closes with the subshell, before the wrapped job starts.
 run_taskwarrior_recurrence_primary() {
-    local task_bin lock_file lock_dir output
+    local task_bin lock_file lock_dir
 
     task_bin="${TASKWARRIOR_BIN:-$(command -v task 2>/dev/null || true)}"
     [ -n "$task_bin" ] || return 0
@@ -166,16 +166,41 @@ run_taskwarrior_recurrence_primary() {
         return 0
     fi
 
-    if ! output=$(
-        (
-            exec 9>"$lock_file" || exit 73
-            flock -n 9 || exit 0
-            "$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count >/dev/null
-        ) 2>&1
-    ); then
-        output="${output//$'\n'/; }"
-        wlog WARN "recurrence expansion failed: ${output:-task exited non-zero}"
-    fi
+    (
+        exec 9>"$lock_file" || exit 73
+        flock -n 9 || exit 0
+        recurrence_job=taskwarrior-recurrence
+        recurrence_status="${STATE_DIR}/${recurrence_job}.json"
+        nudge_state="${CRON_ERROR_NUDGE_STATE:-$HOME/.claude/data/cron-error-nudged.json}"
+        started=$(date +%s)
+        code=0
+        output=$("$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count 2>&1 >/dev/null) || code=$?
+        if [ "$code" -ne 0 ] && [[ "$output" == *'database is locked'* ]]; then
+            wlog WARN "recurrence expansion database is locked: retrying once"
+            sleep 1
+            code=0
+            output=$("$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count 2>&1 >/dev/null) || code=$?
+        fi
+        if [ "$code" -ne 0 ]; then
+            output="${output//$'\n'/; }"
+            output="${output:-task exited non-zero}"
+            wlog WARN "recurrence expansion failed: ${output}"
+            tmp=$(mktemp "${recurrence_status}.XXXXXX")
+            jq -n --arg job "$recurrence_job" --argjson ts "$(date +%s)" \
+                --argjson code "$code" --argjson duration "$(( $(date +%s) - started ))" \
+                --arg message "$output" --arg lp "$log_file" \
+                '{job:$job, ts:$ts, state:"error", exit_code:$code, duration_s:$duration, message:$message, log_path:$lp}' >"$tmp"
+            mv "$tmp" "$recurrence_status"
+        elif [ -f "$recurrence_status" ] && jq -e --arg job "$recurrence_job" \
+                'type == "array" and index($job) != null' "$nudge_state" >/dev/null 2>&1; then
+            # Keep a recovered error until the watcher has delivered it, or a
+            # later cron run could erase it before the next watcher tick.
+            tmp=$(mktemp "${recurrence_status}.XXXXXX")
+            jq -n --arg job "$recurrence_job" --argjson ts "$(date +%s)" \
+                --arg lp "$log_file" '{job:$job, ts:$ts, state:"no-hit", exit_code:0, duration_s:0, message:"recurrence expansion recovered", log_path:$lp}' >"$tmp"
+            mv "$tmp" "$recurrence_status"
+        fi
+    ) || wlog WARN "recurrence expansion could not record its status"
 }
 
 # Rotate so an appended log cannot grow without bound. One previous generation

@@ -13,10 +13,67 @@ setup() {
   mkdir -p "$BIN"
 
   export CRON_STATE_DIR="${WORK}/state"
+  export TASKWARRIOR_BIN=/bin/true
+  export CRON_ERROR_NUDGE_STATE="${WORK}/nudged.json"
   export XDG_RUNTIME_DIR="$WORK"
   export INGEST_PAUSE_FLAG="$WORK/ingest-paused"
   STATUS="${CRON_STATE_DIR}/job.json"
   LOG="${CRON_STATE_DIR}/job.log"
+}
+
+@test "a locked recurrence retries once and a successful retry stays clean" {
+  export TASKWARRIOR_BIN="$BIN/task" TASK_CALLS="$WORK/task-calls"
+  cat >"$TASKWARRIOR_BIN" <<'EOF'
+#!/usr/bin/env bash
+echo call >>"$TASK_CALLS"
+if [ "$(wc -l <"$TASK_CALLS")" -eq 1 ]; then
+  echo 'database is locked' >&2
+  exit 7
+fi
+EOF
+  chmod +x "$TASKWARRIOR_BIN"
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 2 ]
+  [ "$(state_of)" = no-hit ]
+  [ ! -e "$CRON_STATE_DIR/taskwarrior-recurrence.json" ]
+  grep -q 'retrying once' "$LOG"
+}
+
+@test "a failed recurrence is retained for the watcher without changing the job" {
+  export TASKWARRIOR_BIN="$BIN/task" TASK_CALLS="$WORK/task-calls"
+  cat >"$TASKWARRIOR_BIN" <<'EOF'
+#!/usr/bin/env bash
+echo call >>"$TASK_CALLS"
+echo 'database is locked' >&2
+exit 7
+EOF
+  chmod +x "$TASKWARRIOR_BIN"
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 2 ]
+  [ "$(state_of)" = no-hit ]
+  jq -e '.job == "taskwarrior-recurrence" and .state == "error" and .exit_code == 7 and .message == "database is locked"' "$CRON_STATE_DIR/taskwarrior-recurrence.json"
+  TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
+  [ "$(jq -r .state "$CRON_STATE_DIR/taskwarrior-recurrence.json")" = error ]
+  echo '["taskwarrior-recurrence"]' >"$CRON_ERROR_NUDGE_STATE"
+  TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
+  [ "$(jq -r .state "$CRON_STATE_DIR/taskwarrior-recurrence.json")" = no-hit ]
+}
+
+@test "a recurrence failure other than a database lock is not retried" {
+  export TASKWARRIOR_BIN="$BIN/task" TASK_CALLS="$WORK/task-calls"
+  cat >"$TASKWARRIOR_BIN" <<'EOF'
+#!/usr/bin/env bash
+echo call >>"$TASK_CALLS"
+echo 'invalid configuration' >&2
+exit 2
+EOF
+  chmod +x "$TASKWARRIOR_BIN"
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 1 ]
+  jq -e '.state == "error" and .exit_code == 2 and .message == "invalid configuration"' "$CRON_STATE_DIR/taskwarrior-recurrence.json"
 }
 
 @test "speak mode skips every job and preserves its last real state" {

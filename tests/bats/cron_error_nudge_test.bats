@@ -222,6 +222,25 @@ running() {
     [ "$(cat "$SENT")" = "intake cron-error: backup exit=1 after 3s :: boom :: log /l" ]
 }
 
+@test "a recurrence failure survives a successful job until the cron watcher emits it" {
+    seeded
+    export TASKWARRIOR_BIN="$BATS_TEST_TMPDIR/bin/task"
+    cat >"$TASKWARRIOR_BIN" <<'S'
+#!/usr/bin/env bash
+echo 'bad task configuration' >&2
+exit 2
+S
+    chmod +x "$TASKWARRIOR_BIN"
+    run "$BATS_TEST_DIRNAME/../../scripts/__cron_run.sh" original-job -- /bin/true
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .state "$CRON_STATE_DIR/original-job.json")" = no-hit ]
+    TASKWARRIOR_BIN=/bin/true run "$BATS_TEST_DIRNAME/../../scripts/__cron_run.sh" original-job -- /bin/true
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$EMITTED")" == *'--kind'$'\t''cron-error'$'\t''--title'$'\t''cron-error: taskwarrior-recurrence exit=2 '* ]]
+    [[ "$(cat "$EMITTED")" == *'bad task configuration'* ]]
+}
+
 @test "it goes to triage when the route says so" {
     seeded
     job backup error
