@@ -584,3 +584,197 @@ EOF
   [ "$status" -eq 0 ]
   [ ! -e "$AUTOMATION_STATE/delivery-off" ]
 }
+
+@test "explicit run records the action and actor once" {
+  export TOGGLES_ACTOR="test agent"
+  run "$SCRIPT" __run alpha on
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  result="$(<"$TOGGLES_STATE_DIR/alpha.last")"
+  [[ "$result" =~ ^[0-9-]+\ [0-9:]+\ \ flip\ alpha:\ off\ -\>\ on ]]
+  [[ "$result" == *$'action: alpha_on\nby: test agent\noutcome: ok (exit 0)'* ]]
+  [ "$(wc -l <"$TOGGLES_STATE_DIR/flips.log")" -eq 1 ]
+  IFS=$'\t' read -r time name from to outcome rc by <"$TOGGLES_STATE_DIR/flips.log"
+  [ "$name" = alpha ] && [ "$from" = off ] && [ "$to" = on ]
+  [ "$outcome" = ok ] && [ "$rc" = 0 ] && [ "$by" = 'test agent' ]
+}
+
+@test "board flip and nested action create one log entry each" {
+  export TOGGLES_ACTOR=board
+  run "$SCRIPT" __flip alpha
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TOGGLES_STATE_DIR/flips.log")" -eq 1 ]
+  [[ "$(<"$TOGGLES_STATE_DIR/flips.log")" == *$'\talpha\toff\ton\tok\t0\tboard' ]]
+  run "$SCRIPT" __flip alpha
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TOGGLES_STATE_DIR/flips.log")" -eq 2 ]
+}
+
+@test "board exports its actor to fzf" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/fzf" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+"$SCRIPT_FOR_FZF" __flip alpha
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/fzf"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH" SCRIPT_FOR_FZF="$SCRIPT" TOGGLES_ACTOR=other
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$(<"$TOGGLES_STATE_DIR/flips.log")" == *$'\tboard' ]]
+}
+
+@test "invalid runs refuse before writing state" {
+  run "$SCRIPT" __run absent on
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'unknown toggle'* ]]
+  run "$SCRIPT" __run alpha sideways
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'invalid target'* ]]
+  [ ! -e "$TOGGLES_STATE_DIR" ]
+  [ ! -e "$FLAGS/alpha" ]
+}
+
+@test "actor fallback order uses explicit actor, Codex, Claude, then shell" {
+  unset TOGGLES_ACTOR CLAUDECODE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
+  run "$SCRIPT" __run alpha on
+  [ "$status" -eq 0 ]
+  grep -Fx 'by: shell' "$TOGGLES_STATE_DIR/alpha.last"
+  export CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=abcdefgh1234
+  run "$SCRIPT" __run alpha off
+  [ "$status" -eq 0 ]
+  grep -Fx 'by: claude abcdefgh' "$TOGGLES_STATE_DIR/alpha.last"
+  export CODEX_THREAD_ID=12345678abcd
+  run "$SCRIPT" __run alpha on
+  [ "$status" -eq 0 ]
+  grep -Fx 'by: codex 12345678' "$TOGGLES_STATE_DIR/alpha.last"
+  export TOGGLES_ACTOR=chosen
+  run "$SCRIPT" __run alpha off
+  [ "$status" -eq 0 ]
+  grep -Fx 'by: chosen' "$TOGGLES_STATE_DIR/alpha.last"
+}
+
+@test "explicit run reports failures and can act on unreadable state" {
+  export TOGGLES_ACTOR=tester
+  run bash -c '"$1" __run chain on 2>"$2"' _ "$SCRIPT" "$BATS_TEST_TMPDIR/stderr"
+  [ "$status" -eq 7 ]
+  [ -z "$output" ]
+  [[ "$(<"$BATS_TEST_TMPDIR/stderr")" == *'step2 blew up'* ]]
+  grep -F $'\tchain\toff\ton\tfailed\t7\ttester' "$TOGGLES_STATE_DIR/flips.log"
+  run "$SCRIPT" __run broken on
+  [ "$status" -eq 0 ]
+  [ -f "$FLAGS/broken" ]
+  grep -F $'\tbroken\t??\ton\tok\t0\ttester' "$TOGGLES_STATE_DIR/flips.log"
+}
+
+@test "preview detects drift only after an external change from a successful flip" {
+  export TOGGLES_ACTOR=tester
+  run "$SCRIPT" __run alpha on
+  [ "$status" -eq 0 ]
+  run "$SCRIPT" __preview alpha
+  [[ "$output" != *'drift:'* ]]
+  rm "$FLAGS/alpha"
+  run "$SCRIPT" __preview alpha
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'state:  off\ndrift:  changed since the last recorded flip (on at '* ]]
+  [[ "$output" == *' by tester)'* ]]
+  run "$SCRIPT" __flip broken
+  run "$SCRIPT" __preview broken
+  [[ "$output" != *'drift:'* ]]
+}
+
+@test "preview detects drift from a legacy last result" {
+  mkdir -p "$TOGGLES_STATE_DIR"
+  cat >"$TOGGLES_STATE_DIR/alpha.last" <<'LAST'
+2026-01-02 03:04:05  flip alpha: off -> on
+action: alpha_on
+outcome: ok (exit 0)
+output:
+  (none)
+LAST
+  run "$SCRIPT" __preview alpha
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'drift:  changed since the last recorded flip (on at 2026-01-02 03:04:05 by -)'* ]]
+}
+
+@test "preview history keeps the last five flips in chronological order" {
+  export TOGGLES_ACTOR=tester
+  for target in on off on off on off; do "$SCRIPT" __run alpha "$target"; done
+  "$SCRIPT" __run beta on
+  run "$SCRIPT" __preview alpha
+  [ "$status" -eq 0 ]
+  history="${output#*$'history:\n'}"
+  [ "$(printf '%s\n' "$history" | wc -l)" -eq 5 ]
+  [[ "$history" == *$'on -> off  ok  by tester\n'* ]]
+  [[ "${history##*$'\n'}" == *'on -> off  ok  by tester' ]]
+}
+
+@test "json reports each state and reason without creating state files" {
+  run "$SCRIPT" __json
+  [ "$status" -eq 0 ]
+  [ ! -e "$TOGGLES_STATE_DIR" ]
+  [ "$(printf '%s\n' "$output" | wc -l)" -eq 4 ]
+  printf '%s\n' "$output" | jq -e -s '
+    map(.name) == ["alpha", "beta", "broken", "chain"] and
+    all(.[]; (.status_rc | type) == "number" and (.status_ms | type) == "number" and .drift == false and .last == null) and
+    (.[0].state == "off" and .[0].label == "off") and
+    (.[2].state == "unknown" and .[2].label == "??" and .[2].status_rc == 2 and .[2].reason == "sensor offline")' >/dev/null
+}
+
+@test "json reports the last flip and drift" {
+  export TOGGLES_ACTOR=tester
+  "$SCRIPT" __run alpha on
+  rm "$FLAGS/alpha"
+  run "$SCRIPT" __json
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e -s '.[0] | .state == "off" and .drift == true and .last.from == "off" and .last.to == "on" and .last.outcome == "ok" and .last.by == "tester"' >/dev/null
+}
+
+@test "history filters by name and reports an empty log" {
+  run "$SCRIPT" __history alpha
+  [ "$output" = '(no flips logged)' ]
+  export TOGGLES_ACTOR=tester
+  "$SCRIPT" __run alpha on
+  "$SCRIPT" __run beta on
+  "$SCRIPT" __run alpha off
+  run "$SCRIPT" __history alpha
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | wc -l)" -eq 2 ]
+  [[ "$output" == *'  alpha  off -> on  ok  by tester'* ]]
+  [[ "$output" == *'  alpha  on -> off  ok  by tester'* ]]
+  [[ "$output" != *beta* ]]
+  run "$SCRIPT" __history missing
+  [ "$output" = '(no flips logged)' ]
+}
+
+@test "successful action output goes to stdout and labels appear in records" {
+  cat >>"$TOGGLES_CONF" <<'CONF'
+labeled_status() { return 1; }
+labeled_on() { echo completed; }
+toggle_register "labeled" "labeled_status" "labeled_on" "true" "" "ready" "idle"
+CONF
+  export TOGGLES_ACTOR=tester
+  run bash -c '"$1" __run labeled on 2>"$2"' _ "$SCRIPT" "$BATS_TEST_TMPDIR/stderr"
+  [ "$status" -eq 0 ]
+  [ "$output" = completed ]
+  [ ! -s "$BATS_TEST_TMPDIR/stderr" ]
+  grep -F $'\tlabeled\tidle\tready\tok\t0\ttester' "$TOGGLES_STATE_DIR/flips.log"
+}
+
+@test "json reports a missing jq and leaves the state directory absent" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  ln -s "$(command -v readlink)" "$BATS_TEST_TMPDIR/bin/readlink"
+  ln -s "$(command -v dirname)" "$BATS_TEST_TMPDIR/bin/dirname"
+  run env PATH="$BATS_TEST_TMPDIR/bin" /bin/bash "$SCRIPT" __json
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'jq is required'* ]]
+  [ ! -e "$TOGGLES_STATE_DIR" ]
+}
+
+@test "history limits results to the last twenty" {
+  export TOGGLES_ACTOR=tester
+  for ((i=0; i<22; i++)); do "$SCRIPT" __run alpha on; done
+  run "$SCRIPT" __history
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | wc -l)" -eq 20 ]
+}

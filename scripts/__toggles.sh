@@ -46,9 +46,14 @@ if [[ "${1:-}" == "--help" ]] || [[ "${1:-}" == "-h" ]]; then
 	  A composite action is a function with several steps: it runs them in
 	  order and stops at the first failure.
 
+	AGENT VIEW:
+	  __json                   one JSON object per toggle
+	  __history [name]         last 20 flips, optionally filtered by name
+	  __run <name> on|off      set a toggle and record the result
+
 	ENVIRONMENT:
 	  TOGGLES_CONF        config file (default: <script dir>/__toggles.conf)
-	  TOGGLES_STATE_DIR   last-result files (default: ~/.local/state/toggles)
+	  TOGGLES_STATE_DIR   last-result files and flips.log (default: ~/.local/state/toggles)
 	  TOGGLES_TMUX        tmux binary (default: tmux)
 	EOF
 	exit 0
@@ -207,7 +212,7 @@ toggle_apply() {
 		restore_errexit=true
 	fi
 	set +e
-	RUN_OUTPUT="$("$SELF" __run "$name" "$target" 2>&1)"
+	RUN_OUTPUT="$(TOGGLES_NESTED=1 "$SELF" __run "$name" "$target" 2>&1)"
 	RUN_RC=$?
 	if [[ "$restore_errexit" == true ]]; then
 		set -e
@@ -309,14 +314,31 @@ toggle_agent() {
 	"${TOGGLES_TMUX:-tmux}" send-keys -t "$pane" "c \"$prompt\"" Enter
 }
 
-# Write the last-result file the preview panel reads back.
+# Identify the caller responsible for a flip.
+toggle_actor() {
+	if [[ ${TOGGLES_ACTOR+x} ]]; then
+		printf '%s\n' "$TOGGLES_ACTOR"
+	elif [[ ${CODEX_THREAD_ID+x} ]]; then
+		printf 'codex %s\n' "${CODEX_THREAD_ID:0:8}"
+	elif [[ ${CLAUDECODE+x} ]]; then
+		printf 'claude %s\n' "${CLAUDE_CODE_SESSION_ID:0:8}"
+	else
+		printf 'shell\n'
+	fi
+}
+
+# Write the last-result file and append the flip to the log.
 toggle_record() {
 	local name="$1" from="$2" to="$3" action="$4" outcome="$5" rc="$6" output="$7"
-	local file
+	local file time by
+	mkdir -p "$TOGGLES_STATE_DIR"
 	file="$(toggle_state_file "$name")"
+	time="$(date '+%Y-%m-%d %H:%M:%S')"
+	by="$(toggle_actor)"
 	{
-		printf '%s  flip %s: %s -> %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$name" "$from" "$to"
+		printf '%s  flip %s: %s -> %s\n' "$time" "$name" "$from" "$to"
 		printf 'action: %s\n' "$action"
+		printf 'by: %s\n' "$by"
 		if [[ "$outcome" == refused ]]; then
 			printf 'outcome: refused, state unreadable so nothing was run\n'
 		else
@@ -329,6 +351,99 @@ toggle_record() {
 			printf '  (none)\n'
 		fi
 	} >"$file"
+	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$time" "$name" "$from" "$to" "$outcome" "$rc" "$by" >>"$TOGGLES_STATE_DIR/flips.log"
+}
+
+# Set an explicit target and record the result for an agent.
+toggle_run_recorded() {
+	local name="$1" target="$2" state from to action outcome rc output
+	if [[ -z "$name" || -z "${TOGGLE_STATUS[$name]:-}" ]]; then
+		printf 'toggles: unknown toggle "%s"\n' "$name" >&2
+		return 1
+	fi
+	if [[ "$target" != on && "$target" != off ]]; then
+		printf 'toggles: invalid target "%s" (expected on or off)\n' "$target" >&2
+		return 2
+	fi
+	toggle_read_status "$name"
+	state="$(toggle_state_word "$RUN_RC")"
+	from="$(toggle_label "$name" "$state")"
+	to="$(toggle_label "$name" "$target")"
+	if [[ "$target" == on ]]; then action="${TOGGLE_ON[$name]}"; else action="${TOGGLE_OFF[$name]}"; fi
+	toggle_apply "$name" "$target"
+	rc="$RUN_RC" output="$RUN_OUTPUT" outcome=ok
+	if (( rc != 0 )); then outcome=failed; fi
+	if [[ -n "$output" ]]; then
+		if (( rc == 0 )); then printf '%s\n' "$output"; else printf '%s\n' "$output" >&2; fi
+	fi
+	toggle_record "$name" "$from" "$to" "$action" "$outcome" "$rc" "$output"
+	return "$rc"
+}
+
+# Find the last logged flip, falling back to an older last-result file.
+toggle_last_flip() {
+	local name="$1" line file time from to outcome='' by='-' rest
+	if [[ -f "$TOGGLES_STATE_DIR/flips.log" ]]; then
+		line="$(awk -F '\t' -v name="$name" '$2 == name {last = $1 "\t" $3 "\t" $4 "\t" $5 "\t" $7} END {if (last != "") print last}' "$TOGGLES_STATE_DIR/flips.log")"
+		if [[ -n "$line" ]]; then printf '%s\n' "$line"; return 0; fi
+	fi
+	file="$(toggle_state_file "$name")"
+	if [[ ! -f "$file" ]]; then return 0; fi
+	IFS= read -r line <"$file" || return 0
+	if [[ ! "$line" =~ ^([0-9-]+[[:space:]][0-9:]+)\ \ flip\ [^:]+:\ (.*)\ -\>\ (.*)$ ]]; then return 0; fi
+	time="${BASH_REMATCH[1]}" from="${BASH_REMATCH[2]}" to="${BASH_REMATCH[3]}"
+	while IFS= read -r line; do
+		case "$line" in
+			'outcome: '*) rest="${line#outcome: }"; outcome="${rest%% *}"; outcome="${outcome%,}" ;;
+			'by: '*) by="${line#by: }" ;;
+		esac
+	done <"$file"
+	printf '%s\t%s\t%s\t%s\t%s\n' "$time" "$from" "$to" "$outcome" "$by"
+}
+
+# Print recent log entries in chronological order, optionally filtered by name.
+toggle_history() {
+	local name="${1:-}" limit="$2" show_name="$3" lines
+	lines=''
+	if [[ -f "$TOGGLES_STATE_DIR/flips.log" ]]; then
+		lines="$(awk -F '\t' -v name="$name" -v show_name="$show_name" '
+			name == "" || $2 == name {
+				prefix = $1
+				if (show_name == "yes") prefix = prefix "  " $2
+				print prefix "  " $3 " -> " $4 "  " $5 "  by " $7
+			}' "$TOGGLES_STATE_DIR/flips.log" | tail -n "$limit")"
+	fi
+	if [[ -n "$lines" ]]; then printf '%s\n' "$lines"; else printf '(no flips logged)\n'; fi
+}
+
+# Print a read-only JSON object for each registered toggle.
+toggle_json() {
+	local name start end state label reason rc ms last time from to outcome by drift
+	if ! command -v jq >/dev/null 2>&1; then
+		printf 'toggles: jq is required for __json\n' >&2
+		return 2
+	fi
+	for name in "${TOGGLE_ORDER[@]}"; do
+		start="${EPOCHREALTIME//[.,]/}"
+		toggle_read_status "$name"
+		end="${EPOCHREALTIME//[.,]/}"
+		ms=$(( (10#$end - 10#$start) / 1000 ))
+		rc="$RUN_RC" reason="${RUN_OUTPUT:0:400}"
+		state="$(toggle_state_word "$rc")"
+		label="$(toggle_label "$name" "$state")"
+		last="$(toggle_last_flip "$name")"
+		time='' from='' to='' outcome='' by=''
+		drift=false
+		if [[ -n "$last" ]]; then
+			IFS=$'\t' read -r time from to outcome by <<<"$last"
+			if [[ "$state" != unknown && "$outcome" == ok && "$to" != "$label" ]]; then drift=true; fi
+		fi
+		jq -nc --arg name "$name" --arg state "$state" --arg label "$label" \
+			--argjson status_rc "$rc" --argjson status_ms "$ms" --arg reason "$reason" \
+			--argjson drift "$drift" --arg time "$time" --arg from "$from" --arg to "$to" \
+			--arg outcome "$outcome" --arg by "$by" --argjson has_last "$([[ -n "$last" ]] && printf true || printf false)" \
+			'{name:$name,state:$state,label:$label,status_rc:$status_rc,status_ms:$status_ms,reason:$reason,drift:$drift,last:(if $has_last then {time:$time,from:$from,to:$to,outcome:$outcome,by:$by} else null end)}'
+	done
 }
 
 # Flip one toggle: read its state, then run the opposite state's action.
@@ -346,7 +461,7 @@ toggle_flip() {
 	# Without a readable state there is no defined opposite, so refuse rather
 	# than guess which way to drive it.
 	if [[ "$state" == unknown ]]; then
-		toggle_record "$name" unknown "-" "${TOGGLE_STATUS[$name]}" refused "$RUN_RC" "$RUN_OUTPUT"
+		toggle_record "$name" "??" "-" "${TOGGLE_STATUS[$name]}" refused "$RUN_RC" "$RUN_OUTPUT"
 		return 0
 	fi
 
@@ -402,7 +517,7 @@ toggle_render() {
 
 # Read-only detail panel: current state, what enter would run, last result.
 toggle_preview() {
-	local name state action verb reason file
+	local name state action verb reason file last time from to outcome by
 	name="$(toggle_name_from_row "$1")"
 	if [[ -z "$name" ]]; then
 		return 0
@@ -425,7 +540,15 @@ toggle_preview() {
 	if [[ "$state" == on || "$state" == off ]]; then
 		display="$(toggle_label "$name" "$state")"
 	fi
-	printf '\nstate:  %s\n\n' "$display"
+	printf '\nstate:  %s\n' "$display"
+	last="$(toggle_last_flip "$name")"
+	if [[ -n "$last" ]]; then
+		IFS=$'\t' read -r time from to outcome by <<<"$last"
+		if [[ "$state" != unknown && "$outcome" == ok && "$to" != "$display" ]]; then
+			printf 'drift:  changed since the last recorded flip (%s at %s by %s)\n' "$to" "$time" "$by"
+		fi
+	fi
+	printf '\n'
 
 	if [[ -n "${TOGGLE_INFO[$name]:-}" ]]; then
 		printf 'info:\n'
@@ -461,6 +584,8 @@ toggle_preview() {
 	else
 		printf '(nothing run yet)\n'
 	fi
+	printf '\nhistory:\n'
+	toggle_history "$name" 5 no
 }
 
 # The board itself. Flips happen in a child process so fzf stays open, then the
@@ -475,6 +600,7 @@ toggle_board() {
 		exit 1
 	fi
 
+	export TOGGLES_ACTOR=board
 	out="$(printf '%s\n' "$list" | fzf \
 		--multi \
 		--reverse \
@@ -509,8 +635,6 @@ fi
 # shellcheck source=/dev/null
 source "$TOGGLES_CONF"
 
-mkdir -p "$TOGGLES_STATE_DIR"
-
 # Child processes (fzf bindings, and the __run action runner) must resolve the
 # same config and state dir this instance did
 export TOGGLES_CONF TOGGLES_STATE_DIR
@@ -522,7 +646,17 @@ case "${1:-}" in
 	__preview) shift; toggle_preview "${1:-}"; exit 0 ;;
 	__edit) shift; toggle_edit "${1:-}"; exit 0 ;;
 	__agent) shift; toggle_agent "${1:-}"; exit 0 ;;
-	__run) shift; toggle_exec_action "${1:-}" "${2:-}"; exit $? ;;
+	__json) toggle_json; exit $? ;;
+	__history) shift; toggle_history "${1:-}" 20 yes; exit $? ;;
+	__run)
+		shift
+		if [[ ${TOGGLES_NESTED+x} ]]; then
+			unset TOGGLES_NESTED
+			toggle_exec_action "${1:-}" "${2:-}"
+		else
+			toggle_run_recorded "${1:-}" "${2:-}"
+		fi
+		exit $? ;;
 esac
 
 toggle_board
