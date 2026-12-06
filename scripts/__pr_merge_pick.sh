@@ -227,8 +227,17 @@ if bypass_after_checks "$k"; then
 	wait="gh pr checks $n --repo $pick_repo --watch --fail-fast >/dev/null && "
 fi
 
+# My own loft-sh PRs merge as my work email. With "Keep my email addresses
+# private" on, GitHub authors a squash or merge commit as the noreply address
+# unless told otherwise (probe in Piotr1215/claude#211). Rebase takes no email.
+email=""
+if [[ "$pick_repo" == loft-sh/* && "${author[$k]}" == "${PR_MERGE_ME:-Piotr1215}" && "$method" != rebase ]]; then
+	work_email="${PR_MERGE_WORK_EMAIL:-$(git config --file "$HOME/.gitconfig-work" user.email 2>/dev/null || true)}"
+	[[ -n "$work_email" ]] && email=" --author-email $work_email"
+fi
+
 prefix="!"
 [[ -n "$direct" ]] && prefix=""
 xdotool type --clearmodifiers --delay 12 -- \
-	"${prefix}${wait}gh pr merge $n --repo $pick_repo --$method$admin && __pr_merge_watch.sh $pick_repo $n"
+	"${prefix}${wait}gh pr merge $n --repo $pick_repo --$method$admin$email && __pr_merge_watch.sh $pick_repo $n"
 open_pr "https://github.com/$pick_repo/pull/$n"

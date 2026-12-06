@@ -13,7 +13,7 @@ setup() {
 	PICKER="$REPO_ROOT/scripts/__pr_merge_pick.sh"
 	WATCH="$REPO_ROOT/scripts/__pr_merge_watch.sh"
 	STUB_BIN="$BATS_TEST_TMPDIR/bin"
-	export SPY="$BATS_TEST_TMPDIR/spy" FIX="$BATS_TEST_TMPDIR/fix"
+	export SPY="$BATS_TEST_TMPDIR/spy" FIX="$BATS_TEST_TMPDIR/fix" PR_MERGE_WORK_EMAIL=me@loft.example
 	mkdir -p "$STUB_BIN" "$SPY" "$FIX" "$BATS_TEST_TMPDIR/repo"
 
 	for tool in xdotool notify-send xdg-open layout; do
@@ -165,7 +165,7 @@ EOF
 	PR_PICK_WATCH_FILE="$FIX/watched.json" run "$PICKER" 7
 	[ "$status" -eq 0 ]
 	grep -q '|repo view loft-sh/vcluster-docs --json squashMergeAllowed' "$SPY/all.log"
-	[ "$(typed)" = "!gh pr merge 9 --repo loft-sh/vcluster-docs --merge && __pr_merge_watch.sh loft-sh/vcluster-docs 9" ]
+	[ "$(typed)" = "!gh pr merge 9 --repo loft-sh/vcluster-docs --merge --author-email me@loft.example && __pr_merge_watch.sh loft-sh/vcluster-docs 9" ]
 	grep -qx 'xdg-open https://github.com/loft-sh/vcluster-docs/pull/9' "$SPY/all.log"
 }
 
@@ -177,7 +177,7 @@ EOF
 	echo "loft-sh/flows#54 " >"$FIX/pick"
 	run "$PICKER" 7
 	[ "$status" -eq 0 ]
-	[ "$(typed)" = "!gh pr merge 54 --repo loft-sh/flows --squash --admin && __pr_merge_watch.sh loft-sh/flows 54" ]
+	[ "$(typed)" = "!gh pr merge 54 --repo loft-sh/flows --squash --admin --author-email me@loft.example && __pr_merge_watch.sh loft-sh/flows 54" ]
 }
 
 @test "a pr-watch list with no open PR left falls back to the pane's repo" {
@@ -220,7 +220,7 @@ pam_flags_pane() {
 	echo "loft-sh/loft-prod#924 " >"$FIX/pick"
 	run "$PICKER" 7
 	[ "$status" -eq 0 ]
-	[ "$(typed)" = "!gh pr merge 924 --repo loft-sh/loft-prod --squash --admin && __pr_merge_watch.sh loft-sh/loft-prod 924" ]
+	[ "$(typed)" = "!gh pr merge 924 --repo loft-sh/loft-prod --squash --admin --author-email me@loft.example && __pr_merge_watch.sh loft-sh/loft-prod 924" ]
 }
 
 @test "the file pr-watch keeps for the pane's Claude session wins over its band" {
@@ -275,7 +275,7 @@ EOF
 	run "$PICKER" 7
 	[ "$status" -eq 0 ]
 	grep -qx 'xdotool key --clearmodifiers BackSpace BackSpace BackSpace BackSpace BackSpace BackSpace BackSpace' "$SPY/all.log"
-	[ "$(typed)" = "!gh pr merge 156 --repo loft-sh/ai-agents --squash --admin && __pr_merge_watch.sh loft-sh/ai-agents 156" ]
+	[ "$(typed)" = "!gh pr merge 156 --repo loft-sh/ai-agents --squash --admin --author-email me@loft.example && __pr_merge_watch.sh loft-sh/ai-agents 156" ]
 	[ "$(grep -n '^xdotool key' "$SPY/all.log" | cut -d: -f1)" -lt "$(grep -n '^xdotool type' "$SPY/all.log" | cut -d: -f1)" ]
 }
 
@@ -289,7 +289,7 @@ EOF
 	echo "#160 " >"$FIX/pick"
 	run "$PICKER" 7
 	[ "$status" -eq 0 ]
-	[ "$(typed)" = "!gh pr checks 160 --repo loft-sh/ai-agents --watch --fail-fast >/dev/null && gh pr merge 160 --repo loft-sh/ai-agents --squash --admin && __pr_merge_watch.sh loft-sh/ai-agents 160" ]
+	[ "$(typed)" = "!gh pr checks 160 --repo loft-sh/ai-agents --watch --fail-fast >/dev/null && gh pr merge 160 --repo loft-sh/ai-agents --squash --admin --author-email me@loft.example && __pr_merge_watch.sh loft-sh/ai-agents 160" ]
 }
 
 @test "a draft never gets --admin" {
@@ -449,6 +449,44 @@ follow() {
     run "$PICKER" --pr loft-sh/flows#54
     [ "$status" -eq 0 ]
     ! grep -q '^rofi ' "$SPY/all.log"
+    [ "$(typed)" = 'gh pr merge 54 --repo loft-sh/flows --squash --author-email me@loft.example && __pr_merge_watch.sh loft-sh/flows 54' ]
+}
+
+@test "only my own loft-sh PRs merged by squash or merge commit carry my work email" {
+    view Piotr1215/dotfiles 3 OPEN "fix: home" CLEAN
+    jq '.reviewDecision = "APPROVED"' "$FIX/view.$(printf '%s' 'https://github.com/Piotr1215/dotfiles/pull/3' | tr -c 'A-Za-z0-9' _).json" > "$FIX/pr_view.json"
+    run "$PICKER" --pr Piotr1215/dotfiles#3
+    [ "$(typed)" = 'gh pr merge 3 --repo Piotr1215/dotfiles --squash && __pr_merge_watch.sh Piotr1215/dotfiles 3' ]
+
+    : >"$SPY/all.log"
+    jq '.author.login = "mate"' "$FIX/pr_view.json" > "$FIX/mate.json"
+    view loft-sh/flows 54 OPEN "fix: retry" CLEAN
+    cp "$FIX/mate.json" "$FIX/view.$(printf '%s' 'https://github.com/loft-sh/flows/pull/54' | tr -c 'A-Za-z0-9' _).json"
+    jq '.url = "https://github.com/loft-sh/flows/pull/54" | .number = 54' "$FIX/mate.json" > "$FIX/pr_view.json"
+    run "$PICKER" --pr loft-sh/flows#54
+    [ "$(typed)" = 'gh pr merge 54 --repo loft-sh/flows --squash && __pr_merge_watch.sh loft-sh/flows 54' ]
+
+    : >"$SPY/all.log"
+    view loft-sh/flows 54 OPEN "fix: retry" CLEAN
+    jq '.reviewDecision = "APPROVED"' "$FIX/view.$(printf '%s' 'https://github.com/loft-sh/flows/pull/54' | tr -c 'A-Za-z0-9' _).json" > "$FIX/pr_view.json"
+    echo '{"squashMergeAllowed":false,"mergeCommitAllowed":false,"rebaseMergeAllowed":true}' >"$FIX/repo.json"
+    run "$PICKER" --pr loft-sh/flows#54
+    [ "$(typed)" = 'gh pr merge 54 --repo loft-sh/flows --rebase && __pr_merge_watch.sh loft-sh/flows 54' ]
+}
+
+@test "the work email comes from .gitconfig-work, and none found adds no flag" {
+    unset PR_MERGE_WORK_EMAIL
+    export HOME="$BATS_TEST_TMPDIR/home"
+    mkdir -p "$HOME"
+    printf '[user]\n\temail = work@loft.example\n' >"$HOME/.gitconfig-work"
+    view loft-sh/flows 54 OPEN "fix: retry" CLEAN
+    jq '.reviewDecision = "APPROVED"' "$FIX/view.$(printf '%s' 'https://github.com/loft-sh/flows/pull/54' | tr -c 'A-Za-z0-9' _).json" > "$FIX/pr_view.json"
+    run "$PICKER" --pr loft-sh/flows#54
+    [ "$(typed)" = 'gh pr merge 54 --repo loft-sh/flows --squash --author-email work@loft.example && __pr_merge_watch.sh loft-sh/flows 54' ]
+
+    : >"$SPY/all.log"
+    rm "$HOME/.gitconfig-work"
+    run "$PICKER" --pr loft-sh/flows#54
     [ "$(typed)" = 'gh pr merge 54 --repo loft-sh/flows --squash && __pr_merge_watch.sh loft-sh/flows 54' ]
 }
 
