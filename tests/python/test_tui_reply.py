@@ -224,3 +224,9 @@ def test_key_two_without_a_job_opens_one_for_the_tasks_thread(tmp_path, monkeypa
     opened = (tmp_path / 'job.log').read_text().split('list\n--json\n')[-1].splitlines()
     assert opened == ['open', '--ch', 'C123', '--thread', '1796076764.160429', '--label', 'Move the key', '--words',
                       'Reply here for task 926280b1: Move the key. Notes: brief: move the key to the vault']
+
+def test_a_reply_link_inside_the_thread_finds_the_open_job(tmp_path, monkeypatch, capsys):
+    task = row(TASK, 'slack: https://x.slack.com/archives/C123/p1796076999000001?thread_ts=1796076764.160429&cid=C123')
+    stub_commands(tmp_path, monkeypatch, task, [{'key': 'root-job', 'channel': 'C123', 'thread': '1796076764.160429'}])
+    assert reply.main([TASK, '--print']) == 0
+    assert capsys.readouterr().out == 'desk: root-job\n'

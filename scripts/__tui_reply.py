@@ -53,9 +53,10 @@ def find_job(task):
         key, channel, thread = (job.get(field) for field in ('key', 'channel', 'thread'))
         if not all(isinstance(value, str) and value for value in (key, channel, thread)):
             continue
-        needle = f'{channel}/top' if thread == 'top' else 'p' + thread.replace('.', '')
+        # The reply trace's needle forms: a reply link inside the thread names the root as thread_ts=.
+        needles = (f'{channel}/top',) if thread == 'top' else ('p' + thread.replace('.', ''), f'thread_ts={thread}')
         if any(str(a.get('description', '')).startswith(('slack:', 'target:'))
-               and needle in a['description'] for a in task.get('annotations') or []):
+               and any(n in a['description'] for n in needles) for a in task.get('annotations') or []):
             return key
     return None
 
