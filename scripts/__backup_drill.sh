@@ -30,8 +30,8 @@ else:
     sys.exit(2)
 
 # Run a read-only command without exposing diagnostic output containing paths or secrets.
-def run(*args):
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300)
+def run(*args, timeout=300):
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
     if result.returncode:
         raise RuntimeError(f'{args[0]} failed (exit {result.returncode})')
     return result.stdout
@@ -358,7 +358,10 @@ def media_check():
 # Check 5% of the drive repo's data, then restore from it as the NAS restic drill does.
 def drive_restic_check():
     drive_gate()
-    run('restic', '-r', str(drive_repo), '--retry-lock', '5m', 'check', '--read-data-subset=5%')
+    # A fresh-cache check re-reads every tree pack over USB, so it grows with
+    # the repo: 214s, 260s, then past the default 300s on 6 Dec. Weekly, so
+    # give it room rather than weaken the check.
+    run('restic', '-r', str(drive_repo), '--retry-lock', '5m', 'check', '--read-data-subset=5%', timeout=900)
     return 'check of 5% of data ok; ' + restic_check(drive_repo)
 
 checks = {'restic': restic_check, 'envrc': envrc_check, 'home': lambda: mirror_check('home'), 'dev': lambda: mirror_check('dev'), 'task': task_check, 'system': system_check, 'taskchampion': server_check, 'media': media_check, 'drive-restic': drive_restic_check}
