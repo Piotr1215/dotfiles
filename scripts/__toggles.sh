@@ -40,6 +40,9 @@ if [[ "${1:-}" == "--help" ]] || [[ "${1:-}" == "-h" ]]; then
 	  editor (a systemd toggle opens its unit file); default is the conf.
 	  toggle_info_action "<name>" "<command>" adds live, read-only output
 	  to the toggle's preview, printed under its state.
+	  toggle_units "<name>" "<follows|needs|always>" <unit>... registers user units.
+	  toggle_health_action "<name>" "<command>" registers a read-only probe.
+	  Probe exit 0 is healthy, 1 degraded, and other exits unknown.
 	  The status action reports the state through its exit code:
 	    0 = on, 1 = off, any other code = unreadable (renders "[?? ]").
 	  The on/off actions set that state explicitly, they never blind-flip.
@@ -49,12 +52,15 @@ if [[ "${1:-}" == "--help" ]] || [[ "${1:-}" == "-h" ]]; then
 	AGENT VIEW:
 	  __json                   one JSON object per toggle
 	  __history [name]         last 20 flips, optionally filtered by name
+	  __health                 non-ok backing health, exit 0, 1 or 3
+	  __expected-down          units deliberately stopped by follows toggles
 	  __run <name> on|off      set a toggle and record the result
 
 	ENVIRONMENT:
 	  TOGGLES_CONF        config file (default: <script dir>/__toggles.conf)
 	  TOGGLES_STATE_DIR   last-result files and flips.log (default: ~/.local/state/toggles)
 	  TOGGLES_TMUX        tmux binary (default: tmux)
+	  TOGGLES_SYSTEMCTL   systemctl binary for backing health (default: systemctl)
 	EOF
 	exit 0
 fi
@@ -81,6 +87,9 @@ declare -A TOGGLE_LABEL_ON=()
 declare -A TOGGLE_LABEL_OFF=()
 declare -A TOGGLE_EDIT=()
 declare -A TOGGLE_INFO=()
+declare -A TOGGLE_UNIT_MODE=()
+declare -A TOGGLE_UNITS=()
+declare -A TOGGLE_HEALTH_ACTION=()
 
 # Results of the last action run. Globals rather than a captured stdout because
 # callers need the output and the exit code together.
@@ -133,6 +142,29 @@ toggle_info_action() {
 		return 1
 	fi
 	TOGGLE_INFO["$name"]="$action"
+}
+
+# Register the systemd user units and their relation to a toggle's state.
+toggle_units() {
+	local name="${1:-}" mode="${2:-}" unit
+	shift 2 || return 1
+	if [[ -z "${TOGGLE_STATUS[$name]:-}" || ! "$mode" =~ ^(follows|needs|always)$ || $# -eq 0 ]]; then
+		printf 'toggles: invalid unit registration for "%s"\n' "$name" >&2
+		return 1
+	fi
+	TOGGLE_UNIT_MODE["$name"]="$mode"
+	TOGGLE_UNITS["$name"]=''
+	for unit in "$@"; do TOGGLE_UNITS["$name"]+="${unit}"$'\n'; done
+}
+
+# Register a read-only probe for non-systemd backing.
+toggle_health_action() {
+	local name="${1:-}" action="${2:-}"
+	if [[ -z "${TOGGLE_STATUS[$name]:-}" || -z "$action" ]]; then
+		printf 'toggles: invalid health action for "%s"\n' "$name" >&2
+		return 1
+	fi
+	TOGGLE_HEALTH_ACTION["$name"]="$action"
 }
 
 # Run a toggle's info action, combined stdout+stderr, capped so a chatty
@@ -416,9 +448,139 @@ toggle_history() {
 	if [[ -n "$lines" ]]; then printf '%s\n' "$lines"; else printf '(no flips logged)\n'; fi
 }
 
+# Collect backing health for one already-read toggle without writing state.
+# Arrays and scalars are globals so callers can render the same observation.
+toggle_backing_health() {
+	local name="$1" state="$2" label="$3" mode="${TOGGLE_UNIT_MODE[$1]:-}"
+	local unit line key value id='' output='' probe='' probe_rc=0 expect running
+	local load active sub result type remain restarts since
+	local -a requested=()
+	local -A loads=() actives=() subs=() results=() types=() remains=() counts=() times=()
+	HEALTH=ok HEALTH_REASON='' HEALTH_UNITS=() HEALTH_PROBLEMS=()
+	# Only a state-dependent expectation needs the state. A toggle with no backing,
+	# or whose units run in both states, stays ok when its status reads unknown
+	# (margin-default reads unknown outside tmux, so the monitor would see unknown
+	# on every run).
+	if [[ "$state" == unknown && ( "$mode" == follows || "$mode" == needs || -n "${TOGGLE_HEALTH_ACTION[$name]:-}" ) ]]; then
+		HEALTH=unknown HEALTH_REASON="$name state unreadable"
+	fi
+	if [[ -n "$mode" ]]; then
+		while IFS= read -r unit; do [[ -z "$unit" ]] || requested+=("$unit"); done <<<"${TOGGLE_UNITS[$name]}"
+		if ! output="$("${TOGGLES_SYSTEMCTL:-systemctl}" --user show -p Id -p LoadState -p ActiveState -p SubState -p Result -p Type -p RemainAfterExit -p NRestarts -p ActiveEnterTimestamp "${requested[@]}" 2>/dev/null)"; then
+			HEALTH_REASON='systemd unit status unavailable'
+		fi
+		# systemctl prints properties in its own order, with Id often near the end.
+		load='' active='' sub='' result='' type='' remain='' restarts='' since=''
+		while IFS= read -r line || [[ -n "$line" ]]; do
+			if [[ -z "$line" ]]; then
+				if [[ -n "$id" ]]; then
+					loads["$id"]="$load" actives["$id"]="$active" subs["$id"]="$sub" results["$id"]="$result"
+					types["$id"]="$type" remains["$id"]="$remain" counts["$id"]="$restarts" times["$id"]="$since"
+				fi
+				id='' load='' active='' sub='' result='' type='' remain='' restarts='' since=''
+				continue
+			fi
+			key="${line%%=*}" value="${line#*=}"
+			case "$key" in
+				Id) id="$value" ;; LoadState) load="$value" ;; ActiveState) active="$value" ;;
+				SubState) sub="$value" ;; Result) result="$value" ;; Type) type="$value" ;;
+				RemainAfterExit) remain="$value" ;; NRestarts) restarts="$value" ;;
+				ActiveEnterTimestamp) since="$value" ;;
+			esac
+		done <<<"${output}"$'\n'
+		for unit in "${requested[@]}"; do
+			load="${loads[$unit]:-unknown}" active="${actives[$unit]:-unknown}" sub="${subs[$unit]:-unknown}"
+			result="${results[$unit]:-success}" type="${types[$unit]:-}" remain="${remains[$unit]:-}"
+			restarts="${counts[$unit]:-0}" since="${times[$unit]:-}" expect=none
+			if [[ "$type" != oneshot || "$remain" == yes ]]; then
+				case "$mode:$state" in follows:on|needs:on|always:*) expect=active ;; follows:off) expect=inactive ;; esac
+			fi
+			if [[ "$load" == unknown ]]; then
+				[[ "$HEALTH" == degraded ]] || HEALTH=unknown
+				HEALTH_REASON="${HEALTH_REASON:-$unit status unavailable}"
+			elif [[ "$load" == not-found ]]; then
+				HEALTH_PROBLEMS+=("$unit not installed")
+			elif [[ "$active" == failed || "$result" != success ]]; then
+				HEALTH_PROBLEMS+=("$unit failed ($result)")
+			else
+				running=false
+				case "$active" in active|activating|reloading) running=true ;; esac
+				if [[ ( "$expect" == active && "$running" == false ) || ( "$expect" == inactive && "$running" == true ) ]]; then
+					HEALTH_PROBLEMS+=("$unit $active while $name is $label")
+				fi
+			fi
+			if [[ "$restarts" =~ ^[0-9]+$ ]] && (( 10#$restarts >= 3 )); then
+				HEALTH_PROBLEMS+=("$unit restarted $restarts times since it started")
+			fi
+			HEALTH_UNITS+=("$(jq -nc --arg unit "$unit" --arg load "$load" --arg active "$active" --arg sub "$sub" --arg result "$result" --arg type "$type" --arg restarts "$restarts" --arg since "$since" --arg expect "$expect" '{unit:$unit,load:$load,active:$active,sub:$sub,result:$result,type:$type,restarts:($restarts | tonumber? // 0),since:$since,expect:$expect}')")
+		done
+	fi
+	if [[ "$state" == on && -n "${TOGGLE_HEALTH_ACTION[$name]:-}" ]]; then
+		probe="$( ( set +e; eval "${TOGGLE_HEALTH_ACTION[$name]}" ) 2>&1)" || probe_rc=$?
+		probe="${probe%%$'\n'*}" probe="${probe:0:200}"
+		case "$probe_rc" in
+			0) ;;
+			1) HEALTH_PROBLEMS+=("${probe:-$name health probe failed}") ;;
+			*) [[ "$HEALTH" == degraded ]] || HEALTH=unknown; HEALTH_REASON="${probe:-$name health probe unavailable}" ;;
+		esac
+	fi
+	if (( ${#HEALTH_PROBLEMS[@]} )); then HEALTH=degraded; fi
+}
+
+# Print the non-ok health of each toggle, preferring degraded over unknown.
+toggle_health() {
+	local name state label problem joined rc=0
+	for name in "${TOGGLE_ORDER[@]}"; do
+		toggle_read_status "$name"
+		state="$(toggle_state_word "$RUN_RC")" label="$(toggle_label "$name" "$state")"
+		toggle_backing_health "$name" "$state" "$label"
+		if [[ "$HEALTH" != ok ]]; then
+			joined=''
+			for problem in "${HEALTH_PROBLEMS[@]}"; do
+				if [[ -n "$joined" ]]; then joined+='; '; fi
+				joined+="$problem"
+			done
+			printf '%s\t%s\t%s\n' "$name" "$HEALTH" "$joined"
+			if [[ "$HEALTH" == degraded ]]; then rc=1; elif (( rc == 0 )); then rc=3; fi
+		fi
+	done
+	return "$rc"
+}
+
+# toggle_drifted <name> <label>: true when the state differs from the last
+# recorded successful flip, so something outside the board changed it.
+toggle_drifted() {
+	local last time from to outcome by
+	last="$(toggle_last_flip "$1")"
+	[[ -n "$last" ]] || return 1
+	IFS=$'\t' read -r time from to outcome by <<<"$last"
+	[[ "$outcome" == ok && "$to" != "$2" ]]
+}
+
+# List units deliberately held down by an off follows toggle. The monitor skips
+# these, so a crash must never land here: when a status reads the unit itself
+# (nats-watcher, voice-mode, cpu-profile-auto), a crash reads as off. A failed
+# unit is never listed, nor any unit of a toggle that drifted off since its
+# last recorded flip; only a cleanly inactive unit is.
+toggle_expected_down() {
+	local name state label entry
+	for name in "${TOGGLE_ORDER[@]}"; do
+		[[ "${TOGGLE_UNIT_MODE[$name]:-}" == follows ]] || continue
+		toggle_read_status "$name"
+		state="$(toggle_state_word "$RUN_RC")"
+		[[ "$state" == off ]] || continue
+		label="$(toggle_label "$name" "$state")"
+		toggle_drifted "$name" "$label" && continue
+		toggle_backing_health "$name" "$state" "$label"
+		for entry in "${HEALTH_UNITS[@]}"; do
+			jq -r 'select(.active == "inactive" and .result == "success") | .unit' <<<"$entry"
+		done
+	done
+}
+
 # Print a read-only JSON object for each registered toggle.
 toggle_json() {
-	local name start end state label reason rc ms last time from to outcome by drift
+	local name start end state label reason rc ms last time from to outcome by drift units problems
 	if ! command -v jq >/dev/null 2>&1; then
 		printf 'toggles: jq is required for __json\n' >&2
 		return 2
@@ -436,13 +598,17 @@ toggle_json() {
 		drift=false
 		if [[ -n "$last" ]]; then
 			IFS=$'\t' read -r time from to outcome by <<<"$last"
-			if [[ "$state" != unknown && "$outcome" == ok && "$to" != "$label" ]]; then drift=true; fi
+			if [[ "$state" != unknown ]] && toggle_drifted "$name" "$label"; then drift=true; fi
 		fi
+		toggle_backing_health "$name" "$state" "$label"
+		units="$(printf '%s\n' "${HEALTH_UNITS[@]}" | jq -sc 'map(select(. != null))')"
+		problems="$(printf '%s\n' "${HEALTH_PROBLEMS[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
 		jq -nc --arg name "$name" --arg state "$state" --arg label "$label" \
 			--argjson status_rc "$rc" --argjson status_ms "$ms" --arg reason "$reason" \
 			--argjson drift "$drift" --arg time "$time" --arg from "$from" --arg to "$to" \
 			--arg outcome "$outcome" --arg by "$by" --argjson has_last "$([[ -n "$last" ]] && printf true || printf false)" \
-			'{name:$name,state:$state,label:$label,status_rc:$status_rc,status_ms:$status_ms,reason:$reason,drift:$drift,last:(if $has_last then {time:$time,from:$from,to:$to,outcome:$outcome,by:$by} else null end)}'
+			--argjson units "$units" --argjson problems "$problems" --arg health "$HEALTH" --arg health_reason "$HEALTH_REASON" \
+			'{name:$name,state:$state,label:$label,status_rc:$status_rc,status_ms:$status_ms,reason:$reason,drift:$drift,last:(if $has_last then {time:$time,from:$from,to:$to,outcome:$outcome,by:$by} else null end),units:$units,health:$health,health_reason:$health_reason,problems:$problems}'
 	done
 }
 
@@ -517,7 +683,7 @@ toggle_render() {
 
 # Read-only detail panel: current state, what enter would run, last result.
 toggle_preview() {
-	local name state action verb reason file last time from to outcome by
+	local name state action verb reason file last time from to outcome by entry problem
 	name="$(toggle_name_from_row "$1")"
 	if [[ -z "$name" ]]; then
 		return 0
@@ -547,6 +713,15 @@ toggle_preview() {
 		if [[ "$state" != unknown && "$outcome" == ok && "$to" != "$display" ]]; then
 			printf 'drift:  changed since the last recorded flip (%s at %s by %s)\n' "$to" "$time" "$by"
 		fi
+	fi
+	if [[ -n "${TOGGLE_UNIT_MODE[$name]:-}" || -n "${TOGGLE_HEALTH_ACTION[$name]:-}" ]]; then
+		toggle_backing_health "$name" "$state" "$display"
+		printf 'units:\n'
+		for entry in "${HEALTH_UNITS[@]}"; do
+			jq -r '"  \(.unit)  \(.active)/\(.sub)  result=\(.result)  restarts=\(.restarts)  expect=\(.expect)"' <<<"$entry"
+		done
+		for problem in "${HEALTH_PROBLEMS[@]}"; do printf 'problem: %s\n' "$problem"; done
+		if [[ "$HEALTH" == unknown && -n "$HEALTH_REASON" ]]; then printf 'health: unknown (%s)\n' "$HEALTH_REASON"; fi
 	fi
 	printf '\n'
 
@@ -647,6 +822,8 @@ case "${1:-}" in
 	__edit) shift; toggle_edit "${1:-}"; exit 0 ;;
 	__agent) shift; toggle_agent "${1:-}"; exit 0 ;;
 	__json) toggle_json; exit $? ;;
+	__health) toggle_health; exit $? ;;
+	__expected-down) toggle_expected_down; exit $? ;;
 	__history) shift; toggle_history "${1:-}" 20 yes; exit $? ;;
 	__run)
 		shift

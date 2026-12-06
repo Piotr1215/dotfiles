@@ -338,6 +338,12 @@ EOF
     }
     toggle_edit_action() { :; }
     toggle_info_action() { :; }
+    toggle_units() {
+      [ -n "${seen[$1]:-}" ] || { echo "unknown toggle: $1"; exit 1; }
+      case "$2" in follows|needs|always) ;; *) echo "invalid mode: $2"; exit 1 ;; esac
+      [ "$#" -ge 3 ] || exit 1
+    }
+    toggle_health_action() { [ -n "${seen[$1]:-}" ] && [ -n "$2" ]; }
     source "$1"
     echo "registered ${#seen[@]}"
   ' _ "${BATS_TEST_DIRNAME}/../../scripts/__toggles.conf"
@@ -777,4 +783,260 @@ CONF
   run "$SCRIPT" __history
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | wc -l)" -eq 20 ]
+}
+
+# Register one fake flag toggle and a systemctl that reads fixture blocks.
+setup_health() {
+  export TOGGLES_SYSTEMCTL="$BATS_TEST_TMPDIR/systemctl"
+  export UNIT_FIXTURES="$BATS_TEST_TMPDIR/units"
+  mkdir -p "$UNIT_FIXTURES"
+  cat >"$TOGGLES_SYSTEMCTL" <<'STUB'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    *.service|*.timer) cat "$UNIT_FIXTURES/$arg"; printf '\n' ;;
+  esac
+done
+STUB
+  chmod +x "$TOGGLES_SYSTEMCTL"
+  cat >"$TOGGLES_CONF" <<CONF
+health_status() { [ -f "$FLAGS/health" ]; }
+toggle_register "health" "health_status" "true" "true" "" "running" "paused"
+CONF
+}
+
+# Write one systemctl show block in the order systemctl may emit properties.
+health_unit() {
+  local active="$1" result="${2:-success}" type="${3:-simple}" restarts="${4:-0}" load="${5:-loaded}"
+  cat >"$UNIT_FIXTURES/example.service" <<UNIT
+Type=$type
+RemainAfterExit=no
+Result=$result
+NRestarts=$restarts
+Id=example.service
+LoadState=$load
+ActiveState=$active
+SubState=dead
+ActiveEnterTimestamp=Sun 2026-12-06 09:00:00 UTC
+UNIT
+}
+
+@test "follows reports a dead unit on, an active unit off, and expected down" {
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  health_unit inactive
+  touch "$FLAGS/health"
+  run "$SCRIPT" __json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.health == "degraded" and .problems == ["example.service inactive while health is running"] and .units[0].expect == "active" and .units[0].since == "Sun 2026-12-06 09:00:00 UTC"' >/dev/null
+  rm "$FLAGS/health"
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run "$SCRIPT" __expected-down
+  [ "$output" = example.service ]
+  health_unit active
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [ "$output" = $'health\tdegraded\texample.service active while health is paused' ]
+}
+
+@test "needs off allows inactive while always off expects active" {
+  setup_health
+  health_unit inactive
+  echo 'toggle_units "health" needs example.service' >>"$TOGGLES_CONF"
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  sed -i 's/needs example/always example/' "$TOGGLES_CONF"
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'example.service inactive while health is paused'* ]]
+}
+
+@test "oneshot failures are degraded but inactive successful oneshots are fine" {
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  touch "$FLAGS/health"
+  health_unit inactive exit-code oneshot
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'example.service failed (exit-code)'* ]]
+  health_unit inactive success oneshot
+  run "$SCRIPT" __json
+  echo "$output" | jq -e '.health == "ok" and .units[0].expect == "none"' >/dev/null
+}
+
+@test "missing units and repeated restarts are problems" {
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  health_unit inactive success simple 0 not-found
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'example.service not installed'* ]]
+  health_unit inactive success simple 3
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'example.service restarted 3 times since it started'* ]]
+}
+
+@test "unknown toggle state has no active expectation" {
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  echo 'health_status() { return 2; }' >>"$TOGGLES_CONF"
+  health_unit inactive
+  run "$SCRIPT" __json
+  echo "$output" | jq -e '.health == "unknown" and .problems == [] and .units[0].expect == "none"' >/dev/null
+  run "$SCRIPT" __health
+  [ "$status" -eq 3 ]
+  [ "$output" = $'health\tunknown\t' ]
+}
+
+@test "a crash never counts as expected down" {
+  # The monitor skips expected-down units. When a status reads the unit itself,
+  # a crash reads as off, so only a clean stop the board recorded may be listed.
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  health_unit failed exit-code
+  run "$SCRIPT" __expected-down
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  health_unit inactive
+  mkdir -p "$TOGGLES_STATE_DIR"
+  printf '2026-12-06 09:00:00\thealth\tpaused\trunning\tok\t0\tshell\n' >"$TOGGLES_STATE_DIR/flips.log"
+  run "$SCRIPT" __expected-down
+  [ -z "$output" ]
+  printf '2026-12-06 09:05:00\thealth\trunning\tpaused\tok\t0\tboard\n' >>"$TOGGLES_STATE_DIR/flips.log"
+  run "$SCRIPT" __expected-down
+  [ "$output" = example.service ]
+}
+
+@test "an unreadable state only matters where the expectation depends on it" {
+  setup_health
+  cat >>"$TOGGLES_CONF" <<'CONF'
+bare_status() { return 2; }
+toggle_register "bare" "bare_status" "true" "true"
+CONF
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  echo 'toggle_units "health" always example.service' >>"$TOGGLES_CONF"
+  echo 'health_status() { return 2; }' >>"$TOGGLES_CONF"
+  health_unit inactive
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'example.service inactive while health is'* ]]
+}
+
+@test "health actions report degraded and unknown, and never run when off" {
+  setup_health
+  cat >>"$TOGGLES_CONF" <<'CONF'
+probe() { echo "probe reason"; return "$(cat "$PROBE_RC")"; }
+toggle_health_action "health" probe
+CONF
+  export PROBE_RC="$BATS_TEST_TMPDIR/probe-rc"
+  echo 1 >"$PROBE_RC"
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  touch "$FLAGS/health"
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [ "$output" = $'health\tdegraded\tprobe reason' ]
+  echo 2 >"$PROBE_RC"
+  run "$SCRIPT" __json
+  echo "$output" | jq -e '.health == "unknown" and .health_reason == "probe reason" and .problems == []' >/dev/null
+  run "$SCRIPT" __health
+  [ "$status" -eq 3 ]
+  echo 0 >"$PROBE_RC"
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+}
+
+@test "preview shows units and read-only views never create the state directory" {
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  health_unit inactive
+  touch "$FLAGS/health"
+  run "$SCRIPT" __preview health
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'units:\n  example.service  inactive/dead  result=success  restarts=0  expect=active\nproblem: example.service inactive while health is running'* ]]
+  run "$SCRIPT" __json
+  run "$SCRIPT" __health
+  run "$SCRIPT" __expected-down
+  [ ! -e "$TOGGLES_STATE_DIR" ]
+}
+
+@test "health prefers degraded when another toggle is unknown" {
+  setup_health
+  cat >>"$TOGGLES_CONF" <<'CONF'
+toggle_register "unknown" "exit 2" "true" "true"
+toggle_units "unknown" needs example.service
+toggle_units "health" follows example.service
+CONF
+  health_unit inactive
+  touch "$FLAGS/health"
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *$'unknown\tunknown\t'* ]]
+}
+
+# Run the real CronJob probe with read-only kubectl fixtures.
+run_cronjob_health() {
+  bash -c '
+    toggle_register() { :; }
+    toggle_edit_action() { :; }
+    toggle_info_action() { :; }
+    toggle_units() { :; }
+    toggle_health_action() { :; }
+    source "$1"
+    homelab_kubectl() {
+      case "$2" in
+        cronjob) cat "$cronjob_FIXTURE" ;;
+        jobs) cat "$JOBS_FIXTURE" ;;
+      esac
+    }
+    cronjob_health demo
+  ' _ "${BATS_TEST_DIRNAME}/../../scripts/__toggles.conf"
+}
+
+@test "cronjob health uses its schedule and newest owned job" {
+  export cronjob_FIXTURE="$BATS_TEST_TMPDIR/cron.json" JOBS_FIXTURE="$BATS_TEST_TMPDIR/jobs.json"
+  cat >"$cronjob_FIXTURE" <<'JSON'
+{"metadata":{"uid":"our-cron","creationTimestamp":"2026-12-01T00:00:00Z"},"spec":{"schedule":"0 * * * *"},"status":{"lastScheduleTime":"2026-12-06T12:00:00Z","lastSuccessfulTime":"2026-12-06T11:01:00Z"}}
+JSON
+  cat >"$JOBS_FIXTURE" <<'JSON'
+{"items":[{"metadata":{"name":"older","creationTimestamp":"2026-12-06T10:00:00Z","ownerReferences":[{"kind":"CronJob","uid":"our-cron"}]},"status":{"failed":1}},{"metadata":{"name":"newest","creationTimestamp":"2026-12-06T12:00:00Z","ownerReferences":[{"kind":"CronJob","uid":"our-cron"}]},"status":{"succeeded":1}},{"metadata":{"name":"other","creationTimestamp":"2026-12-06T12:01:00Z","ownerReferences":[{"kind":"CronJob","uid":"other-cron"}]},"status":{"failed":1}}]}
+JSON
+  run run_cronjob_health
+  [ "$status" -eq 0 ]
+  sed -i 's/11:01:00Z/10:59:00Z/' "$cronjob_FIXTURE"
+  run run_cronjob_health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'last success is more than one schedule behind'* ]]
+  sed -i 's/"succeeded":1/"failed":1/' "$JOBS_FIXTURE"
+  run run_cronjob_health
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'newest job newest failed'* ]]
+  rm "$JOBS_FIXTURE"
+  run run_cronjob_health
+  [ "$status" -eq 2 ]
+}
+
+@test "multiple unit blocks use one systemctl call and preserve distinct properties" {
+  setup_health
+  health_unit active
+  cp "$UNIT_FIXTURES/example.service" "$UNIT_FIXTURES/other.service"
+  sed -i 's/example.service/other.service/; s/ActiveState=active/ActiveState=inactive/; s/Type=simple/Type=oneshot/; s/RemainAfterExit=no/RemainAfterExit=yes/' "$UNIT_FIXTURES/other.service"
+  echo 'toggle_units "health" follows example.service other.service' >>"$TOGGLES_CONF"
+  touch "$FLAGS/health"
+  mv "$TOGGLES_SYSTEMCTL" "$TOGGLES_SYSTEMCTL.inner"
+  cat >"$TOGGLES_SYSTEMCTL" <<'STUB'
+#!/usr/bin/env bash
+printf 'call\n' >>"$UNIT_FIXTURES/calls"
+exec "$0.inner" "$@"
+STUB
+  chmod +x "$TOGGLES_SYSTEMCTL"
+  run "$SCRIPT" __json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.units | length == 2 and .[0].active == "active" and .[1].active == "inactive" and .[1].expect == "active"' >/dev/null
+  [ "$(wc -l <"$UNIT_FIXTURES/calls")" -eq 1 ]
 }
