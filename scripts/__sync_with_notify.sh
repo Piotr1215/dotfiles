@@ -86,6 +86,10 @@ if [ "$sync_rc" -ne 0 ]; then
     exit 1
 fi
 
+if grep -Fq 'Skipping Linear sync: another sync is running' "$run_log"; then
+    exit 0
+fi
+
 # One line of outcome on stdout: a silent success is indistinguishable from a
 # run that never happened once the transcript goes to a different file.
 printf '[%s]: OK: github issue sync completed (exit %s)\n' "$(date +'%Y-%m-%dT%H:%M:%S%z')" "$sync_rc" | tee -a "$run_log"

@@ -2271,14 +2271,32 @@ run_locked_issue_sync() (
     local lock_dir="${TASKDATA:-${XDG_STATE_HOME:-$HOME/.local/state}/taskwarrior-sync}"
     mkdir -p "$lock_dir" || return 1
     exec 7>"$lock_dir/linear-sync.lock" || return 1
-    flock -x -w 120 7 || { log "ERROR: timed out waiting for another Linear sync"; return 1; }
-    "$@"
+    local lock_status=0 sync_status=0
+    flock -x -n -E 75 7 || lock_status=$?
+    if [[ "$lock_status" -eq 75 ]]; then
+        log "Skipping Linear sync: another sync is running"
+        return 0
+    elif [[ "$lock_status" -ne 0 ]]; then
+        log "ERROR: could not acquire Linear sync lock (status $lock_status)"
+        return "$lock_status"
+    fi
+    # Keep the lock in this shell only. Even a child that ignores timeout's
+    # signals cannot retain the lock after the supervised sync ends.
+    timeout --kill-after=10s "${LINEAR_SYNC_TIMEOUT:-45m}" \
+        env LINEAR_SYNC_LOCKED=1 bash "${BASH_SOURCE[0]}" "$@" 7>&- || sync_status=$?
+    if [[ "$sync_status" -eq 124 || "$sync_status" -eq 137 ]]; then
+        log "ERROR: Linear sync exceeded its time limit"
+    fi
+    return "$sync_status"
 )
 
 # Execute the main function or the detached prep worker. Legacy shortcuts pass
 # selected UUIDs to bulk sync; --task is the explicit single-issue contract.
 usage="Usage: $0 [--task UUID | --triage-only [--dry-run]]"
-if [[ "$1" == --triage-only ]]; then
+if [[ "${LINEAR_SYNC_LOCKED:-0}" == 1 ]]; then
+    unset LINEAR_SYNC_LOCKED
+    "$@"
+elif [[ "$1" == --triage-only ]]; then
     if [[ $# -eq 1 ]]; then
         run_locked_issue_sync sync_triage_only false
     elif [[ $# -eq 2 && "$2" == --dry-run ]]; then

@@ -100,6 +100,36 @@ teardown() {
 # ENVIRONMENT VALIDATION TESTS
 # ====================================================
 
+@test "overlapping linear sync skips without failing" {
+    mkdir -p "$XDG_STATE_HOME/taskwarrior-sync"
+    exec 8>"$XDG_STATE_HOME/taskwarrior-sync/linear-sync.lock"
+    flock -n 8
+    run run_locked_issue_sync main
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Skipping Linear sync: another sync is running'* ]]
+    flock -u 8
+}
+
+@test "timed out holder releases the lock even if a child retains its process" {
+    cat >> "$TEMP_SCRIPT" <<'EOF'
+if [[ ${LINEAR_SYNC_LOCKED:-0} == 1 ]]; then
+    trap '' TERM
+    sleep 30 &
+    wait
+fi
+EOF
+    export LINEAR_SYNC_TIMEOUT=0.2s
+    run run_locked_issue_sync main
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'exceeded its time limit'* ]]
+    flock -n "$XDG_STATE_HOME/taskwarrior-sync/linear-sync.lock" true
+}
+
+@test "supervisor marker does not leak to child workers" {
+    run env LINEAR_SYNC_LOCKED=1 bash scripts/__github_issue_sync.sh bash -c '[[ -z ${LINEAR_SYNC_LOCKED+x} ]]'
+    [ "$status" -eq 0 ]
+}
+
 @test "validate_env_vars detects missing LINEAR_API_KEY" {
     unset LINEAR_API_KEY
     run validate_env_vars

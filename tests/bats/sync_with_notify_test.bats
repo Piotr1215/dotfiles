@@ -38,6 +38,14 @@ setup() {
   grep -q 'OK: github issue sync completed' "$SYNC_LOG_FILE"
 }
 
+@test "an overlapping sync is reported as skipped, not completed" {
+  printf '#!/usr/bin/env bash\necho "Skipping Linear sync: another sync is running"\n' > "$SYNC_SCRIPT"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Skipping Linear sync: another sync is running'* ]]
+  [[ "$output" != *'sync completed'* ]]
+}
+
 @test "a command-not-found failure reports the reason and caps the log" {
   seq 1200 > "$SYNC_LOG_FILE"
   printf '#!/usr/bin/env bash\necho "line 1815: asses: command not found" >&2\nexit 127\n' > "$SYNC_SCRIPT"
