@@ -1,0 +1,5 @@
+# Keep credential decoys out of ordinary recursive searches.
+/.aws/
+/.ssh/
+/.electrum/
+/.config/solana/
