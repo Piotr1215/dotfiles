@@ -38,8 +38,12 @@ grep -Fqx 'Nice=19' "$service"
 grep -Fqx 'IOSchedulingClass=idle' "$service"
 grep -Fqx 'CPUQuota=25%' "$service"
 grep -Fqx 'TimeoutStartSec=5min' "$service"
-grep -Fqx 'OnActiveSec=30min' "$timer"
-grep -Fqx 'OnUnitActiveSec=30min' "$timer"
+grep -Fqx 'OnCalendar=*:0/30' "$timer"
+grep -Fqx 'Persistent=true' "$timer"
+if grep -Eq '^On(Active|UnitActive)Sec=' "$timer"; then
+    echo 'kctx timer has a reload-relative schedule' >&2
+    exit 1
+fi
 grep -Fqx 'RandomizedDelaySec=2min' "$timer"
 grep -Fqx 'ExecStart=%h/dev/dotfiles/scripts/__kctx_health_notify.sh' "$alert"
 grep -Fqx 'Description=Record a kctx connection refresh failure' "$alert"
