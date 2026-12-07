@@ -76,7 +76,8 @@ if a[0]=='snapshots':
  else: print(json.dumps([{'id':'test','time':'2099-01-01T00:00:00Z','paths':[str(h/'.local/share/task-backups')]}]))
 elif a[0]=='ls':
  if '--recursive' in a:
-  for i in range(6): print(json.dumps({'type':'file','path':str(h/f'fixture{i}'),'size':10}))
+  if not os.environ.get('ONLY_DECOY'):
+   for i in range(6): print(json.dumps({'type':'file','path':str(h/f'fixture{i}'),'size':10}))
   if os.environ.get('DECOY_FIXTURE'): print(json.dumps({'type':'file','path':str(h/'.ssh/id_rsa_old'),'size':10}))
  else:
   fixture=pathlib.Path(os.environ['BATS_TEST_TMPDIR'])/('restic-'+a[a.index('--json')+1]+'.jsonl')
@@ -589,4 +590,15 @@ JSON
   rm "$HOME/.backup_decoy_excludes"
   run "$DRILL_SCRIPT" --layer restic
   [ "$status" -eq 1 ]
+}
+
+@test "a snapshot containing only a decoy has no eligible sample files" {
+  mkdir -p "$HOME/.ssh"
+  printf 'decoy' > "$HOME/.ssh/id_rsa_old"
+  touch -d '@1' "$HOME/.ssh/id_rsa_old"
+  export DECOY_FIXTURE=1 ONLY_DECOY=1
+  run "$DRILL_SCRIPT" --layer restic
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"only 0 eligible snapshot files"* ]]
+  ! grep -F 'id_rsa_old' "$BATS_TEST_TMPDIR/restic-calls"
 }
