@@ -531,3 +531,18 @@ PY
 	done
 	[[ "$output" != *"/drop"* ]]
 }
+
+@test "env and home snapshots use the same decoy exclusion list" {
+    skip_if_encrypted "$BACKUP"
+    setup_backup_stubs
+    mkdir -p "$T/source"
+    : > "$T/source/.backup_restic_excludes"
+    echo hold > "$T/hold"
+    PATH="$stubs:$PATH" TMPDIR="$T" BACKUP_TEST_HOME="$T/source" BACKUP_HOLD_FILE="$T/hold" BACKUP_TEST_ROOT="$T/nas" run bash "$BACKUP"
+    [ "$status" -eq 2 ]
+    decoys="$(dirname "$(readlink -f "$BACKUP")")/../.backup_decoy_excludes"
+    env_line=$(grep -F '</home/decoder/.ssh/>' "$T/calls")
+    home_line=$(grep -F "<$T/source/>" "$T/calls")
+    [[ "$env_line" == *"<--exclude-file> <$decoys>"* ]]
+    [[ "$home_line" == *"<--exclude-file> <$decoys>"* ]]
+}

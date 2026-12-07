@@ -6,11 +6,7 @@
 # (scripts/__backup_drive.sh) holds ~/Videos, ~/models, ~/Downloads and ~/music
 # whole, large files included, with read-only snapshots of the 3 last distinct ~/music states.
 
-# Credential decoys must never be read by a backup.
-${BACKUP_SOURCE_HOME}/.aws/credentials.old
-${BACKUP_SOURCE_HOME}/.ssh/id_rsa_old
-${BACKUP_SOURCE_HOME}/.config/solana/id.json
-${BACKUP_SOURCE_HOME}/.electrum/wallets/default_wallet
+# Credential decoys are shared with the env snapshot and drill via .backup_decoy_excludes.
 
 # own layers: GitHub, the NAS mirror and the uncommitted-work capture
 ${BACKUP_SOURCE_HOME}/dev

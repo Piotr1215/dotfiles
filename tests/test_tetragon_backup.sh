@@ -11,7 +11,7 @@ touch "$tmp/home/.aws/keep"
 rsync -avn --out-format='%n' --filter="merge $root/.backup_patterns" "$tmp/home/" "$tmp/out/" >"$tmp/list"
 for path in "${paths[@]}"; do
     if rg -F -x "$path" "$tmp/list"; then echo "backup included $path" >&2; exit 1; fi
-    rg -F -x '${BACKUP_SOURCE_HOME}/'"$path" "$root/.backup_restic_excludes" >/dev/null
+    rg -F -x '${BACKUP_SOURCE_HOME}/'"$path" "$root/.backup_decoy_excludes" >/dev/null
 done
 rg -F -x '.aws/keep' "$tmp/list" >/dev/null
 shellcheck "$root/tests/test_tetragon_backup.sh"
