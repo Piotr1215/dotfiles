@@ -17,6 +17,9 @@ setup() {
 	# The login profile exports the real repo and password file; a test that
 	# reaches real restic must never inherit them.
 	unset RESTIC_REPOSITORY RESTIC_PASSWORD_FILE RESTIC_PASSWORD
+	# Snapshots go to the restic stub on PATH, never through real sudo to the
+	# read-all copy (backup_restic_snapshot_test.bats covers that route).
+	export BACKUP_RESTIC_READER=
 }
 
 @test "__backup.sh runs on with no X session" {

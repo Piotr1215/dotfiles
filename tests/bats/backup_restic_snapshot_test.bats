@@ -11,6 +11,8 @@ setup() {
 	mkdir -p "$BATS_TEST_TMPDIR/bin"
 	export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 	eval "$(sed -n '/^restic_snapshot() {/,/^}/p' "$SCRIPT")"
+	# Plain restic from PATH, the stub below; the read-all route has its own test.
+	export BACKUP_RESTIC_READER=
 	FAILED=()
 	LOGGED=""
 	log() { LOGGED+="[$1] $2"$'\n'; }
@@ -72,4 +74,26 @@ stub_restic() {
 	stub_restic 0 'some note'
 	run restic_snapshot "restic home" /x
 	[[ "$output" == *'some note'* ]]
+}
+
+# Stub sudo: records its arguments, one per line, and exits with the given code.
+stub_sudo() {
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"%s/sudo-args"\nexit %s\n' "$BATS_TEST_TMPDIR" "$1" >"$BATS_TEST_TMPDIR/bin/sudo"
+	chmod +x "$BATS_TEST_TMPDIR/bin/sudo"
+}
+
+@test "by default the snapshot runs the read-all copy under the backup-read group" {
+	stub_sudo 0
+	unset BACKUP_RESTIC_READER
+	restic_snapshot "restic home" --tag home /x
+	[ "${#FAILED[@]}" -eq 0 ]
+	expected=$'-n\n-g\nbackup-read\n--preserve-env=RESTIC_REPOSITORY,RESTIC_PASSWORD_FILE,BACKUP_SOURCE_HOME\n/usr/local/lib/backup-restic/restic\nbackup\n--tag\nhome\n/x'
+	[ "$(cat "$BATS_TEST_TMPDIR/sudo-args")" = "$expected" ]
+}
+
+@test "a refused sudo for the read-all copy is a failed snapshot" {
+	stub_sudo 1
+	BACKUP_RESTIC_READER=/opt/reader restic_snapshot "restic home" /x || true
+	[ "${FAILED[0]}" = "restic home" ]
+	[ "$(sed -n 5p "$BATS_TEST_TMPDIR/sudo-args")" = "/opt/reader" ]
 }

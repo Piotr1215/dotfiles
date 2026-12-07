@@ -91,7 +91,7 @@ ${BACKUP_SOURCE_HOME}/.ollama/models
 # downloadable image
 ${BACKUP_SOURCE_HOME}/vms
 
-# rootless Docker internals (images, layers, build cache), pulled again from registries; overlay dirs belong to subuids restic cannot read, volumes stay covered
+# rootless Docker internals (images, layers, build cache), pulled again from registries; volumes stay covered
 ${BACKUP_SOURCE_HOME}/.local/share/docker/*
 !${BACKUP_SOURCE_HOME}/.local/share/docker/volumes
 
