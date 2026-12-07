@@ -8,6 +8,11 @@ skip_global_compinit=1
 export EDITOR=nvim
 export VISUAL=nvim
 
+# Non-interactive shells need the same ripgrep defaults as interactive shells.
+if [[ -f "$HOME/.ripgreprc" ]]; then
+    export RIPGREP_CONFIG_PATH="$HOME/.ripgreprc"
+fi
+
 # Agents must be able to trust a search result. rg reads ~/.ripgreprc
 # (--hidden, skip .git); fd has no config file, so plain fd missed every
 # dot-path (.zshrc, .claude/) and agents concluded files did not exist. This

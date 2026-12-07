@@ -19,6 +19,26 @@ setup() {
 
 hits() { rg -l NEEDLE "$@" | sort; }
 
+@test "non-interactive zsh exports the config and rg searches hidden files" {
+	mkdir -p "$T/home/.cargo" "$T/zdot" "$T/search/.hidden"
+	: >"$T/home/.cargo/env"
+	cp "$REPO_ROOT/.ripgreprc" "$T/home/.ripgreprc"
+	ln -s "$REPO_ROOT/.zshenv" "$T/zdot/.zshenv"
+	echo NEEDLE >"$T/search/.hidden/f"
+	run env -u RIPGREP_CONFIG_PATH HOME="$T/home" ZDOTDIR="$T/zdot" zsh -c 'print -r -- "$RIPGREP_CONFIG_PATH"; rg -l NEEDLE "$1"' -- "$T/search"
+	[ "$status" -eq 0 ]
+	[ "$output" = "$(printf '%s\n' "$T/home/.ripgreprc" "$T/search/.hidden/f")" ]
+}
+
+@test "non-interactive zsh does not export a missing config" {
+	mkdir -p "$T/home/.cargo" "$T/zdot"
+	: >"$T/home/.cargo/env"
+	ln -s "$REPO_ROOT/.zshenv" "$T/zdot/.zshenv"
+	run env -u RIPGREP_CONFIG_PATH HOME="$T/home" ZDOTDIR="$T/zdot" zsh -c 'print -r -- ${RIPGREP_CONFIG_PATH-unset}'
+	[ "$status" -eq 0 ]
+	[ "$output" = unset ]
+}
+
 @test "excluded directories stay out from the root, at any depth" {
 	cd "$T"
 	run hits
