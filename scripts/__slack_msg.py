@@ -10,6 +10,12 @@ a message draft Slack, it's simply forwards the command to Gordon".
 The place helper reads the composer over its unix socket. A successful capture
 clears the composer and emits an intake event; failures are reported by toast.
 
+;;msg also works in a Linear comment box. Linear runs in Google Chrome and its tab title holds the issue
+id ("Inbox › DEVOPS-2045 title - Google Chrome", or "DEVOPS-2045 title - Google Chrome"). When Chrome is focused on
+such a title, the words come from the box (select all, copy, restore the old clipboard), the box is cleared and the
+event carries place=linear and issue=<id> instead of a channel. Piotr, 7 Dec: "extend the MSG ... which would work in
+the same way how the MSG works, but instead help me with responses in linear".
+
 Usage: __slack_msg.py [erase] [--cmd]
   erase  characters to erase first (the trigger and its space), from AutoKey.
   --cmd  the ;;cmd form: a command for Gordon, not a reply request.
@@ -33,6 +39,88 @@ WORKSPACE = os.environ.get("SLACK_WORKSPACE_URL", "https://loft-labs-inc.slack.c
 # The flatpak window (the one with the composer) reports "com.slack.slack", not "slack".
 SLACK_CLASSES = {"slack", "com.slack.slack"}
 MODES = {"msg": (";;msg", "reply-request"), "cmd": (";;cmd", "command")}
+
+
+CHROME_CLASSES = {"google-chrome", "google-chrome-stable"}
+# Linear's tab title: the id at the start, or after a breadcrumb (Inbox › ...), then the issue title.
+LINEAR_TITLE = re.compile(r"^(?:[^›]*›\s*)*([A-Z][A-Z0-9]*-\d+)\s+(.+?)(?:\s+-\s+Google Chrome)?$")
+
+
+def linear_issue_of(title):
+    """(issue id, issue title) from a Chrome tab title that is a Linear issue, else None. A GitHub page that names an issue id
+    ends in "GitHub" and never counts."""
+    title = (title or "").strip()
+    bare = re.sub(r"\s+-\s+Google Chrome$", "", title)
+    found = LINEAR_TITLE.match(title)
+    if not found or bare.endswith("GitHub"):
+        return None
+    return found.group(1), found.group(2)
+
+
+def linear_focused():
+    """(issue id, issue title) when the active window is Chrome on a Linear issue, else None."""
+    try:
+        active = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True, check=False)
+        if active.returncode != 0 or not active.stdout.strip().isdigit():
+            return None
+        wid = active.stdout.strip()
+        result = subprocess.run(["xprop", "-id", wid, "WM_CLASS"], capture_output=True, text=True, check=False)
+        classes = re.findall(r'"([^"\\]*)"', result.stdout)
+        if result.returncode != 0 or not any(c.lower() in CHROME_CLASSES for c in classes):
+            return None
+        name = subprocess.run(["xdotool", "getwindowname", wid], capture_output=True, text=True, check=False)
+        return linear_issue_of(name.stdout) if name.returncode == 0 else None
+    except OSError:
+        return None
+
+
+def get_clipboard():
+    """The clipboard text, or None when it is empty or xclip fails."""
+    try:
+        out = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def linear_words():
+    """The focused Linear comment box's text: select all and copy, then put the old clipboard back. A sentinel on the clipboard
+    tells an empty box (nothing copied) from text."""
+    old = get_clipboard()
+    sentinel = f"__slack_msg_{os.getpid()}_{time.time_ns()}"
+    set_clipboard(sentinel)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a", "ctrl+c"], check=False)
+    time.sleep(0.15)
+    got = get_clipboard()
+    if old is not None:
+        set_clipboard(old)
+    return "" if got is None or got == sentinel else got
+
+
+def emit_linear(issue, title, words):
+    """The Linear form of the request: place=linear and the issue, no channel (intake handlers/reply/open reads them)."""
+    emitter = os.environ.get("SLACK_MSG_EMIT", str(Path.home() / ".claude/scripts/__intake_emit.py"))
+    return subprocess.run([emitter, "--source", "slack-msg", "--kind", "reply-request", "--title", words or "(no words)",
+                           "--meta", "place=linear", "--meta", f"issue={issue}", "--meta", "how=page",
+                           "--meta", f"label={issue} {title}"], capture_output=True, text=True, check=False)
+
+
+def run_linear(issue, title, record):
+    """The Linear path of ;;msg; the exit code. The box is cleared once its words are read, as on Slack; a failure leaves them on the clipboard."""
+    words = linear_words().replace(";;msg", "").strip()
+    record.update(place="linear", issue=issue, words=words)
+    clear_composer()
+    seen = {"words": words}
+    try:
+        emitted = emit_linear(issue, title, words)
+        record["emit"] = {"returncode": emitted.returncode, "stdout": emitted.stdout.strip(), "stderr": emitted.stderr.strip()}
+        if emitted.returncode:
+            fail(seen, emitted.stderr.strip() or emitted.stdout.strip() or f"emitter exited {emitted.returncode}")
+        return int(emitted.returncode != 0)
+    except OSError as e:
+        record["emit"] = {"error": str(e)}
+        fail(seen, str(e))
+        return 1
 
 
 def erase(count):
@@ -148,6 +236,14 @@ def main(argv):
     erase(count)
     time.sleep(0.15)
     record = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    linear = linear_focused() if mode == "msg" else None
+    if linear:
+        result = run_linear(*linear, record)
+        record["mode"] = mode
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as f:
+            f.write(json.dumps(record) + "\n")
+        return result
     try:
         seen = ask_place()
     except Exception as e:  # the toast is the only place he sees a failure
