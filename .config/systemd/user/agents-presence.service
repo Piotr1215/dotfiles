@@ -2,6 +2,8 @@
 Description=Agents bus presence cache (agents.presence -> ~/.cache/agents-presence.tsv)
 Documentation=file:%h/dev/dotfiles/scripts/__agents_presence.sh
 After=network-online.target
+# Keep retrying while the tailnet DNS is unavailable.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
