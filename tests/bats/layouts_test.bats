@@ -198,10 +198,11 @@ pick_next() {
   [ "$output" = $'left:222\nright:333' ]
 }
 
-# Layout 19: the reply desk hands over its own window; Slack left, desk right.
+# Layouts 19 and 20: the reply desk hands over its own window; Slack (19) or
+# the browser window it names (20, LEFT=browser) left, desk right.
 desk_split() {
   SLACK="$1" bash -c '
-    source <(sed -n "/^slack_desk_vertical()/,/^}/p" "$1")
+    source <(sed -n "/^desk_vertical()/,/^}/p" "$1")
     WA_Y=64 WA_H=2100 HALF_W=1920 MID_X=1920
     xdotool() {
       case "$1" in
@@ -214,7 +215,7 @@ desk_split() {
     tile_left() { echo "left:$1"; }
     tile_right() { echo "right:$1"; }
     tile_place() { echo "place:$*"; }
-    slack_desk_vertical
+    desk_vertical "${LEFT:-slack}"
   ' bash "$LAYOUTS"
 }
 
@@ -238,6 +239,18 @@ desk_split() {
 
 @test "reply desk split without slack moves nothing and succeeds quietly" {
   LAYOUT_DESK_WINDOW=444 run desk_split ""
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "layout 20 tiles the browser the desk names left and the desk right, never Slack" {
+  LAYOUT_DESK_WINDOW=444 LAYOUT_BROWSER_WINDOW=777 LEFT=browser run desk_split 222
+  [ "$status" -eq 0 ]
+  [ "$output" = $'desktop:777:1\ndesktop:444:1\nleft:777\nright:444' ]
+}
+
+@test "layout 20 without a browser window moves nothing and succeeds quietly" {
+  LAYOUT_DESK_WINDOW=444 LAYOUT_BROWSER_WINDOW="" LEFT=browser run desk_split 222
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }

@@ -6,7 +6,7 @@
 IFS=$'\n\t'
 
 if [[ -z "$1" ]]; then
-	echo "Usage: $0 {1-19}"
+	echo "Usage: $0 {1-20}"
 	exit 1
 fi
 
@@ -339,22 +339,29 @@ slack_alacritty_vertical() {
 # right half splits: desk on the top two thirds, editor on the bottom third
 # ("and 1/3 would nvim take?", "so it looks nice and tidy?"). No Slack window
 # leaves everything where it is and says nothing; no desk window fails quietly.
-slack_desk_vertical() {
-	local slack_window desk_window="${LAYOUT_DESK_WINDOW:-}" editor_window="${LAYOUT_EDITOR_WINDOW:-}" top_h here w
+# Layout 20 puts the browser window the desk names in LAYOUT_BROWSER_WINDOW on
+# the left half instead, for a Linear row (Piotr, 7 Dec: "shouldn't it open
+# half half web browser instead of Slack").
+desk_vertical() {
+	local left_window desk_window="${LAYOUT_DESK_WINDOW:-}" editor_window="${LAYOUT_EDITOR_WINDOW:-}" top_h here w
 	[[ -n "$desk_window" ]] || return 1
-	slack_window=$(xdotool search --onlyvisible --classname Slack | head -n 1)
-	[[ -n "$slack_window" ]] || return 0
+	if [[ "${1:-slack}" == browser ]]; then
+		left_window="${LAYOUT_BROWSER_WINDOW:-}"
+	else
+		left_window=$(xdotool search --onlyvisible --classname Slack | head -n 1)
+	fi
+	[[ -n "$left_window" ]] || return 0
 	# A window on another workspace comes to this one first: TileXid
 	# unminimizes and unmaximizes, but activating a window elsewhere would
 	# switch workspaces (Piotr, 5 Dec: "ctrl-alt-r doesn't bring slack and the
 	# gtk app together").
 	here=$(xdotool get_desktop 2>/dev/null) || here=""
 	if [[ "$here" =~ ^[0-9]+$ ]]; then
-		for w in "$slack_window" "$desk_window" $editor_window; do
+		for w in "$left_window" "$desk_window" $editor_window; do
 			xdotool set_desktop_for_window "$w" "$here" 2>/dev/null || true
 		done
 	fi
-	tile_left "$slack_window"
+	tile_left "$left_window"
 	if [[ "${LAYOUT_DESK_PLACE:-half}" == split && -n "$editor_window" ]]; then
 		top_h=$((WA_H * 2 / 3))
 		tile_place "$desk_window" "$MID_X" "$WA_Y" "$HALF_W" "$top_h"
@@ -589,9 +596,10 @@ case $1 in
 14) browser_browser_browser_alacritty ;;
 17) alacritty_alacritty_vertical ;;
 18) alacritty_firefox_vertical_focus_terminal ;;
-19) slack_desk_vertical ;;
+19) desk_vertical slack ;;
+20) desk_vertical browser ;;
 *)
-	echo "Usage: $0 {1-19}"
+	echo "Usage: $0 {1-20}"
 	exit 1
 	;;
 esac
