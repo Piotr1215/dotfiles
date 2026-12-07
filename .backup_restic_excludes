@@ -91,6 +91,9 @@ ${BACKUP_SOURCE_HOME}/.ollama/models
 # downloadable image
 ${BACKUP_SOURCE_HOME}/vms
 
+# rootless Docker images, layers and the kind registry cache, pulled again from registries; its overlay dirs belong to subuids restic cannot read
+${BACKUP_SOURCE_HOME}/.local/share/docker
+
 # local copy of Gmail; the server holds every message
 ${BACKUP_SOURCE_HOME}/.local/share/mail
 
