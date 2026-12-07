@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('handoff_navigate', ROOT / '__handoff_navigate.py')
@@ -131,6 +132,27 @@ def locate(task):
     notify(f'Finding where to reply: {title}')
     return True
 
+ARM_S = 15
+
+def armed(task):
+    """True on the second press of 2 on the same task within ARM_S seconds; the first press only asks. A locate runs two model
+    calls and opens a job, so a stray press must cost nothing, as a and d on the desk ask first (side review, 7 Dec: "a stray press
+    is no longer harmless")."""
+    folder = Path(os.environ.get('TUI_REPLY_ARM_DIR') or Path(os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'tui-reply-arm')
+    mark = folder / task['uuid']
+    try:
+        if mark.exists() and time.time() - mark.stat().st_mtime <= ARM_S:
+            mark.unlink(missing_ok=True)
+            return True
+        folder.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+    except OSError:
+        return False
+    title = str(task.get('description', '')).strip() or task['uuid'][:8]
+    print(f'Press 2 again to find where to reply: {title}')
+    notify(f'Press 2 again to find where to reply: {title}')
+    return False
+
 def run_locate(uuid):
     """The detached half of locate: __reply_job.py from-task picks the place and opens the job, then the desk opens on it."""
     job_bin = os.environ.get('REPLY_JOB_BIN', str(Path.home() / '.claude/scripts/__reply_job.py'))
@@ -187,6 +209,8 @@ def main(args):
     if not reply and selected and not thread and not notice:
         if dry:
             print('locate: ' + selected['uuid'])
+            return 0
+        if not armed(selected):
             return 0
         if locate(selected):
             return 0

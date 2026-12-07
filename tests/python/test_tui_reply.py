@@ -16,6 +16,7 @@ DRAFT = '11f6585d-2e90-487c-b800-a119ac9a0f68'
 @pytest.fixture(autouse=True)
 def no_live_reply_jobs(monkeypatch, tmp_path):
     monkeypatch.setenv('REPLY_JOB_BIN', str(tmp_path / 'missing-job-bin'))
+    monkeypatch.setenv('TUI_REPLY_ARM_DIR', str(tmp_path / 'arm'))
 
 def row(uuid, *notes, tags=(), status='pending'):
     return {'uuid': uuid, 'status': status, 'tags': list(tags),
@@ -107,8 +108,28 @@ def test_no_thread_hands_the_task_to_the_drafter(monkeypatch, capsys):
     monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
     monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
     assert reply.main([TASK]) == 0
+    assert capsys.readouterr().out == 'Press 2 again to find where to reply: Consider signed commits\n'
+    assert calls == [['notify-send', 'Press 2 again to find where to reply: Consider signed commits']]
+    calls.clear()
+    assert reply.main([TASK]) == 0
     assert capsys.readouterr().out == 'Finding where to reply: Consider signed commits\n'
     assert calls == [[reply.sys.executable, str(PATH), '--locate', TASK], ['notify-send', 'Finding where to reply: Consider signed commits']]
+
+def test_a_stale_or_other_press_only_asks_again(tmp_path, monkeypatch, capsys):
+    """A stray press starts nothing: only a second press on the same task within ARM_S seconds runs the drafter."""
+    other = '0b1c2d3e-0000-4000-8000-000000000001'
+    rows = [row(TASK), row(other)]
+    calls = []
+    monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(rows)))
+    monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
+    assert reply.main([TASK]) == 0
+    assert reply.main([other]) == 0
+    mark = tmp_path / 'arm' / TASK
+    old = time.time() - reply.ARM_S - 1
+    import os
+    os.utime(mark, (old, old))
+    assert reply.main([TASK]) == 0
+    assert all(argv[0] == 'notify-send' and argv[1].startswith('Press 2 again') for argv in calls)
 
 def test_locate_that_cannot_start_says_nothing_is_pending(monkeypatch, capsys):
     task = row(TASK)
@@ -119,6 +140,9 @@ def test_locate_that_cannot_start_says_nothing_is_pending(monkeypatch, capsys):
         calls.append(argv)
     monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
     monkeypatch.setattr(reply.subprocess, 'Popen', popen)
+    assert reply.main([TASK]) == 0
+    capsys.readouterr()
+    calls.clear()
     assert reply.main([TASK]) == 0
     assert capsys.readouterr().out == 'No pending reply for this task.\n'
     assert calls == [['notify-send', 'No pending reply for this task.']]
