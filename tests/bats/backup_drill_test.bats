@@ -10,6 +10,8 @@ setup() {
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   export DRILL_SCRIPT="$BATS_TEST_DIRNAME/../../scripts/__backup_drill.sh"
   mkdir -p "$HOME/.local/state" "$HOME/.local/share/task-backups" "$HOME/.task" "$HOME/dev" "$BACKUP_ROOT/home" "$BACKUP_ROOT/dev" "$BACKUP_ROOT/taskwarrior-mirror" "$BACKUP_ROOT/system-backup/etc" "$BATS_TEST_TMPDIR/bin"
+  export BACKUP_DECOY_EXCLUDES="$HOME/.backup_decoy_excludes"
+  cp "$BATS_TEST_DIRNAME/../../.backup_decoy_excludes" "$BACKUP_DECOY_EXCLUDES"
   date +%s > "$HOME/.local/state/backup-last-success"
   python3 - <<'PY'
 import os, pathlib, sqlite3
@@ -75,6 +77,7 @@ if a[0]=='snapshots':
 elif a[0]=='ls':
  if '--recursive' in a:
   for i in range(6): print(json.dumps({'type':'file','path':str(h/f'fixture{i}'),'size':10}))
+  if os.environ.get('DECOY_FIXTURE'): print(json.dumps({'type':'file','path':str(h/'.ssh/id_rsa_old'),'size':10}))
  else:
   fixture=pathlib.Path(os.environ['BATS_TEST_TMPDIR'])/('restic-'+a[a.index('--json')+1]+'.jsonl')
   if fixture.exists(): print(fixture.read_text(),end='')
@@ -566,4 +569,24 @@ JSON
   RESTIC_CHECK_FAIL=1 run "$DRILL_SCRIPT" --layer drive-restic
   [ "$status" -eq 1 ]
   [ ! -e "$CRON_COUNT_FILE" ]
+}
+
+@test "restic and drive sampling skip decoys retained in old snapshots" {
+  mkdir -p "$HOME/.ssh"
+  printf 'decoy' > "$HOME/.ssh/id_rsa_old"
+  touch -d '@1' "$HOME/.ssh/id_rsa_old"
+  export DECOY_FIXTURE=1
+  run "$DRILL_SCRIPT" --layer restic
+  [ "$status" -eq 0 ]
+  ! grep -F 'id_rsa_old' "$BATS_TEST_TMPDIR/restic-calls"
+  media_drive
+  run "$DRILL_SCRIPT" --layer drive-restic
+  [ "$status" -eq 0 ]
+  ! grep -F 'id_rsa_old' "$BATS_TEST_TMPDIR/restic-calls"
+}
+
+@test "restic sampling fails closed when the decoy list is missing" {
+  rm "$HOME/.backup_decoy_excludes"
+  run "$DRILL_SCRIPT" --layer restic
+  [ "$status" -eq 1 ]
 }

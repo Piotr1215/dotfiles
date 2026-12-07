@@ -1,0 +1,5 @@
+# Literal paths relative to BACKUP_SOURCE_HOME. Keep credential decoys here.
+${BACKUP_SOURCE_HOME}/.aws/credentials.old
+${BACKUP_SOURCE_HOME}/.ssh/id_rsa_old
+${BACKUP_SOURCE_HOME}/.config/solana/id.json
+${BACKUP_SOURCE_HOME}/.electrum/wallets/default_wallet

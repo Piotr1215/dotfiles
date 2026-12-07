@@ -5,6 +5,7 @@ set -eo pipefail
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export DRILL_SCRATCH="$T"
+export BACKUP_DECOY_EXCLUDES="${BACKUP_DECOY_EXCLUDES:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.backup_decoy_excludes}"
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-/mnt/nas-backup/secure-store}"
 export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$HOME/.config/restic/password}"
 python3 - "$@" <<'PY'
@@ -55,6 +56,21 @@ def compare(source, mirror, dest, fetch=shutil.copyfile):
     if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
         raise RuntimeError('live file changed during comparison')
 
+# Read the same literal decoy paths used by both restic snapshots.
+def decoy_paths():
+    paths = set()
+    prefix = '${BACKUP_SOURCE_HOME}/'
+    for line in pathlib.Path(os.environ['BACKUP_DECOY_EXCLUDES']).read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if not line.startswith(prefix) or any(c in line for c in '*?[]\\') or '..' in pathlib.PurePosixPath(line[len(prefix):]).parts:
+            raise RuntimeError('invalid decoy exclusion')
+        paths.add(home / line[len(prefix):])
+    if not paths:
+        raise RuntimeError('decoy exclusion list is empty')
+    return paths
+
 # Pick random eligible regular files without following links out of the mirror.
 def mirror_check(name):
     mirror = nas / name
@@ -71,6 +87,7 @@ def mirror_check(name):
         stamp = int((home / '.local/state/backup-last-success').read_text().strip())
     if not mirror.is_dir() or stamp <= 0:
         raise RuntimeError('mirror or successful nightly timestamp missing')
+    excluded = decoy_paths() if name == 'home' else set()
     sample = []
     for root, dirs, files in os.walk(mirror, followlinks=False):
         # These home-mirror destinations are populated from other sources by
@@ -83,6 +100,8 @@ def mirror_check(name):
         for file in files:
             p = pathlib.Path(root) / file
             source = live / p.relative_to(mirror)
+            if source in excluded:
+                continue
             try:
                 if p.is_symlink() or not p.is_file() or source.is_symlink() or not source.is_file() or source.stat().st_mtime >= stamp:
                     continue
@@ -122,6 +141,7 @@ def restic_check(repo=None):
     rows = database(tmp / str(task_copy).lstrip('/'))
     snap = nightly[0]
     cutoff = datetime.datetime.fromisoformat(snap['time'].replace('Z', '+00:00')).timestamp()
+    excluded = decoy_paths()
     # Reservoir sampling avoids storing the full potentially large listing.
     proc = subprocess.Popen([*restic, 'ls', '--no-lock', '--json', '--recursive', snap['id']], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     candidates = []
@@ -132,6 +152,8 @@ def restic_check(repo=None):
         if node.get('type') != 'file' or not 0 < node.get('size', 0) <= 1048576 or not path.startswith(str(home) + '/') or any(c in path for c in '*?[]\\\n'):
             continue
         p = pathlib.Path(path)
+        if p in excluded:
+            continue
         try:
             if p.is_symlink() or not p.is_file() or p.stat().st_mtime >= cutoff:
                 continue
