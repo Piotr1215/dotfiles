@@ -16,7 +16,7 @@ DRAFT = '11f6585d-2e90-487c-b800-a119ac9a0f68'
 @pytest.fixture(autouse=True)
 def no_live_reply_jobs(monkeypatch, tmp_path):
     monkeypatch.setenv('REPLY_JOB_BIN', str(tmp_path / 'missing-job-bin'))
-    monkeypatch.setenv('TUI_REPLY_ARM_DIR', str(tmp_path / 'arm'))
+    monkeypatch.setenv('TUI_REPLY_LOCK_DIR', str(tmp_path / 'locks'))
 
 def row(uuid, *notes, tags=(), status='pending'):
     return {'uuid': uuid, 'status': status, 'tags': list(tags),
@@ -100,52 +100,51 @@ def test_sent_on_task_clears_own_reply():
     assert reply.find_reply(task, [task]) == task
 
 def test_no_thread_hands_the_task_to_the_drafter(monkeypatch, capsys):
-    """Piotr, 7 Dec: "if drafter can place a draft in the system like this it's good". Key 2 on a task with no job, no draft
-    and no thread starts the detached locate and says so; it never blocks the TUI."""
     task = row(TASK)
     task['description'] = 'Consider signed commits'
     calls = []
     monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
     monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
     assert reply.main([TASK]) == 0
-    assert capsys.readouterr().out == 'Press 2 again to find where to reply: Consider signed commits\n'
-    assert calls == [['notify-send', 'Press 2 again to find where to reply: Consider signed commits']]
-    calls.clear()
-    assert reply.main([TASK]) == 0
     assert capsys.readouterr().out == 'Finding where to reply: Consider signed commits\n'
-    assert calls == [[reply.sys.executable, str(PATH), '--locate', TASK], ['notify-send', 'Finding where to reply: Consider signed commits']]
+    assert calls == [[reply.sys.executable, str(PATH), '--locate', TASK]]
 
-def test_a_stale_or_other_press_only_asks_again(tmp_path, monkeypatch, capsys):
-    """A stray press starts nothing: only a second press on the same task within ARM_S seconds runs the drafter."""
-    other = '0b1c2d3e-0000-4000-8000-000000000001'
-    rows = [row(TASK), row(other)]
-    calls = []
-    monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(rows)))
-    monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
-    assert reply.main([TASK]) == 0
-    assert reply.main([other]) == 0
-    mark = tmp_path / 'arm' / TASK
-    old = time.time() - reply.ARM_S - 1
-    import os
-    os.utime(mark, (old, old))
-    assert reply.main([TASK]) == 0
-    assert all(argv[0] == 'notify-send' and argv[1].startswith('Press 2 again') for argv in calls)
-
-def test_locate_that_cannot_start_says_nothing_is_pending(monkeypatch, capsys):
+def test_repeat_press_while_locate_runs_does_not_start_another(tmp_path, monkeypatch, capsys):
+    import fcntl
     task = row(TASK)
     calls = []
-    def popen(argv, **kwargs):
-        if argv[0] == reply.sys.executable:
-            raise OSError('no python')
-        calls.append(argv)
     monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
-    monkeypatch.setattr(reply.subprocess, 'Popen', popen)
+    monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
+    folder = tmp_path / 'locks'
+    folder.mkdir()
+    with (folder / TASK).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert reply.main([TASK]) == 0
+        assert capsys.readouterr().out.startswith('Already finding where to reply:')
+        assert calls == []
     assert reply.main([TASK]) == 0
-    capsys.readouterr()
-    calls.clear()
+    assert len(calls) == 1
+
+def test_lock_is_held_by_detached_lookup(tmp_path, monkeypatch, capsys):
+    task = row(TASK)
+    job = tmp_path / 'job'
+    job.write_text("#!/bin/sh\ntouch \"$STUB_DIR/started\"\nsleep 1\necho '{\"state\":\"ok\",\"action\":\"none\"}'\n")
+    job.chmod(0o755)
+    monkeypatch.setenv('STUB_DIR', str(tmp_path))
+    monkeypatch.setenv('REPLY_JOB_BIN', str(job))
+    assert reply.locate(task)
+    assert wait_for(tmp_path / 'started') == ''
+    assert reply.locate(task)
+    assert 'Already finding where to reply:' in capsys.readouterr().out
+
+def test_locate_that_cannot_start_reports_failure(monkeypatch, capsys):
+    task = row(TASK)
+    monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
+    def fail(*args, **kwargs):
+        raise OSError('no python')
+    monkeypatch.setattr(reply.subprocess, 'Popen', fail)
     assert reply.main([TASK]) == 0
-    assert capsys.readouterr().out == 'No pending reply for this task.\n'
-    assert calls == [['notify-send', 'No pending reply for this task.']]
+    assert capsys.readouterr().out.startswith('Could not start finding where to reply:')
 
 def locate_stub(tmp_path, monkeypatch, answer, code=0):
     job_bin = tmp_path / 'job'
@@ -159,6 +158,7 @@ def locate_stub(tmp_path, monkeypatch, answer, code=0):
     monkeypatch.setenv('REPLY_JOB_BIN', str(job_bin))
     monkeypatch.setenv('REPLY_DESK_BIN', str(desk_bin))
     notes = []
+    monkeypatch.setattr(reply, 'locate_result', lambda text, failure=False: notes.append(text))
     real = reply.subprocess.Popen
     monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kw: notes.append(argv[1]) if argv[0] == 'notify-send' else real(argv, **kw))
     return notes
@@ -186,6 +186,22 @@ def test_locate_failure_names_the_error(tmp_path, monkeypatch):
     notes = locate_stub(tmp_path, monkeypatch, '', code=1)
     assert reply.main(['--locate', TASK]) == 1
     assert notes == ['Could not find where to reply: reply-job: lookup failed']
+
+def test_locate_result_uses_tmux_and_only_notifies_unshown_failures(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(reply.subprocess, 'run', lambda argv, **kwargs: calls.append(argv))
+    monkeypatch.setattr(reply, 'notify', lambda text: calls.append(['notify-send', text]))
+    reply.locate_result('No place to reply')
+    reply.locate_result('Lookup failed', failure=True)
+    assert calls == [['tmux', 'display-message', 'No place to reply'],
+                     ['tmux', 'display-message', 'Lookup failed']]
+    def no_tmux(*args, **kwargs):
+        raise OSError('no tmux')
+    monkeypatch.setattr(reply.subprocess, 'run', no_tmux)
+    reply.locate_result('No place to reply')
+    reply.locate_result('Lookup failed', failure=True)
+    assert capsys.readouterr().out == 'No place to reply\n'
+    assert calls[-1] == ['notify-send', 'Lookup failed']
 
 def test_linear_job_on_the_tasks_issue_opens_the_desk(tmp_path, monkeypatch, capsys):
     task = row(TASK)

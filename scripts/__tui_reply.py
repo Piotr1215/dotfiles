@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Open a selected task's pending reply without starting or changing the task."""
+import fcntl
 import importlib.util
 import json
 import os
@@ -7,7 +8,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 
 ROOT = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('handoff_navigate', ROOT / '__handoff_navigate.py')
@@ -119,39 +119,35 @@ def notify(text):
         pass
 
 def locate(task):
-    """Hand a task that names no thread and no draft to the drafter, which works out where its reply belongs, opens the job there
-    and the desk follows. Piotr, 7 Dec: "if drafter can place a draft in the system like this it's good". Runs detached, since
-    finding the place takes a minute; False when it cannot start, so key 2 says there is nothing to open."""
+    """Start one detached lookup per task; the child holds the lock until it exits."""
     title = str(task.get('description', '')).strip() or task['uuid'][:8]
+    folder = Path(os.environ.get('TUI_REPLY_LOCK_DIR') or Path(os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'tui-reply-lock')
     try:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--locate', task['uuid']], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / task['uuid']).open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f'Already finding where to reply: {title}')
+                return True
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--locate', task['uuid']], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(lock.fileno(),))
     except OSError:
+        print(f'Could not start finding where to reply: {title}')
         return False
     print(f'Finding where to reply: {title}')
-    notify(f'Finding where to reply: {title}')
     return True
 
-ARM_S = 15
-
-def armed(task):
-    """True on the second press of 2 on the same task within ARM_S seconds; the first press only asks. A locate runs two model
-    calls and opens a job, so a stray press must cost nothing, as a and d on the desk ask first (side review, 7 Dec: "a stray press
-    is no longer harmless")."""
-    folder = Path(os.environ.get('TUI_REPLY_ARM_DIR') or Path(os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'tui-reply-arm')
-    mark = folder / task['uuid']
+def locate_result(text, failure=False):
+    """Show detached results in tmux; notify only if a failure cannot be displayed there."""
     try:
-        if mark.exists() and time.time() - mark.stat().st_mtime <= ARM_S:
-            mark.unlink(missing_ok=True)
-            return True
-        folder.mkdir(parents=True, exist_ok=True)
-        mark.touch()
-    except OSError:
-        return False
-    title = str(task.get('description', '')).strip() or task['uuid'][:8]
-    print(f'Press 2 again to find where to reply: {title}')
-    notify(f'Press 2 again to find where to reply: {title}')
-    return False
+        subprocess.run(['tmux', 'display-message', text], check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        if failure:
+            notify(text)
+        else:
+            print(text)
 
 def run_locate(uuid):
     """The detached half of locate: __reply_job.py from-task picks the place and opens the job, then the desk opens on it."""
@@ -164,12 +160,12 @@ def run_locate(uuid):
         data, error = None, str(exc) or type(exc).__name__
     if isinstance(data, dict) and isinstance(data.get('key'), str) and data['key']:
         if not open_desk(data['key']):
-            notify(f'Reply job {data["key"]} is open; the desk did not start')
+            locate_result(f'Reply job {data["key"]} is open; the desk did not start', failure=True)
         return 0
     if isinstance(data, dict) and data.get('action') == 'none':
-        notify('No place to reply: ' + str(data.get('why') or 'nobody is waiting on this task'))
+        locate_result('No place to reply: ' + str(data.get('why') or 'nobody is waiting on this task'))
         return 0
-    notify('Could not find where to reply: ' + error[:200])
+    locate_result('Could not find where to reply: ' + error[:200], failure=True)
     return 1
 
 def main(args):
@@ -210,15 +206,11 @@ def main(args):
         if dry:
             print('locate: ' + selected['uuid'])
             return 0
-        if not armed(selected):
-            return 0
-        if locate(selected):
-            return 0
+        locate(selected)
+        return 0
     if not reply:
         if not notice:
             print('No pending reply for this task.')
-            if not dry:
-                notify('No pending reply for this task.')
         return 0
     draft = nav.newest_note(reply, 'draft')
     urls = nav.prefer_linear(reply, nav.annotation_urls(reply))
