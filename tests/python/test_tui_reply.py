@@ -41,7 +41,7 @@ def test_shortcut_print_and_missing(monkeypatch, capsys):
     assert capsys.readouterr().out == f'reply: {DRAFT}\nopen: https://linear.app/loft/issue/IT-1358\ndraft: hello\n'
     task['annotations'] = []
     assert reply.main([TASK, '--print']) == 0
-    assert capsys.readouterr().out == 'No pending reply for this task.\n'
+    assert capsys.readouterr().out == f'locate: {TASK}\n'
 
 def test_key_two_runs_selected_task_dry_run(tmp_path):
     import os
@@ -98,14 +98,78 @@ def test_sent_on_task_clears_own_reply():
     task['annotations'].append({'description': 'draft: revised'})
     assert reply.find_reply(task, [task]) == task
 
-def test_missing_reply_notifies_in_interactive_mode(monkeypatch, capsys):
+def test_no_thread_hands_the_task_to_the_drafter(monkeypatch, capsys):
+    """Piotr, 7 Dec: "if drafter can place a draft in the system like this it's good". Key 2 on a task with no job, no draft
+    and no thread starts the detached locate and says so; it never blocks the TUI."""
     task = row(TASK)
+    task['description'] = 'Consider signed commits'
     calls = []
     monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
     monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kwargs: calls.append(argv))
     assert reply.main([TASK]) == 0
+    assert capsys.readouterr().out == 'Finding where to reply: Consider signed commits\n'
+    assert calls == [[reply.sys.executable, str(PATH), '--locate', TASK], ['notify-send', 'Finding where to reply: Consider signed commits']]
+
+def test_locate_that_cannot_start_says_nothing_is_pending(monkeypatch, capsys):
+    task = row(TASK)
+    calls = []
+    def popen(argv, **kwargs):
+        if argv[0] == reply.sys.executable:
+            raise OSError('no python')
+        calls.append(argv)
+    monkeypatch.setattr(reply.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([task])))
+    monkeypatch.setattr(reply.subprocess, 'Popen', popen)
+    assert reply.main([TASK]) == 0
     assert capsys.readouterr().out == 'No pending reply for this task.\n'
     assert calls == [['notify-send', 'No pending reply for this task.']]
+
+def locate_stub(tmp_path, monkeypatch, answer, code=0):
+    job_bin = tmp_path / 'job'
+    job_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$STUB_DIR/job.log"\n'
+                       f"echo '{answer}'\necho 'reply-job: lookup failed' >&2\nexit {code}\n")
+    desk_bin = tmp_path / 'desk'
+    desk_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$STUB_DIR/desk.log"\n')
+    for path in (job_bin, desk_bin):
+        path.chmod(0o755)
+    monkeypatch.setenv('STUB_DIR', str(tmp_path))
+    monkeypatch.setenv('REPLY_JOB_BIN', str(job_bin))
+    monkeypatch.setenv('REPLY_DESK_BIN', str(desk_bin))
+    notes = []
+    real = reply.subprocess.Popen
+    monkeypatch.setattr(reply.subprocess, 'Popen', lambda argv, **kw: notes.append(argv[1]) if argv[0] == 'notify-send' else real(argv, **kw))
+    return notes
+
+def wait_for(path):
+    deadline = time.monotonic() + 2
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return path.read_text() if path.exists() else None
+
+def test_locate_opens_the_desk_on_the_job_the_drafter_placed(tmp_path, monkeypatch):
+    notes = locate_stub(tmp_path, monkeypatch, '{"state":"ok","key":"C0735R36BJS-1796113519.865749","action":"opened"}')
+    assert reply.main(['--locate', TASK]) == 0
+    assert (tmp_path / 'job.log').read_text() == f'from-task\n{TASK}\n'
+    assert wait_for(tmp_path / 'desk.log') == '--key\nC0735R36BJS-1796113519.865749\n'
+    assert notes == []
+
+def test_locate_with_no_place_says_why(tmp_path, monkeypatch):
+    notes = locate_stub(tmp_path, monkeypatch, '{"state":"ok","action":"none","why":"nobody asked about it"}')
+    assert reply.main(['--locate', TASK]) == 0
+    assert notes == ['No place to reply: nobody asked about it']
+    assert not (tmp_path / 'desk.log').exists()
+
+def test_locate_failure_names_the_error(tmp_path, monkeypatch):
+    notes = locate_stub(tmp_path, monkeypatch, '', code=1)
+    assert reply.main(['--locate', TASK]) == 1
+    assert notes == ['Could not find where to reply: reply-job: lookup failed']
+
+def test_linear_job_on_the_tasks_issue_opens_the_desk(tmp_path, monkeypatch, capsys):
+    task = row(TASK)
+    task['linear_issue_id'] = 'DEVOPS-2092'
+    stub_commands(tmp_path, monkeypatch, task, [{'key': 'linear-DEVOPS-2045', 'channel': 'linear', 'thread': 'DEVOPS-2045'},
+                                               {'key': 'linear-DEVOPS-2092', 'channel': 'linear', 'thread': 'DEVOPS-2092'}])
+    assert reply.main([TASK, '--print']) == 0
+    assert capsys.readouterr().out == 'desk: linear-DEVOPS-2092\n'
 
 def stub_commands(tmp_path, monkeypatch, task, jobs):
     (tmp_path / 'rows.json').write_text(json.dumps([task]))
