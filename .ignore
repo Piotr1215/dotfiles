@@ -1,0 +1,12 @@
+# Keep common credential files out of ordinary rg and fd walks.
+.credentials.json
+credentials.json
+.netrc
+.git-credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa
+id_ed25519

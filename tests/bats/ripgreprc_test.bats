@@ -82,3 +82,38 @@ hits() { rg -l NEEDLE "$@" | sort; }
 		[ "$output" = "$T/home/visible/f" ]
 	done
 }
+
+@test "rg and fd skip credential files under home and explicit claude roots" {
+	local home="$T/home" root name config
+	mkdir -p "$home/.claude" "$home/.claude-work/nested" "$home/visible"
+	cp "$REPO_ROOT/.ignore" "$home/.ignore"
+	for root in "$home" "$home/.claude" "$home/.claude-work/nested"; do
+		for name in .credentials.json credentials.json .netrc .git-credentials test.pem test.key test.p12 test.pfx test.keystore id_rsa id_ed25519; do
+			echo NEEDLE >"$root/$name"
+		done
+	done
+	echo NEEDLE >"$home/visible/ordinary.txt"
+	for config in unset set; do
+		if [ "$config" = unset ]; then
+			unset RIPGREP_CONFIG_PATH
+		else
+			export RIPGREP_CONFIG_PATH="$REPO_ROOT/.ripgreprc"
+		fi
+		for root in "$home" "$home/.claude" "$home/.claude-work"; do
+			run env HOME="$home" rg --hidden -l NEEDLE "$root"
+			if [ "$root" = "$home" ]; then
+				[ "$status" -eq 0 ]
+				[ "$output" = "$home/visible/ordinary.txt" ]
+			else
+				[ "$status" -eq 1 ]
+				[ -z "$output" ]
+			fi
+			run env HOME="$home" fd --hidden --type f . "$root"
+			[ "$status" -eq 0 ]
+			[[ "$output" != *credentials.json* && "$output" != *.pem* && "$output" != *.key* && "$output" != *.p12* && "$output" != *.pfx* && "$output" != *.keystore* && "$output" != *.netrc* && "$output" != *.git-credentials* && "$output" != *id_rsa* && "$output" != *id_ed25519* ]]
+		done
+	done
+	run env HOME="$home" rg -l NEEDLE "$home/.claude/.credentials.json"
+	[ "$status" -eq 0 ]
+	[ "$output" = "$home/.claude/.credentials.json" ]
+}

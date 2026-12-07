@@ -21,3 +21,16 @@
 --glob=!.password-store/
 --glob=!.electrum/
 --glob=!solana/
+
+# Also protect searches outside the home ignore file when this config is loaded.
+--glob=!.credentials.json
+--glob=!credentials.json
+--glob=!.netrc
+--glob=!.git-credentials
+--glob=!*.pem
+--glob=!*.key
+--glob=!*.p12
+--glob=!*.pfx
+--glob=!*.keystore
+--glob=!id_rsa
+--glob=!id_ed25519
