@@ -603,8 +603,6 @@ def read_attached_prs(refs):
     chunk, at most 2*n-1 queries run; a healthy chunk needs one. Null or
     incomplete PR replies remain unknown rather than being treated as closed.
     """
-    prs, unavailable = {}, set()
-
     def read_chunk(chunk):
         fields = []
         for i, ref in enumerate(chunk):
@@ -619,12 +617,12 @@ def read_attached_prs(refs):
             data = gh_graphql("query { " + " ".join(fields) + " }")
         except GitHubUnreadable:  # Isolate missing or inaccessible repositories.
             if len(chunk) == 1:
-                unavailable.add(chunk[0])
-                return
+                return {}, {chunk[0]}
             middle = len(chunk) // 2
-            read_chunk(chunk[:middle])
-            read_chunk(chunk[middle:])
-            return
+            left, left_missing = read_chunk(chunk[:middle])
+            right, right_missing = read_chunk(chunk[middle:])
+            return {**left, **right}, left_missing | right_missing
+        prs = {}
         for i, ref in enumerate(chunk):
             pr = (data.get(f"p{i}") or {}).get("pullRequest")
             if (not pr or not pr.get("state") or not pr.get("url")
@@ -632,10 +630,15 @@ def read_attached_prs(refs):
                 raise RuntimeError(f"incomplete GitHub reply for {ref}")
             else:
                 prs[ref] = pr
+        return prs, set()
 
     wanted = sorted(refs)
-    for start in range(0, len(wanted), GH_CHUNK):
-        read_chunk(wanted[start:start + GH_CHUNK])
+    chunks = [wanted[start:start + GH_CHUNK] for start in range(0, len(wanted), GH_CHUNK)]
+    prs, unavailable = {}, set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for found, missing in pool.map(read_chunk, chunks):
+            prs.update(found)
+            unavailable.update(missing)
     return prs, unavailable
 
 

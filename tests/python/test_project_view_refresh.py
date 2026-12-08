@@ -1112,6 +1112,21 @@ class LinearRateLimitTests(unittest.TestCase):
 
 
 class SourcePaginationTests(unittest.TestCase):
+    def test_attached_pr_batches_run_concurrently_and_keep_every_result(self):
+        refs = {f"loft-sh/tool#{n}" for n in range(1, 5)}
+        barrier = threading.Barrier(4, timeout=5)
+
+        def reply(query):
+            match = re.search(r'pullRequest\(number: (\d+)\)', query)
+            barrier.wait()
+            ref = f"loft-sh/tool#{match[1]}"
+            return {"p0": {"pullRequest": pr(ref)}}
+
+        with mock.patch.object(pv, "GH_CHUNK", 1), mock.patch.object(pv, "gh_graphql", side_effect=reply):
+            found, missing = pv.read_attached_prs(refs)
+        self.assertEqual(set(found), refs)
+        self.assertEqual(missing, set())
+
     def test_failed_attached_pr_batch_is_bisected_and_healthy_refs_survive(self):
         refs = {f"loft-sh/tool#{n}" for n in range(1, 9)}
         unavailable = "loft-sh/tool#3"
