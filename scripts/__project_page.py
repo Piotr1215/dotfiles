@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build a read-only local project page from Linear, GitHub and Taskwarrior."""
+import errno
 import hashlib
+import http.client
 import html
 import importlib.util
 import json
@@ -67,31 +69,14 @@ def collect_project(client, slug):
     raise ValueError('too many issues')
 
 
-def read_prs(issues, previous=None):
+def read_prs(issues):
     urls = sorted({a['url'] for i in issues for a in i['attachments']['nodes'] if view.pr_ref(a.get('url'))})
-    prs, unavailable = {}, []
-    previous = previous or {}
+    prs = {}
     for url in urls:
         cmd = [*view.GH_CMD, 'pr', 'view', url, '--json', 'url,title,state,createdAt,updatedAt,mergedAt,statusCheckRollup,reviewDecision,reviewRequests']
-        for attempt in range(3):
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-                if not proc.returncode:
-                    prs[url] = json.loads(proc.stdout)
-                    break
-                error = proc.stderr.strip()
-                if not re.search(r'\bHTTP 5\d\d\b', error, re.I):
-                    raise RuntimeError(f'GitHub read failed for {url}: {error}')
-            except subprocess.TimeoutExpired:
-                error = 'request timed out'
-            if attempt < 2:
-                time.sleep(attempt + 1)
-        else:
-            print(f'project-page: WARN GitHub read unavailable for {url}: {error}', file=sys.stderr)
-            unavailable.append(url)
-            if url in previous:
-                prs[url] = previous[url]
-    return prs, unavailable
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True)
+        prs[url] = json.loads(proc.stdout)
+    return prs, []
 
 
 def ci(pr):
@@ -255,34 +240,75 @@ def render(data, synopsis, generated):
     return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="300"><meta name="viewport" content="width=device-width"><title>Project status</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:1050px;margin:auto;padding:1.5rem}section{border-top:1px solid #888;padding:.3rem 0}a{color:light-dark(#0645ad,#8ab4f8)}li{margin:.4rem 0}h1,h2{line-height:1.2}</style></head><body>' + header + body + '</body></html>'
 
 
+def transient_read_error(error):
+    """Recognize upstream availability failures without hiding authentication or bugs."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or 500 <= error.code < 600
+    if isinstance(error, urllib.error.URLError):
+        return transient_read_error(error.reason) if isinstance(error.reason, BaseException) else transient_message(str(error.reason))
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired, http.client.RemoteDisconnected, EOFError)):
+        return True
+    if isinstance(error, OSError):
+        return error.errno in {errno.ECONNRESET, errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ECONNABORTED, errno.EPIPE}
+    if isinstance(error, subprocess.CalledProcessError):
+        return transient_message(error.stderr or '')
+    if isinstance(error, RuntimeError):
+        return transient_message(str(error))
+    return False
+
+
+def transient_message(message):
+    """Match known network and server failures reported by upstream clients."""
+    if re.search(r'\bHTTP\s+(?:4(?!29)\d\d)\b', message, re.I):
+        return False
+    return bool(re.search(
+        r'\bHTTP\s+(?:429|5\d\d)\b|\b(?:TLS handshake|read|request|connection) (?:timed out|timeout)\b'
+        r'|\b(?:connection (?:reset|refused|failure|failed)|network (?:is )?unreachable|unexpected EOF)\b'
+        r'|\b(?:remote (?:end )?closed|server (?:misbehaving|error)|internal server error)\b'
+        r'|\berror connecting to api\.github\.com\b|\bGraphQL: Something went wrong while executing your query\b', message, re.I))
+
+
 def retry_read(source, operation):
-    """Retry read timeouts and leave the last published page intact on exhaustion."""
+    """Retry transient upstream failures, keeping the published page on exhaustion."""
     for attempt in range(3):
         try:
             return operation()
-        except (TimeoutError, subprocess.TimeoutExpired, urllib.error.URLError) as error:
-            if isinstance(error, urllib.error.URLError) and not isinstance(error.reason, TimeoutError):
+        except Exception as error:
+            if not transient_read_error(error):
                 raise
             if attempt == 2:
-                print(f'project-page: WARN {source} read timed out; keeping last good page; check connectivity and retry the service', file=sys.stderr)
+                detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
+                print(f'project-page: WARN {source} read failed: {detail}; keeping last good page; check connectivity and retry the service', file=sys.stderr)
                 return None
             time.sleep(attempt + 1)
 
 
+def github_identity():
+    """Read the login and preserve stderr when the command fails."""
+    try:
+        return subprocess.run([*view.GH_CMD, 'api', 'user', '--jq', '.login'], capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+    except subprocess.CalledProcessError as error:
+        print(f'project-page: GitHub identity failed: {error.stderr or "(no stderr)"}', file=sys.stderr)
+        raise
+
+
 def main():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    client = view.Linear(view.linear_key())
+    linear_key = view.linear_key()
     tasks = view.task_json('status:pending')
-    login = retry_read('GitHub', lambda: subprocess.run([*view.GH_CMD, 'api', 'user', '--jq', '.login'], capture_output=True, text=True, timeout=30, check=True).stdout.strip())
+    login = retry_read('GitHub identity', github_identity)
     if login is None:
         return
     for slug, name, task_project, deck in PROJECTS:
         path = STATE / (name + '.json')
         previous = json.loads(path.read_text()) if path.exists() else {}
-        project = retry_read('Linear', lambda: collect_project(client, slug))
+        project = retry_read('Linear', lambda: collect_project(view.Linear(linear_key), slug))
         if project is None:
             return
-        prs, unavailable = read_prs(project['issues'], previous.get('prs', {}))
+        pr_result = retry_read('GitHub PRs', lambda: read_prs(project['issues']))
+        if pr_result is None:
+            return
+        prs, unavailable = pr_result
         now = datetime.now(UTC).isoformat()
         events = [e for e in previous.get('ci_events', []) if datetime.fromisoformat(e['time']) >= datetime.now(UTC) - timedelta(days=1)]
         for url, pr in prs.items():

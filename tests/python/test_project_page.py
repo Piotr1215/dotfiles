@@ -70,29 +70,58 @@ class ProjectPageTest(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertIn('statusCheckRollup', run.call_args.args[0][-1])
 
-    def test_transient_github_errors_retry_and_preserve_previous(self):
-        data = fixture()
-        url = next(iter(data['prs']))
-        failure = subprocess.CompletedProcess([], 1, '', 'HTTP 504: 504 Gateway Timeout')
-        with patch.object(page.subprocess, 'run', return_value=failure) as run, patch.object(page.time, 'sleep') as sleep, patch('sys.stderr') as stderr:
-            self.assertEqual(page.read_prs(data['project']['issues'], data['prs']), (data['prs'], [url]))
-            self.assertEqual(run.call_count, 3)
-            self.assertEqual(sleep.call_count, 2)
-            self.assertIn(url, ''.join(call.args[0] for call in stderr.write.call_args_list))
-        with patch.object(page.subprocess, 'run', return_value=failure), patch.object(page.time, 'sleep'), patch('sys.stderr'):
-            self.assertEqual(page.read_prs(data['project']['issues']), ({}, [url]))
+    def test_transient_classes_retry_and_exhaust(self):
+        import errno
+        import http.client
+        import urllib.error
+        errors = [TimeoutError('read timeout'), subprocess.TimeoutExpired('gh', 30),
+                  urllib.error.URLError(TimeoutError('tls timeout')),
+                  ConnectionResetError(errno.ECONNRESET, 'reset'),
+                  ConnectionRefusedError(errno.ECONNREFUSED, 'refused'),
+                  OSError(errno.ENETUNREACH, 'unreachable'), http.client.RemoteDisconnected('closed'),
+                  EOFError('unexpected EOF'),
+                  urllib.error.HTTPError('url', 500, 'server error', {}, None),
+                  urllib.error.HTTPError('url', 429, 'rate limit', {}, None)]
+        messages = ['TLS handshake timeout', 'connection reset by peer', 'connection refused',
+                    'network is unreachable', 'remote end closed connection', 'unexpected EOF',
+                    'HTTP 503', 'HTTP 429', 'read timeout', 'GraphQL: server error',
+                    'error connecting to api.github.com',
+                    'GraphQL: Something went wrong while executing your query on 2026-12-04']
+        errors += [subprocess.CalledProcessError(1, 'gh', stderr=m) for m in messages]
+        for error in errors:
+            with self.subTest(error=error), patch.object(page.time, 'sleep') as sleep, patch('sys.stderr') as stderr:
+                operation = unittest.mock.Mock(side_effect=error)
+                self.assertIsNone(page.retry_read('source', operation))
+                self.assertEqual(operation.call_count, 3)
+                self.assertEqual([x.args[0] for x in sleep.call_args_list], [1, 2])
+                warning = ''.join(x.args[0] for x in stderr.write.call_args_list)
+                self.assertIn('WARN source', warning)
+                self.assertIn('retry the service', warning)
 
-    def test_timeout_retries_and_auth_failure_does_not(self):
-        data = fixture()
-        pr = next(iter(data['prs'].values()))
-        success = subprocess.CompletedProcess([], 0, json.dumps(pr), '')
-        with patch.object(page.subprocess, 'run', side_effect=[subprocess.TimeoutExpired('gh', 60), success]) as run, patch.object(page.time, 'sleep'):
-            self.assertEqual(page.read_prs(data['project']['issues']), (data['prs'], []))
-            self.assertEqual(run.call_count, 2)
-        denied = subprocess.CompletedProcess([], 1, '', 'HTTP 403: Forbidden')
-        with patch.object(page.subprocess, 'run', return_value=denied) as run, self.assertRaisesRegex(RuntimeError, 'HTTP 403'):
-            page.read_prs(data['project']['issues'])
-        self.assertEqual(run.call_count, 1)
+    def test_permanent_errors_do_not_retry(self):
+        import urllib.error
+        errors = [ValueError('bad data'), RuntimeError('authentication failed'),
+                  subprocess.CalledProcessError(1, 'gh', stderr='HTTP 403: Forbidden'),
+                  urllib.error.HTTPError('url', 401, 'unauthorized', {}, None)]
+        for error in errors:
+            with self.subTest(error=error), patch.object(page.time, 'sleep') as sleep:
+                operation = unittest.mock.Mock(side_effect=error)
+                with self.assertRaises(type(error)):
+                    page.retry_read('source', operation)
+                self.assertEqual(operation.call_count, 1)
+                sleep.assert_not_called()
+
+    def test_identity_logs_stderr_and_only_retries_network_errors(self):
+        for message, count in [('connection reset by peer', 3), ('bad credentials', 1)]:
+            error = subprocess.CalledProcessError(1, 'gh', stderr=message)
+            with self.subTest(message=message), patch.object(page.subprocess, 'run', side_effect=error) as run, patch.object(page.time, 'sleep'), patch('sys.stderr') as stderr:
+                if count == 1:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        page.retry_read('GitHub identity', page.github_identity)
+                else:
+                    self.assertIsNone(page.retry_read('GitHub identity', page.github_identity))
+                self.assertEqual(run.call_count, count)
+                self.assertIn(message, ''.join(x.args[0] for x in stderr.write.call_args_list))
 
     def test_linear_timeout_preserves_page_and_retries(self):
         data = fixture()
@@ -116,19 +145,17 @@ class ProjectPageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'bad data'):
             page.retry_read('Linear', unittest.mock.Mock(side_effect=ValueError('bad data')))
 
-    def test_refresh_records_unavailable_pr_and_keeps_cached_data(self):
+    def test_pr_exhaustion_preserves_page(self):
         data = fixture()
-        url = next(iter(data['prs']))
-        failure = subprocess.CompletedProcess([], 1, '', 'HTTP 504: Gateway Timeout')
+        failure = subprocess.CalledProcessError(1, 'gh', stderr='HTTP 504: Gateway Timeout')
         login = subprocess.CompletedProcess([], 0, 'piotr\n', '')
-        with tempfile.TemporaryDirectory() as tmp, patch.object(page, 'STATE', Path(tmp)), patch.object(page.view, 'linear_key', return_value='stub'), patch.object(page.view, 'task_json', return_value=[]), patch.object(page, 'collect_project', return_value=data['project']), patch.object(page, 'deck_url', return_value=None), patch.object(page.subprocess, 'run', side_effect=[login, failure, failure, failure]), patch.object(page.time, 'sleep'), patch('sys.stderr'):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(page, 'STATE', Path(tmp)), patch.object(page.view, 'linear_key', return_value='stub'), patch.object(page.view, 'task_json', return_value=[]), patch.object(page, 'collect_project', return_value=data['project']), patch.object(page.subprocess, 'run', side_effect=[login, failure, failure, failure]), patch.object(page.time, 'sleep'), patch('sys.stderr') as stderr:
             path = Path(tmp) / 'ci-infra.json'
             path.write_text(json.dumps(data))
+            before = path.read_bytes()
             page.main()
-            result = json.loads(path.read_text())
-            self.assertEqual(result['prs'], data['prs'])
-            self.assertEqual(result['unavailable_prs'], [url])
-            self.assertEqual(result['ci_events'], [])
+            self.assertEqual(path.read_bytes(), before)
+            self.assertIn('WARN GitHub PRs', ''.join(x.args[0] for x in stderr.write.call_args_list))
 
     def test_next_skips_empty_next_milestone(self):
         data = fixture()
