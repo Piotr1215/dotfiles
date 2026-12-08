@@ -94,6 +94,23 @@ def verdict(rows):
     return 'ok', f'saw {b}, floor {floor:.0f}'
 
 
+def piotr_verdict(path):
+    try:
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError('invalid snapshot')
+        if data.get('error'):
+            return 'blind', 'task source read failed'
+        source, seen = data['source'], data['seen']
+        if type(source) is not int or type(seen) is not int or min(source, seen) < 0:
+            raise ValueError('invalid counts')
+    except FileNotFoundError:
+        return 'unverified', 'no source comparison reported yet'
+    except (OSError, UnicodeError, ValueError, KeyError):
+        return 'blind', 'task source comparison unreadable'
+    return ('blind' if seen < source else 'ok'), f'saw {seen}, source held {source}'
+
+
 # Publish a complete snapshot with a same-directory atomic rename.
 def write_snapshot(state_dir, snapshot):
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -119,7 +136,9 @@ def check(as_json=False):
         if job.startswith('remind-'):
             totals['reminders'] += 1
             continue
-        result, detail = verdict(read_counts(state_dir / f'{job}.counts'))
+        result, detail = (piotr_verdict(state_dir / f'{job}.count.source')
+                          if job == '__close_done_piotr_tasks'
+                          else verdict(read_counts(state_dir / f'{job}.counts')))
         jobs[job] = {'verdict': result, 'detail': detail}
         totals[result] += 1
     snapshot = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),

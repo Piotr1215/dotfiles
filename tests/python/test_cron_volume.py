@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / 'scripts' / '__cron_volume.py'
+SCRIPT = Path(os.environ.get('CRON_VOLUME_TEST_SCRIPT', ROOT / 'scripts' / '__cron_volume.py'))
 spec = importlib.util.spec_from_file_location('cron_volume', SCRIPT)
 volume = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(volume)
@@ -132,6 +132,40 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('volume check failed:', result.stderr)
         self.assertFalse((self.state / '.volume.json').exists())
+
+    def test_piotr_source_comparison_from_real_small_board(self):
+        import shutil
+        task = shutil.which('task')
+        if not task:
+            self.skipTest('task is not installed')
+        taskdata = self.root / 'taskdata'
+        taskdata.mkdir()
+        taskrc = self.root / 'taskrc'
+        taskrc.write_text(f'data.location={taskdata}\nhooks=off\nconfirmation=off\n')
+        env = dict(self.env, TASKRC=str(taskrc), TASKDATA=str(taskdata))
+        for i in range(3):
+            subprocess.run([task, 'rc.context=none', 'add', '+piotr', f'test {i}'], env=env,
+                           check=True, capture_output=True)
+        bindir = self.root / 'bin'
+        bindir.mkdir()
+        stub = bindir / 'task'
+        stub.write_text(f'''#!/bin/bash
+if [[ " $* " == *" count "* && ${{FAIL_COUNT:-0}} == 1 ]]; then exit 1; fi
+if [[ " $* " == *" export "* && ${{SHORT_EXPORT:-0}} == 1 ]]; then
+  "{task}" "$@" | jq '.[0:2]'
+else
+  exec "{task}" "$@"
+fi
+''')
+        stub.chmod(0o755)
+        env.update(PATH=f'{bindir}:' + env['PATH'], CRON_COUNT_FILE=str(self.state / '__close_done_piotr_tasks.count'))
+        self.crontab.write_text('* * * * * /bin/__cron_run.sh __close_done_piotr_tasks -- true\n')
+        closer = os.environ.get('CRON_CLOSER_TEST_SCRIPT', str(Path.home() / '.claude/scripts/__close_done_piotr_tasks.sh'))
+        for flags, expected in [({}, 'ok'), ({'SHORT_EXPORT': '1'}, 'blind'), ({'FAIL_COUNT': '1'}, 'blind')]:
+            subprocess.run(['bash', closer], env={**env, **flags}, check=True, capture_output=True)
+            result = self.run_check('--json')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['jobs']['__close_done_piotr_tasks']['verdict'], expected)
 
 
 if __name__ == '__main__':
