@@ -22,6 +22,14 @@ MERGE_ROW = "1fdea853-9f5a-49a6-9221-d27d0d218065"
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
+def checked_file(value):
+    """Accept an absolute local Markdown report path."""
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() != '.md' or not path.is_file() or '\n' in value:
+        raise ValueError("Handoff file must be an existing absolute Markdown path")
+    return str(path)
+
+
 def checked_url(url, *, any_host=False):
     """Reject ambiguous authorities and schemes before any process is launched."""
     if any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url:
@@ -267,6 +275,10 @@ def open_page(url):
 def navigate_many(urls, terminal, slack_tabs=False):
     """Open URLs and tile the browser or Slack beside the terminal."""
     urls = list(dict.fromkeys(urls))
+    files = [u for u in urls if u.startswith('/')]
+    urls = [u for u in urls if not u.startswith('/')]
+    for path in files:
+        open_floating('report', [os.environ.get('HANDOFF_NVIM_COMMAND', 'nvim'), '--', checked_file(path)])
     env = dict(os.environ, LAYOUT_ALACRITTY_WINDOW=terminal)
     is_slack = lambda u: urlsplit(u).hostname in SLACK_HOSTS | {"app.slack.com"}
     desktop = [u for u in urls if is_slack(u)]
@@ -383,11 +395,12 @@ def annotation_urls(task):
             print(f"Could not open handoff destination: {error}", file=sys.stderr)
     plain_link = plain_link_row(task)
     for annotation in annotations:
-        match = re.match(r"^\s*(?:link|tab):\s*(.*)$", annotation.get("description", ""), re.I)
+        match = re.match(r"^\s*(link|tab|file):\s*(.*)$", annotation.get("description", ""), re.I)
         if match:
-            is_link = annotation.get("description", "").lstrip().lower().startswith("link:")
+            kind, value = match.groups()
             try:
-                urls.append(single_url(match.group(1), any_host=plain_link or not is_link))
+                urls.append(checked_file(value.strip()) if kind.lower() == 'file' else
+                            single_url(value, any_host=plain_link or kind.lower() == 'tab'))
             except ValueError as error:
                 print(f"Could not open handoff destination: {error}", file=sys.stderr)
     urls.append(cmd_page(task))
@@ -797,7 +810,7 @@ def open_block(path, *, any_host=False, skip_slack=False):
     lines = [line.strip() for line in match.group(1).splitlines() if line.strip()]
     if skip_slack:
         lines = [line for line in lines if urlsplit(line).hostname not in SLACK_HOSTS | {"app.slack.com"}]
-    return [checked_url(line, any_host=any_host) for line in lines]
+    return [checked_file(line) if line.startswith('/') else checked_url(line, any_host=any_host) for line in lines]
 
 
 def navigation_urls(task, path):
@@ -839,7 +852,7 @@ def task_export(task_bin, *filters):
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     mode = args.pop(0) if args and args[0] in {"start", "stop", "verify"} else "start"
-    if not args or not UUID.fullmatch(args[0]):
+    if not args or not (UUID.fullmatch(args[0]) or ("--resolve" in args and re.fullmatch(r"[0-9a-fA-F]{8}", args[0]))):
         print("Select a handoff using its full task UUID.", file=sys.stderr)
         return 2
     uuid = args[0]
@@ -877,7 +890,7 @@ def main(argv=None):
             if mode != "start" or "--resolve" in args or (rows and (rows[0].get("start") or "piotr" not in rows[0].get("tags", []))):
                 break
             time.sleep(0.05)
-        if len(rows) != 1 or rows[0].get("uuid", "").lower() != uuid.lower():
+        if len(rows) != 1 or not rows[0].get("uuid", "").lower().startswith(uuid.lower()):
             raise ValueError("Task UUID did not resolve to exactly one task")
         task = rows[0]
         if "piotr" not in task.get("tags", []):
@@ -900,7 +913,11 @@ def main(argv=None):
                 uuid = after
                 blocked = True
         if "--resolve" in args:
-            url = destination(task)
+            files = [u for u in annotation_urls(task) if u.startswith('/')]
+            brief_path = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'taskwarrior/briefs' / task['uuid'] / 'brief.md'
+            if not files and brief_path.is_file():
+                files = [u for u in open_block(brief_path, any_host=plain_link_row(task)) if u.startswith('/')]
+            url = files[-1] if files else destination(task)
             if url:
                 print(url)
             return 0

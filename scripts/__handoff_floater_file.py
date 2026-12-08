@@ -160,10 +160,12 @@ def open_urls(task):
         except ValueError as error:
             report_invalid_url(error)
     for row in annotations:
-        match = re.match(r'^\s*link:\s*(.*)$', row.get('description', ''), flags=re.I)
+        match = re.match(r'^\s*(link|tab|file):\s*(.*)$', row.get('description', ''), flags=re.I)
         if match:
             try:
-                urls.append(navigate.single_url(match.group(1)))
+                kind, value = match.groups()
+                urls.append(navigate.checked_file(value.strip()) if kind.lower() == 'file' else
+                            navigate.single_url(value, any_host=kind.lower() == 'tab'))
             except ValueError as error:
                 report_invalid_url(error)
     return [url for url in urls if url]
@@ -241,12 +243,28 @@ def prepare(uid):
     baseline = path.parent / '.piotr-baseline.md'
     delivered = baseline.exists() and baseline.read_text() == before
     text = path.read_text()
-    open_pattern = re.escape(OPEN_START) + r'\n.*?\n' + re.escape(OPEN_END)
-    if not re.search(open_pattern, text, flags=re.S):
-        urls = '\n'.join(open_urls(task))
-        block = OPEN_START + '\n' + urls + '\n' + OPEN_END
+    match = marked_block(text, OPEN_START, OPEN_END, brief.markdown_lines)
+    urls = open_urls(task)
+    open_state = path.parent / '.floater-open-sources.json'
+    try:
+        previous_urls = json.loads(open_state.read_text()) if open_state.exists() else []
+        if not isinstance(previous_urls, list):
+            previous_urls = []
+    except (ValueError, OSError):
+        previous_urls = []
+    if match:
+        existing = match[2].splitlines()
+        additions = [url for url in urls if url not in previous_urls and url not in [line.strip() for line in existing]]
+        if additions:
+            body = '\n'.join(existing + additions)
+            block = OPEN_START + '\n' + body + '\n' + OPEN_END
+            text = text[:match[0]] + block + text[match[1]:]
+            path.write_text(text)
+    else:
+        block = OPEN_START + '\n' + '\n'.join(urls) + '\n' + OPEN_END
         text = text.rstrip() + '\n\n## Open\n\n' + block + '\n'
         path.write_text(text)
+    open_state.write_text(json.dumps(urls))
     draft = brief.latest(task, 'draft') if 'draft' in task.get('tags', []) else ''
     if draft:
         marker = path.parent / '.floater-draft-sha256'

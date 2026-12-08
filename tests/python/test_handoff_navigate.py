@@ -609,6 +609,38 @@ def test_empty_open_block_and_fallback(tmp_path):
     assert nav.open_block(brief) == []
 
 
+def test_local_report_opens_in_nvim_and_https_stays_in_browser(tmp_path, monkeypatch):
+    report = tmp_path / 'report.md'
+    report.write_text('# Report\n')
+    calls = []
+    monkeypatch.setattr(nav, 'open_floating', lambda title, argv: calls.append((title, argv)))
+    monkeypatch.setattr(nav, 'open_page', lambda url: calls.append(('page', url)))
+    monkeypatch.setattr(nav, 'terminal_monitor', lambda terminal: None)
+    monkeypatch.setenv('HANDOFF_NVIM_COMMAND', 'nvim-test')
+    nav.navigate_many([str(report), 'https://github.com/a'], '')
+    assert calls == [('report', ['nvim-test', '--', str(report)]), ('page', 'https://github.com/a')]
+    brief = tmp_path / 'brief.md'
+    brief.write_text(f'<!-- begin open -->\n{report}\n<!-- end open -->\n')
+    assert nav.open_block(brief) == [str(report)]
+    assert nav.annotation_urls(task(f'file: {report}')) == [str(report)]
+
+
+@pytest.mark.parametrize('source', ['note', 'block'])
+def test_resolve_local_report_with_short_uuid(tmp_path, monkeypatch, capsys, source):
+    report = tmp_path / 'report.md'
+    report.write_text('# Report\n')
+    row = task(*([f'file: {report}'] if source == 'note' else []))
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path / 'runtime'))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
+    monkeypatch.setattr(nav, 'task_export', lambda *args: [row])
+    if source == 'block':
+        brief = tmp_path / 'state/taskwarrior/briefs' / UUID / 'brief.md'
+        brief.parent.mkdir(parents=True)
+        brief.write_text(f'<!-- begin open -->\n{report}\n<!-- end open -->\n')
+    assert nav.main([UUID[:8], '--resolve']) == 0
+    assert capsys.readouterr().out.strip() == str(report)
+
+
 def test_draft_navigation_uses_newest_target_over_stale_open_block(tmp_path):
     brief = tmp_path / "brief"
     brief.write_text("<!-- begin open -->\nhttps://loft-labs-inc.slack.com/archives/U0B9AF2RFA5\n<!-- end open -->\n")

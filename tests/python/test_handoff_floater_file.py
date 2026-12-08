@@ -96,6 +96,23 @@ class HandoffFloaterFileTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.path.read_text(), text)
 
+    def test_new_destinations_extend_existing_open_block(self):
+        self.assertEqual(self.prepare().returncode, 0)
+        report = self.root / 'report.md'
+        report.write_text('# Report\n')
+        self.path.write_text(self.path.read_text().replace('https://github.com/loft-sh/vcluster/pull/1', 'https://github.com/edited/review'))
+        for note in ('link: https://github.com/new/review', 'tab: https://example.com/page', f'file: {report}'):
+            self.task['annotations'].append({'entry': '20260105T000000Z', 'description': note})
+        self.write_export()
+        result = self.prepare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        block = self.path.read_text().split('<!-- begin open -->')[1].split('<!-- end open -->')[0]
+        for value in ('https://github.com/edited/review', 'https://github.com/new/review', 'https://example.com/page', str(report)):
+            self.assertIn(value, block)
+        self.assertNotIn('https://github.com/loft-sh/vcluster/pull/1', block)
+        self.assertEqual(self.prepare().returncode, 0)
+        self.assertEqual(self.path.read_text().count(str(report)), 1)
+
     def test_repeat_preserves_manually_edited_draft(self):
         self.assertEqual(self.prepare().returncode, 0)
         self.path.write_text(self.path.read_text().replace("latest draft", "my edits"))
