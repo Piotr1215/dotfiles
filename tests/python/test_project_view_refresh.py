@@ -385,7 +385,8 @@ class SourceRowTests(unittest.TestCase):
             return handoff(None, uuid=uid, project=project_name, tags=list(tags))
         tasks = [task("1", "local-ops"), task("2", "local-ops"),
                  task("3", "single"), task("4", "single", ["gordon"]),
-                 task("5", "admin"), task("6", "admin"), task("7", "release-pipeline")]
+                 task("5", "admin"), task("6", "admin"), task("7", "release-pipeline"),
+                 task("8", "gordon", ["piotr"]), task("9", "gordon", ["piotr"])]
         linear, local = pv.bucket_candidates(tasks, {"release-pipeline": ["p1"]})
         self.assertEqual(linear, {"release-pipeline"})
         self.assertEqual(local, {"local-ops"})

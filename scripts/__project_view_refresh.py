@@ -508,7 +508,7 @@ def bucket_candidates(tasks, linear_names):
     counts = {}
     for task in tasks:
         name = task.get("project") or ""
-        if (task.get("status") != "pending" or not name or name == "admin"
+        if (task.get("status") != "pending" or not name or name in ("admin", "gordon")
                 or "gordon" in (task.get("tags") or []) or TAG in (task.get("tags") or [])):
             continue
         counts[name] = counts.get(name, 0) + 1
