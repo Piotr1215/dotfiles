@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 from datetime import UTC, datetime, timedelta
 
 HERE = Path(__file__).resolve().parent
@@ -254,15 +255,33 @@ def render(data, synopsis, generated):
     return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="300"><meta name="viewport" content="width=device-width"><title>Project status</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:1050px;margin:auto;padding:1.5rem}section{border-top:1px solid #888;padding:.3rem 0}a{color:light-dark(#0645ad,#8ab4f8)}li{margin:.4rem 0}h1,h2{line-height:1.2}</style></head><body>' + header + body + '</body></html>'
 
 
+def retry_read(source, operation):
+    """Retry read timeouts and leave the last published page intact on exhaustion."""
+    for attempt in range(3):
+        try:
+            return operation()
+        except (TimeoutError, subprocess.TimeoutExpired, urllib.error.URLError) as error:
+            if isinstance(error, urllib.error.URLError) and not isinstance(error.reason, TimeoutError):
+                raise
+            if attempt == 2:
+                print(f'project-page: WARN {source} read timed out; keeping last good page; check connectivity and retry the service', file=sys.stderr)
+                return None
+            time.sleep(attempt + 1)
+
+
 def main():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     client = view.Linear(view.linear_key())
     tasks = view.task_json('status:pending')
-    login = subprocess.run([*view.GH_CMD, 'api', 'user', '--jq', '.login'], capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+    login = retry_read('GitHub', lambda: subprocess.run([*view.GH_CMD, 'api', 'user', '--jq', '.login'], capture_output=True, text=True, timeout=30, check=True).stdout.strip())
+    if login is None:
+        return
     for slug, name, task_project, deck in PROJECTS:
         path = STATE / (name + '.json')
         previous = json.loads(path.read_text()) if path.exists() else {}
-        project = collect_project(client, slug)
+        project = retry_read('Linear', lambda: collect_project(client, slug))
+        if project is None:
+            return
         prs, unavailable = read_prs(project['issues'], previous.get('prs', {}))
         now = datetime.now(UTC).isoformat()
         events = [e for e in previous.get('ci_events', []) if datetime.fromisoformat(e['time']) >= datetime.now(UTC) - timedelta(days=1)]

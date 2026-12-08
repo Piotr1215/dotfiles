@@ -94,6 +94,28 @@ class ProjectPageTest(unittest.TestCase):
             page.read_prs(data['project']['issues'])
         self.assertEqual(run.call_count, 1)
 
+    def test_linear_timeout_preserves_page_and_retries(self):
+        data = fixture()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(page, 'STATE', Path(tmp)), patch.object(page.view, 'linear_key', return_value='stub'), patch.object(page.view, 'task_json', return_value=[]), patch.object(page.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'piotr', '')), patch.object(page, 'collect_project', side_effect=TimeoutError('The read operation timed out')) as collect, patch.object(page.time, 'sleep') as sleep, patch('sys.stderr') as stderr:
+            path = Path(tmp) / 'ci-infra.json'
+            path.write_text(json.dumps(data))
+            before = path.read_bytes()
+            self.assertIsNone(page.main())
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(collect.call_count, 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+            warning = ''.join(call.args[0] for call in stderr.write.call_args_list)
+            self.assertIn('WARN Linear', warning)
+            self.assertIn('retry the service', warning)
+
+    def test_read_retry_recovers_and_propagates_other_errors(self):
+        with patch.object(page.time, 'sleep') as sleep:
+            operation = unittest.mock.Mock(side_effect=[TimeoutError(), 'ok'])
+            self.assertEqual(page.retry_read('Linear', operation), 'ok')
+            sleep.assert_called_once_with(1)
+        with self.assertRaisesRegex(ValueError, 'bad data'):
+            page.retry_read('Linear', unittest.mock.Mock(side_effect=ValueError('bad data')))
+
     def test_refresh_records_unavailable_pr_and_keeps_cached_data(self):
         data = fixture()
         url = next(iter(data['prs']))
