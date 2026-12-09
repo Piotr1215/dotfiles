@@ -6,7 +6,9 @@ set -eo pipefail
 # question, while Gordon keeps working and nothing enters his history.
 # Piotr, 9 Dec: "can this instead run btw command ... paste the thingy I'll do my ask".
 mode=send
-if [[ "${1:-}" == --btw ]]; then mode=btw; shift; fi
+# --answer is the old name: a TUI reads its taskrc only at start, so one opened
+# before the rename still sends it.
+if [[ "${1:-}" == --btw || "${1:-}" == --answer ]]; then mode=btw; shift; fi
 uuid=${1:-}
 [[ "$uuid" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] || { echo 'A full task UUID is required' >&2; exit 1; }
 task_bin=${TUI_TASK_COMMAND:-task}

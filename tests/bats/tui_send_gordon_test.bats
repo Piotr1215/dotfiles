@@ -136,9 +136,12 @@ MOCK
   [ "$status" -ne 0 ]; [[ "$output" == *'full task UUID'* ]]; [ ! -e "$LOG" ]
 }
 
-@test "retired --answer flag is rejected without sending" {
+@test "--answer from a TUI started before the rename also opens /btw" {
   run "$root/scripts/__tui_send_gordon.sh" --answer "$uuid"
-  [ "$status" -ne 0 ]; [[ "$output" == *'full task UUID'* ]]; [ ! -e "$LOG" ]
+  [ "$status" -eq 0 ]
+  mapfile -t args < "$LOG"
+  [ "${args[2]}" = %42 ]
+  [ "${args[5]}" = '/btw @"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" ' ]
 }
 
 @test "configuration binds Ctrl-A to /btw and shows it in the handoffs legend" {
