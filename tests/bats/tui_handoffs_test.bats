@@ -137,12 +137,22 @@ MOCK
   run bash -c '"$1" 8 "$2" </dev/null' _ "$root/scripts/__tui_dispatch.sh" "$uuid"
   [ "$status" -eq 0 ]; [ ! -f "$LOG" ]
 }
-@test "slot 2 cycles views from a handoff row without touching it" {
-  export TASKWARRIOR_TUI_VIEW_VERSION=4 TASKWARRIOR_TUI_REPORT_REQUEST="$BATS_TEST_TMPDIR/request"
-  : > "$TASKWARRIOR_TUI_REPORT_REQUEST"
+@test "slot 2 on a handoff row finds where to reply on the first press without touching it" {
+  export TUI_REPLY_LOCK_DIR="$BATS_TEST_TMPDIR/locks" REPLY_LOG="$BATS_TEST_TMPDIR/reply"
+  export REPLY_JOB_BIN="$BATS_TEST_TMPDIR/job" REPLY_DESK_BIN="$BATS_TEST_TMPDIR/desk"
+  cat > "$REPLY_JOB_BIN" <<'MOCK'
+#!/usr/bin/env bash
+printf 'job %s\n' "$*" >> "$REPLY_LOG"
+case "$1" in list) echo '[]' ;; from-task) echo '{"state":"ok","key":"job-1","action":"opened"}' ;; esac
+MOCK
+  printf '#!/bin/sh\nprintf "desk %%s\\n" "$*" >> "$REPLY_LOG"\n' > "$REPLY_DESK_BIN"
+  chmod +x "$REPLY_JOB_BIN" "$REPLY_DESK_BIN"
   run "$root/scripts/__tui_dispatch.sh" 2 "$uuid"
   [ "$status" -eq 0 ]
-  grep -qx private "$TASKWARRIOR_TUI_REPORT_REQUEST"
+  [ "$output" = "Finding where to reply: Test task" ]
+  for _ in $(seq 100); do grep -qx 'desk --key job-1' "$REPLY_LOG" 2>/dev/null && break; sleep 0.1; done
+  grep -qx "job from-task $uuid" "$REPLY_LOG"
+  grep -qx 'desk --key job-1' "$REPLY_LOG"
   [ ! -e "$LOG" ]
 }
 @test "slot 7 toggles the Linear backlog and slot 0 jumps to the agent" {
