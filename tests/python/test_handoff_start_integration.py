@@ -45,7 +45,13 @@ def test_real_start_hook_keeps_all_handoffs_and_opens_reply_permalink(command_on
         xdg_open.chmod(0o755)
         helper_dir = home / ".claude/scripts"
         helper_dir.mkdir(parents=True)
-        (helper_dir / "__tw_brief.py").write_bytes((Path.home() / ".claude/scripts/__tw_brief.py").read_bytes())
+        # __tw_brief.py is a frozen shim that execs __tw_brief_impl.py through
+        # __live_exec.sh, and the floater resolves its helper the same way.
+        for name in ("__tw_brief.py", "__tw_brief_impl.py", "__live_exec.sh", "__lib_hook_live.sh"):
+            source = Path.home() / ".claude/scripts" / name
+            if source.is_file():
+                (helper_dir / name).write_bytes(source.read_bytes())
+                (helper_dir / name).chmod(source.stat().st_mode & 0o777)
         taskrc = root / "taskrc"
         taskrc.write_text(
             f"data.location={data}\n"

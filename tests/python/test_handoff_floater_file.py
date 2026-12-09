@@ -17,7 +17,10 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/__handoff_floater_file.p
 RENDERER = Path.home() / '.claude/scripts/__tw_brief.py'
 if not RENDERER.is_file():
     raise unittest.SkipTest('needs ~/.claude/scripts from the private repo')
-SPEC = importlib.util.spec_from_file_location('tw_brief_renderer', RENDERER)
+# __tw_brief.py is a frozen shim that execs this file; the functions live here.
+IMPLEMENTATION = RENDERER.with_name('__tw_brief_impl.py')
+SPEC = importlib.util.spec_from_file_location(
+    'tw_brief_renderer', IMPLEMENTATION if IMPLEMENTATION.is_file() else RENDERER)
 BRIEF = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BRIEF)
 UUID = "12345678-1234-1234-1234-123456789abc"
@@ -70,10 +73,14 @@ class HandoffFloaterFileTest(unittest.TestCase):
         scripts.mkdir(parents=True)
         for name in ('__live_exec.sh', '__lib_hook_live.sh'):
             shutil.copy2(source / name, scripts / name)
-        (scripts / '__tw_brief.py').write_text('if (\n')
+        shutil.copy2(RENDERER, scripts / '__tw_brief.py')
+        broken = '__tw_brief_impl.py' if IMPLEMENTATION.is_file() else '__tw_brief.py'
+        (scripts / broken).write_text('if (\n')
         snapshot = self.root / 'snapshot/current/scripts'
         snapshot.mkdir(parents=True)
-        shutil.copy2(RENDERER, snapshot / '__tw_brief.py')
+        for name in ('__live_exec.sh', '__lib_hook_live.sh', '__tw_brief.py', '__tw_brief_impl.py'):
+            if (source / name).is_file():
+                shutil.copy2(source / name, snapshot / name)
         self.env.pop('HANDOFF_BRIEF_RENDERER')
         self.env['CLAUDE_LIVE_ROOT'] = str(self.root / 'snapshot')
         result = self.prepare()
@@ -201,6 +208,34 @@ class HandoffFloaterFileTest(unittest.TestCase):
         text = self.path.read_text()
         self.assertIn('<!-- begin generated draft -->\nnew version\n<!-- end generated draft -->', text)
         self.assertIn('## Previous edited draft\n\nmy edits', text)
+
+    def test_frozen_shim_renderer_imports_its_implementation(self):
+        # The b key crashed with "module 'tw_brief' has no attribute
+        # 'markdown_lines'" once __tw_brief.py became an exec-only shim.
+        helpers = self.root / 'helpers'
+        helpers.mkdir()
+        (helpers / '__tw_brief.py').write_text(
+            'import os, sys\n'
+            'impl = os.path.join(os.path.dirname(__file__), "__tw_brief_impl.py")\n'
+            'if __name__ == "__main__":\n'
+            '    os.execv(sys.executable, [sys.executable, impl, *sys.argv[1:]])\n'
+        )
+        (helpers / '__tw_brief_impl.py').write_text(
+            'DRAFT_START = "<!-- begin generated draft -->"\n'
+            'DRAFT_END = "<!-- end generated draft -->"\n'
+            'def latest(task, prefix): return "from implementation"\n'
+            'def markdown_lines(text):\n'
+            ' for line in text.splitlines(): yield line, False\n'
+        )
+        self.env['HANDOFF_BRIEF_RENDERER'] = str(helpers / '__tw_brief.py')
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text('# Handoff title\n')
+
+        result = self.prepare()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<!-- begin generated draft -->\nfrom implementation\n'
+                      '<!-- end generated draft -->', self.path.read_text())
 
     def test_prepare_defers_refresh_while_editor_holds_lock(self):
         self.assertEqual(self.prepare().returncode, 0)

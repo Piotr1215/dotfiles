@@ -70,6 +70,9 @@ class HandoffEditorLiveTest(unittest.TestCase):
                        HANDOFF_TW_WRAPPER=str(tw), HANDOFF_SND_COMMAND=str(sender),
                        HANDOFF_NVIM_COMMAND=str(nvim), HANDOFF_SAVE_SCRIPT=str(ROOT / 'scripts/__handoff_brief_save.py'),
                        HANDOFF_BRIEF_RENDERER=str(Path.home() / '.claude/scripts/__tw_brief.py'),
+                       # A temp XDG_STATE_HOME has no snapshot, so __live_exec.sh would start a
+                       # background build there that races the temp dir cleanup.
+                       CLAUDE_HOOK_LIVE='0',
                        TASK_EXPORT=str(export), ACTIONS=str(log))
             process = subprocess.Popen([str(EDITOR), str(brief)], env=env,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -234,6 +237,9 @@ class HandoffEditorLiveTest(unittest.TestCase):
                     HANDOFF_NVIM_COMMAND=str(nvim),
                     HANDOFF_SAVE_SCRIPT=str(ROOT / 'scripts/__handoff_brief_save.py'),
                     HANDOFF_BRIEF_RENDERER=str(Path.home() / '.claude/scripts/__tw_brief.py'),
+                    # A temp XDG_STATE_HOME has no snapshot, so __live_exec.sh would start a
+                    # background build there that races the temp dir cleanup.
+                    CLAUDE_HOOK_LIVE='0',
                     TASK_EXPORT=str(export), ACTIONS=str(log))
 
     def wait_for(self, predicate, timeout=10):

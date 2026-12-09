@@ -221,10 +221,17 @@ def prepare(uid):
         return
     scripts = Path.home() / '.claude/scripts'
     helper = Path(os.environ.get('HANDOFF_BRIEF_RENDERER', str(scripts / '__tw_brief.py')))
+    # __tw_brief.py is a frozen shim that execs __tw_brief_impl.py, so it runs
+    # as a command but has no functions to import. Import the implementation.
+    module = helper.with_name('__tw_brief_impl.py')
+    if helper.name != '__tw_brief.py' or not module.is_file():
+        module = helper
     if helper == scripts / '__tw_brief.py':
-        helper = Path(subprocess.run([str(scripts / '__live_exec.sh'), '--resolve', str(helper)],
-                                     check=True, capture_output=True, text=True, timeout=20).stdout.strip()).resolve()
-    spec = importlib.util.spec_from_file_location('tw_brief', helper)
+        def resolve(path):
+            return Path(subprocess.run([str(scripts / '__live_exec.sh'), '--resolve', str(path)],
+                                       check=True, capture_output=True, text=True, timeout=20).stdout.strip()).resolve()
+        helper, module = resolve(helper), resolve(module)
+    spec = importlib.util.spec_from_file_location('tw_brief', module)
     brief = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(brief)
     path = root / 'taskwarrior/briefs' / uid / 'brief.md'
