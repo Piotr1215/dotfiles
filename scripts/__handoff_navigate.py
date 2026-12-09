@@ -135,9 +135,18 @@ def destination(task):
     return None
 
 
+def live_argv(argv):
+    """Run Claude task and spawn tools through the committed snapshot."""
+    args = [str(a) for a in argv]
+    scripts = Path.home() / ".claude/scripts"
+    if args and args[0] in {str(scripts / "__tw.sh"), str(scripts / "__spawn_agent.sh")}:
+        return [str(scripts / "__live_exec.sh"), *args]
+    return args
+
+
 def run(argv, timeout=15, **kwargs):
     """Keep argument boundaries intact and bound external commands."""
-    return subprocess.run([str(a) for a in argv], timeout=timeout, check=True, **kwargs)
+    return subprocess.run(live_argv(argv), timeout=timeout, check=True, **kwargs)
 
 
 def log(line):
@@ -749,7 +758,7 @@ def verify(task):
         if closed(current()):
             return 0
         note = f"s: cmd exited 0; {why}; row stays open"
-        result = subprocess.run([tw, "--all", "note", uuid, note], capture_output=True, text=True, timeout=15)
+        result = subprocess.run(live_argv([tw, "--all", "note", uuid, note]), capture_output=True, text=True, timeout=15)
         if closed(current()):
             return 0
         if result.returncode:

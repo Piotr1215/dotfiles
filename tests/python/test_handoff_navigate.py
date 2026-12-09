@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 from pathlib import Path
 import subprocess
 
@@ -28,6 +29,27 @@ def nav_log(tmp_path, monkeypatch):
 def task(*annotations, tags=None):
     return {"uuid": UUID, "tags": ["piotr"] if tags is None else tags,
             "annotations": [{"description": text} for text in annotations]}
+
+
+
+def test_task_call_uses_snapshot_during_partial_live_edit(monkeypatch, tmp_path):
+    source = Path.home() / ".claude/scripts"
+    scripts = tmp_path / ".claude/scripts"
+    snapshot = tmp_path / "snapshot/current/scripts"
+    scripts.mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    for name in ("__live_exec.sh", "__lib_hook_live.sh"):
+        shutil.copy2(source / name, scripts / name)
+    live = scripts / "__tw.sh"
+    live.write_text("#!/bin/bash\nif [[\n")
+    live.chmod(0o755)
+    committed = snapshot / "__tw.sh"
+    committed.write_text("#!/bin/bash\nprintf 'snapshot:%s\\n' \"$1\"\n")
+    committed.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_LIVE_ROOT", str(tmp_path / "snapshot"))
+    result = nav.run([live, "note"], capture_output=True, text=True)
+    assert result.stdout == "snapshot:note\n"
 
 
 def test_agent_kind_spawns_in_background(monkeypatch, tmp_path):
