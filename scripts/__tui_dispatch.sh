@@ -24,7 +24,7 @@ if [[ "$report" == handoffs || "$report" == handoffs-area || "$report" == handof
   case "$slot" in
     3) exec "$root/__task_brief.sh" --popup "$uuid" ;;
     # Key 4 opens the same spawn dialog as the other reports, so Piotr can start an agent without Gordon's pane.
-    4) exec "$HOME/.claude/scripts/__spawn_claude_directive.sh" "$uuid" ;;
+    4) exec "$HOME/.claude/scripts/__live_exec.sh" "$HOME/.claude/scripts/__spawn_claude_directive.sh" "$uuid" ;;
     5) exec "$root/__tui_promote_handoff.sh" "$uuid" ;;
     6) exec "$root/__tui_ack_handoff.sh" "$uuid" ;;
     7)
@@ -49,7 +49,7 @@ if [[ "$report" == handoffs || "$report" == handoffs-area || "$report" == handof
 fi
 case "$slot" in
   3) exec "$root/__github_issue_sync.sh" "$@" ;;
-  4) exec "$HOME/.claude/scripts/__spawn_claude_directive.sh" "$@" ;;
+  4) exec "$HOME/.claude/scripts/__live_exec.sh" "$HOME/.claude/scripts/__spawn_claude_directive.sh" "$@" ;;
   5)
     if [[ -n "$uuid" ]]; then
       task_json=$("$task_bin" rc.context=none rc.hooks=off "$uuid" export)
@@ -71,7 +71,12 @@ case "$slot" in
               [[ ! -d "$base/$repo" ]] || { cwd="$base/$repo"; break; }
             done
           fi
-          exec "${TUI_SPAWN_COMMAND:-$HOME/.claude/scripts/__spawn_agent.sh}" --name "task-${uuid:0:8}" --runner "$runner" --agent "$agent" --origin piotr --cwd "$cwd" --task "$uuid" --desc "$description" --prompt "Work on the selected Taskwarrior task, including its annotations: $uuid. $description"
+          spawn=${TUI_SPAWN_COMMAND:-$HOME/.claude/scripts/__spawn_agent.sh}
+          spawn_command=("$spawn")
+          if [[ $spawn == "$HOME/.claude/scripts/__spawn_agent.sh" ]]; then
+            spawn_command=("$HOME/.claude/scripts/__live_exec.sh" "$spawn")
+          fi
+          exec "${spawn_command[@]}" --name "task-${uuid:0:8}" --runner "$runner" --agent "$agent" --origin piotr --cwd "$cwd" --task "$uuid" --desc "$description" --prompt "Work on the selected Taskwarrior task, including its annotations: $uuid. $description"
         fi
         printf 'Unknown agent: %s; using the usual key 5 action\n' "$agent" >&2
         "${TUI_NOTICE_COMMAND:-notify-send}" "Unknown agent: $agent; using the usual key 5 action" 2>/dev/null || true

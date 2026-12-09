@@ -93,9 +93,13 @@ PYTEST
   [ "$status" -eq 0 ]; grep -Fq 'annotate new note' "$LOG"
 }
 @test "key 4 opens the spawn dialog for the selected handoff without Gordon's pane" {
-  export HOME="$BATS_TEST_TMPDIR/home"; mkdir -p "$HOME/.claude/scripts"
-  printf '#!/usr/bin/env bash\nprintf "spawn %%s\\n" "$*" >> "$LOG"\n' > "$HOME/.claude/scripts/__spawn_claude_directive.sh"
-  chmod +x "$HOME/.claude/scripts/__spawn_claude_directive.sh"
+  source_scripts="$HOME/.claude/scripts"
+  export HOME="$BATS_TEST_TMPDIR/home" CLAUDE_LIVE_ROOT="$BATS_TEST_TMPDIR/live"
+  mkdir -p "$HOME/.claude/scripts" "$CLAUDE_LIVE_ROOT/current/scripts"
+  cp "$source_scripts/__live_exec.sh" "$source_scripts/__lib_hook_live.sh" "$HOME/.claude/scripts/"
+  printf '#!/usr/bin/env bash\nif [[\n' > "$HOME/.claude/scripts/__spawn_claude_directive.sh"
+  printf '#!/usr/bin/env bash\nprintf "spawn %%s\\n" "$*" >> "$LOG"\n' > "$CLAUDE_LIVE_ROOT/current/scripts/__spawn_claude_directive.sh"
+  chmod +x "$HOME/.claude/scripts/__spawn_claude_directive.sh" "$CLAUDE_LIVE_ROOT/current/scripts/__spawn_claude_directive.sh"
   run "$root/scripts/__tui_dispatch.sh" 4 "$uuid"
   [ "$status" -eq 0 ]; grep -qx "spawn $uuid" "$LOG"
   ! grep -Eq '(paste-buffer|switch-client|annotate)' "$LOG"
