@@ -110,35 +110,42 @@ MOCK
   [ "$status" -eq 0 ]; grep -Fxq '@"12345678-1234-1234-1234-123456789abc|-|a b|one second third X | "quoted"" ' "$LOG"
 }
 
-@test "--answer sends the packet with an answer prefix to Gordon" {
-  run "$root/scripts/__tui_send_gordon.sh" --answer "$uuid"
+@test "--btw types /btw and the packet into Gordon's pane without Enter" {
+  run "$root/scripts/__tui_send_gordon.sh" --btw "$uuid"
   [ "$status" -eq 0 ]
   mapfile -t args < "$LOG"
   [ "${args[0]}" = send-keys ]; [ "${args[2]}" = %42 ]
-  [ "${args[5]}" = '@"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" answer: ' ]
+  [ "${args[3]}" = -l ]; [ "${args[4]}" = -- ]
+  [ "${args[5]}" = '/btw @"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" ' ]
   [ "${args[6]}" = switch-client ]; [ "${args[8]}" = %42 ]
   [ "${#args[@]}" -eq 9 ]
 }
 
-@test "--answer on a Slack draft still goes to Gordon" {
+@test "--btw on a Slack draft still goes to Gordon" {
   export PANES=$'%77 slack-desk\n%42 triage'
   export TASK_JSON='[{"uuid":"12345678-1234-1234-1234-123456789abc","description":"Slack: reply","tags":["piotr","draft"],"annotations":[{"entry":"20261201","description":"target: slack:C123"}]}]'
-  run "$root/scripts/__tui_send_gordon.sh" --answer "$uuid"
+  run "$root/scripts/__tui_send_gordon.sh" --btw "$uuid"
   [ "$status" -eq 0 ]
   mapfile -t args < "$LOG"
   [ "${args[2]}" = %42 ]; [ "${args[8]}" = %42 ]
-  [ "${args[5]}" = '@"12345678-1234-1234-1234-123456789abc|-|no-repo|Slack: reply" answer: ' ]
+  [ "${args[5]}" = '/btw @"12345678-1234-1234-1234-123456789abc|-|no-repo|Slack: reply" ' ]
 }
 
-@test "--answer without a UUID fails without sending" {
-  run "$root/scripts/__tui_send_gordon.sh" --answer
+@test "--btw without a UUID fails without sending" {
+  run "$root/scripts/__tui_send_gordon.sh" --btw
   [ "$status" -ne 0 ]; [[ "$output" == *'full task UUID'* ]]; [ ! -e "$LOG" ]
 }
 
-@test "configuration binds the answer key and shows it in the handoffs legend" {
+@test "retired --answer flag is rejected without sending" {
+  run "$root/scripts/__tui_send_gordon.sh" --answer "$uuid"
+  [ "$status" -ne 0 ]; [[ "$output" == *'full task UUID'* ]]; [ ! -e "$LOG" ]
+}
+
+@test "configuration binds Ctrl-A to /btw and shows it in the handoffs legend" {
   skip_if_encrypted "$root/.taskrc"
-  grep -Fxq 'uda.taskwarrior-tui.answer.command=~/dev/dotfiles/scripts/__tui_send_gordon.sh --answer' "$root/.taskrc"
-  grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A answer' "$root/.taskrc"
+  grep -Fxq 'uda.taskwarrior-tui.answer.command=~/dev/dotfiles/scripts/__tui_send_gordon.sh --btw' "$root/.taskrc"
+  grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A btw' "$root/.taskrc"
+  ! grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A answer' "$root/.taskrc"
 }
 
 @test "configuration binds Gordon and shows it in both legends" {
