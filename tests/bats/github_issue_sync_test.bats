@@ -415,6 +415,46 @@ use_real_task_in_sandbox() {
     [ "$output" = "1" ]
 }
 
+@test "sync fills the triage detail columns and rewrites only what changed" {
+    use_real_task_in_sandbox
+    printf 'uda.%s.type=string\n' linear_team linear_status linear_title linear_requester linear_labels >> "$TASKRC"
+    printf 'uda.%s.type=date\n' new_activity linear_created >> "$TASKRC"
+    local real_task title feed issue uuid
+    real_task="$(PATH="${PATH#"${TEST_DIR}:"}" type -P task)"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> %q\nexec %q "$@" </dev/null\n' "$TEST_DIR/task.log" "$real_task" > "${TEST_DIR}/task"
+    title='pre-release upgrade check for platform v5.0.1-rc.1 fails on due:tomorrow +urgent (x) -- with a long tail'
+    feed=$(jq -cn --arg title "$title" '{data:{user:{assignedIssues:{nodes:[{id:"1",identifier:"DEVOPS-2157",team:{key:"DEVOPS"},title:$title,url:"https://linear.app/t/issue/DEVOPS-2157/x",state:{name:"Triage",type:"triage"},project:{name:"p"},priority:2,updatedAt:"2026-12-08T08:15:55.000Z",createdAt:"2026-12-08T07:36:21.123Z",creator:{name:"Jan Roehrich"},labels:{nodes:[{name:"kind-bug"},{name:"Access request"}]}}]}}}}')
+    issue=$(normalize_linear_issues "$feed")
+    [ "$(jq -r '[.requester, .created_at, .labels] | join("|")' <<<"$issue")" = "Jan Roehrich|2026-12-08T07:36:21.123Z|bug,Access request" ]
+
+    run sync_to_taskwarrior "$issue"
+    [ "$status" -eq 0 ]
+    run task rc.context=none linear_issue_id:DEVOPS-2157 export
+    [ "$(jq length <<<"$output")" -eq 1 ]
+    [ "$(jq -r '.[0].linear_title' <<<"$output")" = "$title" ]
+    [ "$(jq -r '.[0].linear_requester' <<<"$output")" = "Jan Roehrich" ]
+    [ "$(jq -r '.[0].linear_created' <<<"$output")" = "20261208T073621Z" ]
+    [ "$(jq -r '.[0].linear_labels' <<<"$output")" = "bug,Access request" ]
+    [ "$(jq -r '.[0].description | length' <<<"$output")" -le 60 ]
+    uuid=$(jq -r '.[0].uuid' <<<"$output")
+
+    # A steady feed costs no write.
+    : > "$TEST_DIR/task.log"
+    run update_linear_triage_details "$uuid" "$issue" "$title"
+    [ "$status" -eq 0 ]
+    ! grep -q modify "$TEST_DIR/task.log"
+
+    # A changed field is written, and a field Linear cleared is removed.
+    issue=$(jq -c '.labels = "" | .requester = "Kurt Madel"' <<<"$issue")
+    run update_linear_triage_details "$uuid" "$issue" "$title"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c modify "$TEST_DIR/task.log")" -eq 1 ]
+    run task "$uuid" export
+    [ "$(jq -r '.[0].linear_requester' <<<"$output")" = "Kurt Madel" ]
+    [ "$(jq -r '.[0] | has("linear_labels")' <<<"$output")" = "false" ]
+    [ "$(jq -r '.[0].linear_title' <<<"$output")" = "$title" ]
+}
+
 @test "sync reuses a moved issue by its previous identifier and records its UUID" {
     use_real_task_in_sandbox
     task add "old title" linear_issue_id:DEVOPS-1923 +triaged >/dev/null
@@ -3581,6 +3621,10 @@ EOF
     create_and_annotate_task() { :; }
     task() {
         [[ "$*" == *'status:deleted'* ]] && { echo '[]'; return; }
+        # The Triage detail columns read and write the created row by UUID;
+        # only the identity lookups below take part in the count.
+        [[ "$1" == created-uuid ]] && { [[ "$2" == export ]] && printf '[{"uuid":"created-uuid"}]\n'; return; }
+        [[ "$2" == modify ]] && return
         local count
         count=$(cat "$TEST_DIR/task-export-count")
         count=$((count + 1))

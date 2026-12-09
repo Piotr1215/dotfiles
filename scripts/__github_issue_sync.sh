@@ -224,6 +224,9 @@ normalize_linear_issues() {
             priority: .priority,
             updated_at: .updatedAt,
             cycle_number: .cycle.number,
+            created_at: .createdAt,
+            requester: .creator.name,
+            labels: ([.labels.nodes[]?.name | sub("^kind-"; "")] | join(",")),
             last_actor_id: $last_actor.who,
             last_actor_at: $last_actor.at,
             pr_url: ([.attachments.nodes[]? | select(.url != null and (.url | test("github.com.*/pull/"))) | .url] | .[0] // null),
@@ -367,7 +370,7 @@ get_linear_connection() (
     jq -sc '.' "$temp_response"
 )
 
-LINEAR_ISSUE_FIELDS='id identifier team { key } previousIdentifiers title url state { name type } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } }'
+LINEAR_ISSUE_FIELDS='id identifier team { key } previousIdentifiers title url state { name type } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } } createdAt creator { name } labels(first: 10) { nodes { name } }'
 LINEAR_ISSUE_CHECK='(.id | type == "string" and length > 0) and (.title | type == "string") and (.url | type == "string" and length > 0) and (.state.name | type == "string" and length > 0)'
 
 # Find all teams this user currently covers, including later pages.
@@ -894,6 +897,24 @@ update_linear_triage_marker() {
     elif jq -e '(.tags // []) | index("linear_triage") != null' <<<"$row" >/dev/null; then
         changes+=(-linear_triage)
     fi
+    if ((${#changes[@]})); then
+        task rc.confirmation=no modify "$task_uuid" "${changes[@]}"
+    fi
+}
+
+# Keep the Triage view's columns in step with Linear: the full title, who
+# filed the issue, when, and its labels. Writes only the fields that differ, so
+# a steady feed costs no Taskwarrior write.
+update_linear_triage_details() {
+    local task_uuid="$1" issue_line="$2" title="$3" row
+    local -a changes=()
+    row=$(task "$task_uuid" export 2>/dev/null | jq -c '.[0] // {}') || return
+    mapfile -t changes < <(jq -rn --argjson row "$row" --argjson issue "$issue_line" --arg title "$title" '
+        {linear_title: $title,
+         linear_requester: ($issue.requester // ""),
+         linear_created: (($issue.created_at // "") | sub("\\.[0-9]+Z$"; "Z") | gsub("[-:]"; "")),
+         linear_labels: ($issue.labels // "")}
+        | to_entries[] | select(($row[.key] // "") != .value) | "\(.key):\(.value)"') || return
     if ((${#changes[@]})); then
         task rc.confirmation=no modify "$task_uuid" "${changes[@]}"
     fi
@@ -1652,6 +1673,7 @@ sync_to_taskwarrior() {
             if [[ -n "$created_task_uuid" && "$created_task_uuid" != "null" ]]; then
                 if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then annotate_task "$created_task_uuid" "$uuid_marker"; fi
                 if [[ "$is_triage" == true ]]; then
+                    update_linear_triage_details "$created_task_uuid" "$issue_line" "$(sanitize_description "$full_title")" || return
                     log "TRIAGE ADDED $team $issue_number"
                 else
                     SYNC_NEW_ISSUE_IDS+=("$issue_number")
@@ -1711,6 +1733,9 @@ sync_to_taskwarrior() {
         
         # Update task status based on current Linear issue status
         update_task_status "$task_uuid" "$issue_status" "$issue_priority" "$is_triage" "$team" || return
+        if [[ "$is_triage" == true ]]; then
+            update_linear_triage_details "$task_uuid" "$issue_line" "$(sanitize_description "$full_title")" || return
+        fi
 
         # Backfill the Linear-attached PR onto already-synced tasks (idempotent).
         attach_pr_link "$task_uuid" "$pr_url" "$issue_status"
