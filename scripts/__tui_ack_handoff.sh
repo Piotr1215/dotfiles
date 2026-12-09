@@ -38,11 +38,15 @@ else
   exit "$status"
 fi
 
-"$tw_bin" note "$uuid" "piotr-comment: $note"
+tw_command=("$tw_bin")
+if [[ $tw_bin == "$HOME/.claude/scripts/__tw.sh" ]]; then
+  tw_command=("$HOME/.claude/scripts/__live_exec.sh" "$tw_bin")
+fi
+"${tw_command[@]}" note "$uuid" "piotr-comment: $note"
 # __tw.sh suppresses task-change notices. Send the reply once, before done,
 # so a failed delivery leaves the handoff open and completion cannot resend it.
 SND_FROM=handoffs-tui "$snd_bin" --no-human -t triage "Piotr replied to handoff $uuid: $note"
-if output=$(TW_DONE_OPEN_AGENTS_OK=1 TW_PIOTR_HANDOFF_CLOSE=1 "$tw_bin" 'done' "$uuid" 2>&1); then
+if output=$(TW_DONE_OPEN_AGENTS_OK=1 TW_PIOTR_HANDOFF_CLOSE=1 "${tw_command[@]}" 'done' "$uuid" 2>&1); then
   [[ -z "$output" ]] || printf '%s\n' "$output"
 else
   status=$?

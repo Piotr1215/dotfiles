@@ -43,5 +43,9 @@ fi
 "$nvim_bin" --listen "$XDG_RUNTIME_DIR/taskwarrior-tui/handoff-${HANDOFF_ORIGIN#%}.sock" \
   -c 'lua dofile(vim.env.HANDOFF_ROOT .. "/__handoff_floater_v2.lua")' -- "$file" 9>&-
 exec 9>&-
-python3 "$brief_tool" --reconcile-pending >/dev/null
+brief_command=(python3 "$brief_tool")
+if [[ $brief_tool == "$HOME/.claude/scripts/__tw_brief.py" ]]; then
+  brief_command=("$HOME/.claude/scripts/__live_exec.sh" "${brief_command[@]}")
+fi
+"${brief_command[@]}" --reconcile-pending >/dev/null
 python3 "$root/__handoff_floater_file.py" --refresh-pending >/dev/null

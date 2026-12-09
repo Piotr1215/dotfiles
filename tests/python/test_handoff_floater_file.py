@@ -5,6 +5,7 @@ import json
 import fcntl
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -62,6 +63,22 @@ class HandoffFloaterFileTest(unittest.TestCase):
     def prepare(self, uid=UUID):
         return subprocess.run([sys.executable, str(SCRIPT), uid], env=self.env,
                               capture_output=True, text=True, check=False)
+
+    def test_prepare_imports_snapshot_during_partial_live_edit(self):
+        source = RENDERER.parent
+        scripts = self.root / '.claude/scripts'
+        scripts.mkdir(parents=True)
+        for name in ('__live_exec.sh', '__lib_hook_live.sh'):
+            shutil.copy2(source / name, scripts / name)
+        (scripts / '__tw_brief.py').write_text('if (\n')
+        snapshot = self.root / 'snapshot/current/scripts'
+        snapshot.mkdir(parents=True)
+        shutil.copy2(RENDERER, snapshot / '__tw_brief.py')
+        self.env.pop('HANDOFF_BRIEF_RENDERER')
+        self.env['CLAUDE_LIVE_ROOT'] = str(self.root / 'snapshot')
+        result = self.prepare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Handoff title', self.path.read_text())
 
     def test_creates_missing_brief_and_seeds_latest_draft(self):
         result = self.prepare()

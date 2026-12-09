@@ -118,7 +118,10 @@ def save(uid):
         notes = [row.get('description', '') for row in task.get('annotations', [])]
         tw = os.environ.get('HANDOFF_TW_WRAPPER', str(Path.home() / '.claude/scripts/__tw.sh'))
         if not any(f'[brief-save:{event_id}]' in note for note in notes):
-            subprocess.run([tw, 'note', uid, annotation], check=True, timeout=20)
+            command = [tw, 'note', uid, annotation]
+            if tw == str(Path.home() / '.claude/scripts/__tw.sh'):
+                command.insert(0, str(Path.home() / '.claude/scripts/__live_exec.sh'))
+            subprocess.run(command, check=True, timeout=20)
 
         quoted = '\n'.join('> ' + line for line in change.splitlines())
         title = ' '.join(str(task.get('description', '')).split())

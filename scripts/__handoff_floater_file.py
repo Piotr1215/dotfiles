@@ -219,8 +219,11 @@ def prepare(uid):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         print(write_project_overview(root, uid, task))
         return
-    helper = Path(os.environ.get(
-        'HANDOFF_BRIEF_RENDERER', str(Path.home() / '.claude/scripts/__tw_brief.py')))
+    scripts = Path.home() / '.claude/scripts'
+    helper = Path(os.environ.get('HANDOFF_BRIEF_RENDERER', str(scripts / '__tw_brief.py')))
+    if helper == scripts / '__tw_brief.py':
+        helper = Path(subprocess.run([str(scripts / '__live_exec.sh'), '--resolve', str(helper)],
+                                     check=True, capture_output=True, text=True, timeout=20).stdout.strip()).resolve()
     spec = importlib.util.spec_from_file_location('tw_brief', helper)
     brief = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(brief)
