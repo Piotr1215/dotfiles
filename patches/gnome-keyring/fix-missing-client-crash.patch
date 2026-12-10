@@ -1,0 +1,60 @@
+Description: secret-service: survive a call whose client record is missing
+ OpenSession (and other calls) look the caller up in the service's client
+ table. When the record is missing, gkd_secret_service_get_pkcs11_session()
+ returned NULL through g_return_val_if_fail(), aes_negotiate() and
+ plain_negotiate() returned FALSE without setting an error, and
+ service_method_open_session() then completed the call with a NULL output
+ variant, so g_variant_new() hit g_error() and the daemon died with SIGTRAP:
+ .
+   gkd_secret_service_get_pkcs11_session: assertion 'client' failed
+   aes_negotiate: assertion 'session' failed
+   gkd_secret_service_publish_dispatch: assertion 'client' failed
+   g_variant_new: expected GVariant of type 'v' but received value has type '(null)'
+ .
+ The caller has just sent a message, so it is a live peer: recreate its
+ record instead of failing, and never complete OpenSession without output.
+Author: Piotr Zaniewski <piotr.zaniewski@loft.sh>
+Forwarded: no
+Last-Update: 2026-12-10
+--- a/daemon/dbus/gkd-secret-service.c
++++ b/daemon/dbus/gkd-secret-service.c
+@@ -433,6 +433,15 @@ service_method_open_session (GkdExportedService *skeleton,
+ 					&error);
+ 	g_variant_unref (input_payload);
+
++	/* A negotiation that fails without an error must not reach
++	 * complete_open_session() with a NULL output: g_variant_new()
++	 * treats that as fatal and takes the whole daemon down. */
++	if (error == NULL && output == NULL)
++		g_set_error_literal (&error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
++				     "Couldn't open a secret service session");
++	if (error != NULL && output != NULL)
++		g_clear_pointer (&output, g_variant_unref);
++
+ 	if (error != NULL) {
+ 		g_dbus_method_invocation_take_error (invocation, error);
+ 	} else {
+@@ -1245,6 +1254,12 @@ gkd_secret_service_get_pkcs11_session (GkdSecretService *self, const gchar *call
+ 	g_return_val_if_fail (caller, NULL);
+
+ 	client = g_hash_table_lookup (self->clients, caller);
++	if (client == NULL) {
++		/* The caller just sent us a message, so it is a live peer
++		 * even if its record is gone: recreate it. */
++		gkd_secret_service_ensure_client (self, caller);
++		client = g_hash_table_lookup (self->clients, caller);
++	}
+ 	g_return_val_if_fail (client, NULL);
+
+ 	/* Open a new session if necessary */
+@@ -1380,6 +1395,10 @@ gkd_secret_service_publish_dispatch (GkdSecretService *self, const gchar *caller
+
+ 	/* Take ownership of the session */
+ 	client = g_hash_table_lookup (self->clients, caller);
++	if (client == NULL) {
++		gkd_secret_service_ensure_client (self, caller);
++		client = g_hash_table_lookup (self->clients, caller);
++	}
+ 	g_return_if_fail (client);
+ 	path = gkd_secret_dispatch_get_object_path (object);
+ 	g_return_if_fail (!g_hash_table_lookup (client->dispatch, path));
