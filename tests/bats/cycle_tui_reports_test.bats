@@ -6,11 +6,8 @@ setup() {
   export TASKWARRIOR_TUI_VIEW_VERSION=4
   : > "$TASKWARRIOR_TUI_REPORT_REQUEST"
 }
-@test "cycle includes handoffs and private and wraps current to inbox" {
+@test "cycle skips retired handoffs and wraps current to inbox" {
   export TASKWARRIOR_TUI_REPORT=myprojects
-  run "$repo_root/scripts/__cycle_tui_reports.sh"
-  [ "$status" -eq 0 ]; grep -qx handoffs "$TASKWARRIOR_TUI_REPORT_REQUEST"
-  export TASKWARRIOR_TUI_REPORT=handoffs
   run "$repo_root/scripts/__cycle_tui_reports.sh"
   [ "$status" -eq 0 ]; grep -qx private "$TASKWARRIOR_TUI_REPORT_REQUEST"
   export TASKWARRIOR_TUI_REPORT=private
@@ -19,6 +16,13 @@ setup() {
   export TASKWARRIOR_TUI_REPORT=current
   run "$repo_root/scripts/__cycle_tui_reports.sh"
   [ "$status" -eq 0 ]; grep -qx inbox "$TASKWARRIOR_TUI_REPORT_REQUEST"
+}
+@test "retired report names still advance to private in running views" {
+  for report in handoffs handoffs-area handoffs-kind handoffs-issue handoffs-slack handoffs-stream; do
+    export TASKWARRIOR_TUI_REPORT="$report"
+    run "$repo_root/scripts/__cycle_tui_reports.sh"
+    [ "$status" -eq 0 ]; grep -qx private "$TASKWARRIOR_TUI_REPORT_REQUEST"
+  done
 }
 @test "private report uses private context and includes home projects" {
   skip_if_encrypted "$repo_root/.taskrc"
@@ -33,7 +37,7 @@ setup() {
   [[ "$output" == *personal-task* ]]
   [[ "$output" != *work-task* ]]
 }
-# Piotr's per-project view sits between byproject and handoffs, and runs with no
+# Piotr's per-project view sits between byproject and private, and runs with no
 # context because its +view rows carry no +work.
 @test "cycle reaches myprojects after byproject and it runs without context" {
   skip_if_encrypted "$repo_root/.taskrc"
@@ -70,7 +74,7 @@ setup() {
   printf '#!/bin/sh\nprintf "%%s %%s %%s\\n" "$TUI_REPORT_BRIDGE" "$1" "$2"\n' > "$TUI_REPORT_BINARY"
   chmod +x "$BATS_TEST_TMPDIR/tmux" "$TUI_REPORT_BINARY"
   run "$repo_root/scripts/__cycle_tui_reports.sh"
-  [ "$status" -eq 0 ]; [ "$output" = '2 -r handoffs' ]
+  [ "$status" -eq 0 ]; [ "$output" = '2 -r private' ]
 }
 @test "unknown pane title falls back to cycling from inbox" {
   unset TASKWARRIOR_TUI_REPORT_REQUEST TASKWARRIOR_TUI_REPORT
