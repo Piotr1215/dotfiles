@@ -932,7 +932,7 @@ def main(argv=None):
                 print(url)
             return 0
         # This detached process runs after the originating hook returns.
-        if not task.get("start") and not blocked:
+        if not task.get("start") and not blocked and not is_merge:
             return 0
         command = newest_note(task, "cmd")
         if task_kind(task) in AGENT_KINDS and not command and not newest_note(task, "agent-brief"):

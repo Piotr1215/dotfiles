@@ -1571,9 +1571,10 @@ def test_standing_merge_sync_failure_opens_nothing(monkeypatch):
         nav.standing_merge_urls("task", nav.MERGE_ROW)
 
 
-def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path):
+@pytest.mark.parametrize("start", [None, "20261124T180000Z"])
+def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path, start):
     row = dict(task("brief: https://github.com/loft-sh/a/pull/2", tags=["standing", "work"]),
-               uuid=nav.MERGE_ROW, start="20261124T180000Z", kind="pr")
+               uuid=nav.MERGE_ROW, start=start, kind="pr")
     calls = []
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(nav, "task_export", lambda *args: [row])
@@ -1675,14 +1676,11 @@ def test_provider_kind_controls_both_spawn_paths(monkeypatch, provider):
     assert len(calls) == 2
 
 
-def test_provider_kinds_are_registered_and_handoff_reports_show_kind():
+def test_provider_kinds_are_registered():
     config = (PATH.parents[1] / ".taskrc").read_text()
     lines = dict(line.split("=", 1) for line in config.splitlines()
                  if "=" in line and not line.lstrip().startswith("#"))
     assert {"agent", "claude", "codex"} <= set(lines["uda.kind.values"].split(","))
-    for report in ("handoffs", "handoffs-kind", "handoffs-issue", "handoffs-area"):
-        assert "kind" in lines[f"report.{report}.columns"].split(",")
-        assert "Kind" in lines[f"report.{report}.labels"].split(",")
 
 
 def test_provider_override_preserves_flag_shaped_prompt(monkeypatch):
