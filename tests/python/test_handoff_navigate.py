@@ -1572,7 +1572,7 @@ def test_standing_merge_sync_failure_opens_nothing(monkeypatch):
 
 
 def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path):
-    row = dict(task("brief: https://github.com/loft-sh/a/pull/2", tags=["piotr", "standing"]),
+    row = dict(task("brief: https://github.com/loft-sh/a/pull/2", tags=["standing", "work"]),
                uuid=nav.MERGE_ROW, start="20261124T180000Z", kind="pr")
     calls = []
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))

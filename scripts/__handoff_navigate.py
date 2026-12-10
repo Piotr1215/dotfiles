@@ -902,7 +902,8 @@ def main(argv=None):
         if len(rows) != 1 or not rows[0].get("uuid", "").lower().startswith(uuid.lower()):
             raise ValueError("Task UUID did not resolve to exactly one task")
         task = rows[0]
-        if "piotr" not in task.get("tags", []):
+        is_merge = task.get("uuid", "").lower() == MERGE_ROW and "standing" in task.get("tags", [])
+        if "piotr" not in task.get("tags", []) and not is_merge:
             return 0
         # A stale selection can still be started after the board hides a draft.
         # Resolve the recorded blocker before any draft window or link opens.
