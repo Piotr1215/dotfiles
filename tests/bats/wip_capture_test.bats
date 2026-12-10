@@ -55,6 +55,26 @@ capture() { "$SCRIPT" "$ROOT"; }
   [ "$(git --git-dir="$MIRROR" show refs/wip/main:nested/data)" = 'nested data' ]
 }
 
+@test "ignores malformed gitfiles in package caches" {
+  mkdir -p "$ROOT/.uv-cache/sdists-v11"
+  printf 'cache metadata\n' > "$ROOT/.uv-cache/sdists-v11/.git"
+  run capture
+  [ "$status" -eq 0 ]
+  [[ $output == *'summary repositories=1 '* ]]
+  [[ $output == *'failures=0'* ]]
+}
+
+@test "timeout warning names the active stage and elapsed seconds" {
+  export WIP_CAPTURE_REPO_TIMEOUT=1
+  git -C "$REPO" config filter.slow.clean 'sleep 5; cat'
+  printf 'tracked filter=slow\n' > "$REPO/.gitattributes"
+  printf 'changed\n' > "$REPO/tracked"
+  run capture
+  [ "$status" -eq 0 ]
+  [[ $output =~ capture\ timed\ out:\ git\ add\ -A\ \([0-9]+s\) ]]
+  [[ $output != *'too many untracked files?'* ]]
+}
+
 # Count sandbox attempts and let the host change a fixture while git add waits.
 capture_attempt_fixture() {
   export WIP_TEST_REAL_BWRAP WIP_TEST_REAL_GIT WIP_TEST_REPO WIP_TEST_LOCK

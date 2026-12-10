@@ -94,6 +94,11 @@ copy_objects() {
   fi
 }
 
+# Record the active stage for the parent if the capture exceeds its budget.
+capture_stage() {
+  printf '%s\t%s\n' "$(date +%s)" "$1" > "$WIP_CAPTURE_STAGE_FILE"
+}
+
 # Copy one common Git directory and write a snapshot using only a temporary index.
 capture_one() {
   local repo=$1 gitdir common main_repo mirror mirror_git mirror_work_git name branch label stamp old_stamp common_stamp common_before work before after head tree commit msg f size rc
@@ -102,6 +107,7 @@ capture_one() {
   # Glob magic: **/ also matches the root, and git add -A exits 1 when a
   # non-glob exclude names a gitignored file.
   local -a excludes=( ':(exclude,glob)**/.env' ':(exclude,glob)**/.envrc' )
+  capture_stage "repository setup"
   repo=$(realpath -e -- "$repo")
   gitdir=$(git -C "$repo" rev-parse --absolute-git-dir)
   common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
@@ -136,7 +142,9 @@ capture_one() {
   work=$(mktemp -d "$state/work.XXXXXXXX")
   cleanup_work=$work
   trap 'rm -rf -- "$cleanup_work"' EXIT
+  capture_stage "initial fingerprint"
   before=$(fingerprint "$repo" "$gitdir" "$work")
+  capture_stage "common fingerprint"
   common_before=$(common_fingerprint "$common")
   stamp="$state/$(printf '%s\0%s' "$target" "$repo" | sha256sum | cut -d ' ' -f 1).stamp"
   common_stamp="$state/$(printf '%s\0%s' "$target" "$common" | sha256sum | cut -d ' ' -f 1).common.stamp"
@@ -148,6 +156,7 @@ capture_one() {
   head=$(git -C "$repo" rev-parse --verify -q HEAD || true)
   if [[ $common_before != "$(cat "$common_stamp" 2>/dev/null)" || ! -d $mirror_work_git ]] ||
      { [[ -n $head ]] && ! git --git-dir="$mirror_git" cat-file -e "$head^{commit}" 2>/dev/null; }; then
+    capture_stage "mirror sync"
     mkdir -p "$mirror_git/objects"
     chmod 700 "$mirror_git"
     # Linked worktree metadata stays out, as the worktrees do: 1,554 linked
@@ -179,6 +188,7 @@ capture_one() {
     return 0
   fi
   if [[ -f $gitdir/index ]]; then cp -- "$gitdir/index" "$work/index"; fi
+  capture_stage "untracked scan"
   git -c core.fsmonitor=false -C "$repo" ls-files -z --others --exclude-standard > "$work/untracked"
   while IFS= read -r -d '' f; do
     if [[ -f $repo/$f && ! -L $repo/$f ]]; then
@@ -191,7 +201,9 @@ capture_one() {
   done < "$work/untracked"
   export GIT_DIR=$mirror_work_git GIT_WORK_TREE=$repo GIT_INDEX_FILE=$work/index
   cd -- "$repo"
+  capture_stage "git add -A"
   git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A -- . "${excludes[@]}"
+  capture_stage "snapshot creation"
   # Partial clones intentionally omit unchanged blobs. Their IDs remain in the
   # tree; git add has already stored changed worktree content in the mirror.
   # Keep normal object validation for repositories without a promisor remote.
@@ -210,6 +222,7 @@ capture_one() {
   fi
   git -c core.logAllRefUpdates=always update-ref --create-reflog -m "$msg" "refs/wip/$label" "$commit"
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  capture_stage "final fingerprint"
   after=$(fingerprint "$repo" "$gitdir" "$work")
   [[ $before == "$after" ]] || { printf 'repository changed during capture: %s\n' "$repo" >&2; return 1; }
   printf '%s\n' "$after" > "$work/stamp"
@@ -224,7 +237,7 @@ known_reason() {
   # A checkout too large to capture in time (a module cache in the worktree)
   # would otherwise fail every run; the stderr note names the timeout.
   if grep -q '^mirror lock wait exceeded ' "$err"; then echo 'mirror lock wait timed out'
-  elif grep -q '^timed out after ' "$err"; then echo 'capture timed out (too many untracked files?)'
+  elif grep -q '^timed out after ' "$err"; then sed -n 's/^timed out after .*: /capture timed out: /p' "$err" | tail -n 1
   elif grep -q 'repository changed during capture' "$err"; then echo 'changed during capture, retried next run'
   # git 2.56 reports a gitfile whose target is gone in its own words.
   elif grep -Eq 'fatal: (not a git repository|gitfile does not point to a valid repository)' "$err"; then echo 'git directory missing (orphan worktree or submodule)'
@@ -269,8 +282,12 @@ main_checkouts() {
   local g line repo top
   while IFS= read -r -d '' g; do
     line=
-    if [[ -f $g ]] && { IFS= read -r line || [[ -n $line ]]; } < "$g" && [[ $line == 'gitdir: '*/worktrees/* ]]; then
-      continue
+    if [[ -f $g ]]; then
+      IFS= read -r line < "$g" || true
+      # Cache metadata can contain a .git file that is not a Git gitfile.
+      # Keep valid-looking orphan gitfiles so their existing warning survives.
+      [[ $line == 'gitdir: '?* ]] || continue
+      [[ $line != 'gitdir: '*/worktrees/* ]] || continue
     fi
     repo=${g%/.git}
     # An empty .git directory inside a checkout is not a repository. Git walks
@@ -283,10 +300,12 @@ main_checkouts() {
 
 # Capture one repository in the sandbox and print one tab-separated result line.
 run_one() {
-  local repo=$1 out err rc=0 reason line common main_repo mirror_git lock_repo
+  local repo=$1 out err stage_file stage_started stage_name elapsed rc=0 reason line common main_repo mirror_git lock_repo
   local -a capture_cmd=(timeout -k 5 "$repo_timeout" bwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --bind "$target" "$target" --bind "$state" "$state" --setenv TMPDIR "$state" --setenv WIP_CAPTURE_SANDBOXED 1 -- "$self" --capture-one "$repo")
   out=$(mktemp "$state/out.XXXXXXXX")
   err=$(mktemp "$state/err.XXXXXXXX")
+  stage_file=$(mktemp "$state/stage.XXXXXXXX")
+  export WIP_CAPTURE_STAGE_FILE=$stage_file
   # Wait outside the capture timeout: linked worktrees share one mirror and a
   # slow sync must not consume the next worktree's entire capture budget.
   lock_repo=$(realpath -e -- "$repo" 2>/dev/null || printf '%s' "$repo")
@@ -304,16 +323,17 @@ run_one() {
   # A failure while the target takes no write is the NAS gone, not the repo.
   # Exit 255 so xargs starts no more repos (2026-11-17: 15 hours of timeouts).
   if (( rc != 0 )) && ! timeout -k 5 10 touch -- "$target/.wip-probe" 2>/dev/null; then
-    rm -f -- "$out" "$err"
+    rm -f -- "$out" "$err" "$stage_file"
     return 255
   fi
   # Gordon: six of eight failures were races; the next run is 8h away. One
   # capture spent 18.4s of 21.3s syncing; the retry can skip the stamped sync.
   if (( rc != 0 && rc != 124 && rc != 137 )) && grep -q 'repository changed during capture' "$err"; then
     rc=0
+    : > "$stage_file"
     "${capture_cmd[@]}" > "$out" 2> "$err" || rc=$?
     if (( rc != 0 )) && ! timeout -k 5 10 touch -- "$target/.wip-probe" 2>/dev/null; then
-      rm -f -- "$out" "$err"
+      rm -f -- "$out" "$err" "$stage_file"
       return 255
     fi
   fi
@@ -328,14 +348,23 @@ run_one() {
     # 2026-11-27: Gordon prunes finished worktrees while a run is going. A
     # repository deleted before or during its capture has nothing left to back up.
     line="gone"$'\t'"$repo"
-  elif { (( rc != 124 && rc != 137 )) || printf 'timed out after %ss: %s\n' "$repo_timeout" "$repo" >> "$err"; } &&
+  elif { (( rc != 124 && rc != 137 )) || {
+         stage_started='' stage_name=''
+         IFS=$'\t' read -r stage_started stage_name < "$stage_file" || true
+         if [[ $stage_started =~ ^[0-9]+$ && -n $stage_name ]]; then
+           elapsed=$(( $(date +%s) - stage_started ))
+           printf 'timed out after %ss: %s (%ss)\n' "$repo_timeout" "$stage_name" "$elapsed" >> "$err"
+         else
+           printf 'timed out after %ss: stage unavailable\n' "$repo_timeout" >> "$err"
+         fi
+       }; } &&
        reason=$(known_reason "$err"); then
     line="known"$'\t'"$repo"$'\t'"$reason"
   else
     { printf 'failed %s\n' "$repo"; cat -- "$err"; } >&2
     line="failed"$'\t'"$repo"
   fi
-  rm -f -- "$out" "$err"
+  rm -f -- "$out" "$err" "$stage_file"
   printf '%s\n' "$line"
 }
 
