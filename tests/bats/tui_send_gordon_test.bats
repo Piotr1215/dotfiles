@@ -110,45 +110,48 @@ MOCK
   [ "$status" -eq 0 ]; grep -Fxq '@"12345678-1234-1234-1234-123456789abc|-|a b|one second third X | "quoted"" ' "$LOG"
 }
 
-@test "--btw types /btw and the packet into Gordon's pane without Enter" {
-  run "$root/scripts/__tui_send_gordon.sh" --btw "$uuid"
+@test "--subtask types /subtask and the packet into Gordon's pane without Enter" {
+  run "$root/scripts/__tui_send_gordon.sh" --subtask "$uuid"
   [ "$status" -eq 0 ]
   mapfile -t args < "$LOG"
   [ "${args[0]}" = send-keys ]; [ "${args[2]}" = %42 ]
   [ "${args[3]}" = -l ]; [ "${args[4]}" = -- ]
-  [ "${args[5]}" = '/btw @"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" ' ]
+  [ "${args[5]}" = '/subtask @"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" ' ]
   [ "${args[6]}" = switch-client ]; [ "${args[8]}" = %42 ]
   [ "${#args[@]}" -eq 9 ]
 }
 
-@test "--btw on a Slack draft still goes to Gordon" {
+@test "--subtask on a Slack draft still goes to Gordon" {
   export PANES=$'%77 slack-desk\n%42 triage'
   export TASK_JSON='[{"uuid":"12345678-1234-1234-1234-123456789abc","description":"Slack: reply","tags":["piotr","draft"],"annotations":[{"entry":"20261201","description":"target: slack:C123"}]}]'
-  run "$root/scripts/__tui_send_gordon.sh" --btw "$uuid"
+  run "$root/scripts/__tui_send_gordon.sh" --subtask "$uuid"
   [ "$status" -eq 0 ]
   mapfile -t args < "$LOG"
   [ "${args[2]}" = %42 ]; [ "${args[8]}" = %42 ]
-  [ "${args[5]}" = '/btw @"12345678-1234-1234-1234-123456789abc|-|no-repo|Slack: reply" ' ]
+  [ "${args[5]}" = '/subtask @"12345678-1234-1234-1234-123456789abc|-|no-repo|Slack: reply" ' ]
 }
 
-@test "--btw without a UUID fails without sending" {
-  run "$root/scripts/__tui_send_gordon.sh" --btw
+@test "--subtask without a UUID fails without sending" {
+  run "$root/scripts/__tui_send_gordon.sh" --subtask
   [ "$status" -ne 0 ]; [[ "$output" == *'full task UUID'* ]]; [ ! -e "$LOG" ]
 }
 
-@test "--answer from a TUI started before the rename also opens /btw" {
-  run "$root/scripts/__tui_send_gordon.sh" --answer "$uuid"
-  [ "$status" -eq 0 ]
-  mapfile -t args < "$LOG"
-  [ "${args[2]}" = %42 ]
-  [ "${args[5]}" = '/btw @"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" ' ]
+@test "--btw and --answer from a TUI started before the rename also open /subtask" {
+  for flag in --btw --answer; do
+    rm -f "$LOG"
+    run "$root/scripts/__tui_send_gordon.sh" "$flag" "$uuid"
+    [ "$status" -eq 0 ]
+    mapfile -t args < "$LOG"
+    [ "${args[2]}" = %42 ]
+    [ "${args[5]}" = '/subtask @"12345678-1234-1234-1234-123456789abc|DEVOPS-1|repo|Test task" ' ]
+  done
 }
 
-@test "configuration binds Ctrl-A to /btw and shows it in the handoffs legend" {
+@test "configuration binds Ctrl-A to /subtask and shows it in the handoffs legend" {
   skip_if_encrypted "$root/.taskrc"
-  grep -Fxq 'uda.taskwarrior-tui.answer.command=~/dev/dotfiles/scripts/__tui_send_gordon.sh --btw' "$root/.taskrc"
-  grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A btw' "$root/.taskrc"
-  ! grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A answer' "$root/.taskrc"
+  grep -Fxq 'uda.taskwarrior-tui.answer.command=~/dev/dotfiles/scripts/__tui_send_gordon.sh --subtask' "$root/.taskrc"
+  grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A subtask' "$root/.taskrc"
+  ! grep -q '^uda.taskwarrior-tui.legend.handoffs=.*\^A \(answer\|btw\)' "$root/.taskrc"
 }
 
 @test "configuration binds Gordon and shows it in both legends" {

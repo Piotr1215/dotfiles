@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
-# --btw (Ctrl-A on the board): types "/btw " and the packet into Gordon's pane,
-# so Piotr types only his question and Claude Code answers it as a side
-# question, while Gordon keeps working and nothing enters his history.
-# Piotr, 9 Dec: "can this instead run btw command ... paste the thingy I'll do my ask".
+# --subtask (Ctrl-A on the board): types "/subtask " and the packet into
+# Gordon's pane without Enter, so Piotr types only his ask. Claude Code forks
+# Gordon's conversation into a background agent with tools, and its result
+# comes back to Gordon as a task notification. /btw before it answered without
+# tools. Piotr, 10 Dec: "please change the btw to subtask".
 mode=send
-# --answer is the old name: a TUI reads its taskrc only at start, so one opened
-# before the rename still sends it.
-if [[ "${1:-}" == --btw || "${1:-}" == --answer ]]; then mode=btw; shift; fi
+# --btw and --answer are the old names: a TUI reads its taskrc only at start,
+# so a board view opened before a rename still sends them.
+if [[ "${1:-}" == --subtask || "${1:-}" == --btw || "${1:-}" == --answer ]]; then mode=subtask; shift; fi
 uuid=${1:-}
 [[ "$uuid" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] || { echo 'A full task UUID is required' >&2; exit 1; }
 task_bin=${TUI_TASK_COMMAND:-task}
@@ -20,8 +21,8 @@ task_json=$("$task_bin" rc.context=none rc.hooks=off "$uuid" export) || { echo '
 token=$(tui_task_packet "$uuid" no-repo <<< "$task_json") || { echo 'Task not found or UUID does not match' >&2; exit 1; }
 agent=triage
 prefix=''
-[[ "$mode" != btw ]] || prefix='/btw '
-# /btw answers from Gordon's own conversation, so --btw skips the Slack desk route.
+[[ "$mode" != subtask ]] || prefix='/subtask '
+# /subtask forks Gordon's own conversation, so --subtask skips the Slack desk route.
 # Match __focus.py: the newest target annotation determines whether a draft is Slack.
 if [[ "$mode" == send ]] && jq -e '.[0] | ((.tags // []) | index("draft")) != null and
   ([.annotations // [] | to_entries[] | select((.value.description // "" | gsub("^\\s+|\\s+$"; "") | ascii_downcase | startswith("target:")))]
