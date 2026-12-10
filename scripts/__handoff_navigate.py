@@ -940,12 +940,7 @@ def main(argv=None):
             run([task_bin, "rc.context=none", "rc.hooks=off", "rc.confirmation=no", uuid, "stop"],
                 capture_output=True, text=True)
             return 1
-        if task_kind(task) in AGENT_KINDS or (command and spawn_command(command)) or agent_sessions(task):
-            record_start(uuid)
-        if (task_kind(task) in AGENT_KINDS and not command) or (command and spawn_command(command)):
-            act_on_kind(task)
-            return 0
-        if uuid.lower() == MERGE_ROW and "standing" in task.get("tags", []):
+        if is_merge:
             tmux = os.environ.get("HANDOFF_TMUX_COMMAND", "tmux")
             session = run([tmux, "display-message", "-p", "-t", origin_pane(), "#{session_id}"],
                           capture_output=True, text=True).stdout.strip()
@@ -953,6 +948,11 @@ def main(argv=None):
                 raise ValueError("tmux did not report the origin session")
             run([tmux, "new-window", "-S", "-t", session + ":", "-n", "merge-queue",
                  str(Path.home() / ".claude/scripts/__merge_row_run.sh")])
+            return 0
+        if task_kind(task) in AGENT_KINDS or (command and spawn_command(command)) or agent_sessions(task):
+            record_start(uuid)
+        if (task_kind(task) in AGENT_KINDS and not command) or (command and spawn_command(command)):
+            act_on_kind(task)
             return 0
         if task_kind(task) == "approval":
             pane = os.environ.get("TMUX_PANE", "")

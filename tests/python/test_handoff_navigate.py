@@ -1573,7 +1573,7 @@ def test_standing_merge_sync_failure_opens_nothing(monkeypatch):
 
 @pytest.mark.parametrize("start", [None, "20261124T180000Z"])
 def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path, start):
-    row = dict(task("brief: https://github.com/loft-sh/a/pull/2", tags=["standing", "work"]),
+    row = dict(task("brief: https://github.com/loft-sh/a/pull/2", "tmux session old-worker", tags=["standing", "work"]),
                uuid=nav.MERGE_ROW, start=start, kind="pr")
     calls = []
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
@@ -1584,6 +1584,7 @@ def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path, start):
         return subprocess.CompletedProcess(args, 0, stdout="$7\n")
     monkeypatch.setattr(nav, "run", run)
     monkeypatch.setattr(nav, "navigation_urls", lambda *args: pytest.fail("read stale brief"))
+    monkeypatch.setattr(nav, "record_start", lambda uuid: pytest.fail("merge navigation must not start task"))
     assert nav.main(["start", nav.MERGE_ROW]) == 0
     assert calls == [["tmux", "display-message", "-p", "-t", "%12", "#{session_id}"],
                      ["tmux", "new-window", "-S", "-t", "$7:", "-n", "merge-queue",
