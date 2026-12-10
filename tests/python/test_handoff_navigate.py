@@ -1586,8 +1586,23 @@ def test_start_standing_merge_runs_merge_queue(monkeypatch, tmp_path, start):
     monkeypatch.setattr(nav, "navigation_urls", lambda *args: pytest.fail("read stale brief"))
     assert nav.main(["start", nav.MERGE_ROW]) == 0
     assert calls == [["tmux", "display-message", "-p", "-t", "%12", "#{session_id}"],
-                     ["tmux", "new-window", "-t", "$7:", "-n", "merge-queue",
+                     ["tmux", "new-window", "-S", "-t", "$7:", "-n", "merge-queue",
                       str(Path.home() / ".claude/scripts/__merge_row_run.sh")]]
+
+
+def test_merge_queue_window_is_reused(tmp_path):
+    socket = str(tmp_path / "tmux.sock")
+    tmux = ["tmux", "-S", socket, "-f", "/dev/null"]
+    subprocess.run(tmux + ["new-session", "-d", "-s", "proof"], check=True)
+    try:
+        for _ in range(2):
+            subprocess.run(tmux + ["new-window", "-S", "-t", "proof:", "-n", "merge-queue", "sleep 30"], check=True)
+        result = subprocess.run(tmux + ["list-windows", "-t", "proof", "-F", "#{window_name}"], check=True, capture_output=True, text=True)
+        assert result.stdout.splitlines().count("merge-queue") == 1
+        result = subprocess.run(tmux + ["display-message", "-p", "-t", "proof:", "#{window_name}"], check=True, capture_output=True, text=True)
+        assert result.stdout.strip() == "merge-queue"
+    finally:
+        subprocess.run(tmux + ["kill-server"], check=True)
 
 
 @pytest.mark.parametrize("status,tags,expected", [

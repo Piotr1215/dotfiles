@@ -951,7 +951,7 @@ def main(argv=None):
                           capture_output=True, text=True).stdout.strip()
             if not re.fullmatch(r"\$[0-9]+", session):
                 raise ValueError("tmux did not report the origin session")
-            run([tmux, "new-window", "-t", session + ":", "-n", "merge-queue",
+            run([tmux, "new-window", "-S", "-t", session + ":", "-n", "merge-queue",
                  str(Path.home() / ".claude/scripts/__merge_row_run.sh")])
             return 0
         if task_kind(task) == "approval":

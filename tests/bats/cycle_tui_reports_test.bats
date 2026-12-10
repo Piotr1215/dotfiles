@@ -24,15 +24,15 @@ setup() {
     [ "$status" -eq 0 ]; grep -qx private "$TASKWARRIOR_TUI_REPORT_REQUEST"
   done
 }
-@test "private report uses private context and includes home projects" {
+@test "private report disables context and includes home projects" {
   skip_if_encrypted "$repo_root/.taskrc"
-  grep -qx 'uda.taskwarrior-tui.report.private.context=private' "$repo_root/.taskrc"
+  grep -qx 'uda.taskwarrior-tui.report.private.context=none' "$repo_root/.taskrc"
   export TASKRC="$BATS_TEST_TMPDIR/taskrc" TASKDATA="$BATS_TEST_TMPDIR/taskdata"
   mkdir -p "$TASKDATA"
   grep -E '^(report.private\.|context.private\.)' "$repo_root/.taskrc" > "$TASKRC"
   task rc.context=none rc.confirmation=off add +private project:home personal-task >/dev/null
   task rc.context=none rc.confirmation=off add +work work-task >/dev/null
-  run task rc.context=private rc.color=off rc.defaultwidth=200 rc.report.private.columns=description rc.report.private.labels=Description private
+  run task rc.context=none rc.color=off rc.defaultwidth=200 rc.report.private.columns=description rc.report.private.labels=Description private
   [ "$status" -eq 0 ]
   [[ "$output" == *personal-task* ]]
   [[ "$output" != *work-task* ]]
@@ -45,7 +45,7 @@ setup() {
   run "$repo_root/scripts/__cycle_tui_reports.sh"
   [ "$status" -eq 0 ]; grep -qx myprojects "$TASKWARRIOR_TUI_REPORT_REQUEST"
   grep -qx 'uda.taskwarrior-tui.report.myprojects.context=none' "$repo_root/.taskrc"
-  grep -q '^report.myprojects.filter=.*+view or ( +work -gordon -piotr' "$repo_root/.taskrc"
+  grep -q '^report.myprojects.filter=.*+view -gordon project.not:gordon ) or ( +work -gordon -piotr' "$repo_root/.taskrc"
 }
 @test "myprojects includes local backlog work but excludes gordon and private work" {
   skip_if_encrypted "$repo_root/.taskrc"
