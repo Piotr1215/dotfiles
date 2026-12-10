@@ -182,14 +182,3 @@ MOCK
   done
 }
 
-@test "slack handoff report is defined with no context" {
-  skip_if_encrypted "$root/.taskrc"
-  grep -Fxq 'report.handoffs-slack.description=Slack draft handoffs waiting on Piotr' "$root/.taskrc"
-  grep -Fxq 'report.handoffs-slack.columns=id,priority,due.relative,description.desc' "$root/.taskrc"
-  grep -Fxq 'report.handoffs-slack.labels=ID,P,Due,Desc' "$root/.taskrc"
-  grep -Fxq 'report.handoffs-slack.filter=status:pending +piotr +draft -BLOCKED' "$root/.taskrc"
-  grep -Fxq 'report.handoffs-slack.sort=priority-,entry-' "$root/.taskrc"
-  grep -Fxq 'uda.taskwarrior-tui.report.handoffs-slack.context=none' "$root/.taskrc"
-  grep -Fxq 'uda.taskwarrior-tui.report.handoffs-slack.show-info=false' "$root/.taskrc"
-  grep -Fxq 'uda.taskwarrior-tui.report.handoffs-slack.order=2' "$root/.taskrc"
-}

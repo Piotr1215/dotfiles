@@ -156,10 +156,8 @@ setup() {
   run "$repo_root/scripts/__cycle_tui_reports.sh"
   [ "$status" -ne 0 ]; [[ "$output" == *'upgraded taskwarrior-tui'* ]]
 }
-@test "handoffs overrides context and detail and legends are configured" {
+@test "task shortcuts and legends are configured" {
   skip_if_encrypted "$repo_root/.taskrc"
-  grep -qx 'uda.taskwarrior-tui.report.handoffs.context=none' "$repo_root/.taskrc"
-  grep -qx 'uda.taskwarrior-tui.report.handoffs.show-info=false' "$repo_root/.taskrc"
   grep -qx 'uda.taskwarrior-tui.shortcuts.background=0,5,6,9' "$repo_root/.taskrc"
   grep -q '^uda.taskwarrior-tui.legend.default=.*\^P project' "$repo_root/.taskrc"
   grep -q '^uda.taskwarrior-tui.legend.handoffs=.*d done.*z details.*\^P project' "$repo_root/.taskrc"
@@ -168,16 +166,6 @@ setup() {
   grep -qx 'uda.taskwarrior-tui.task-report.show-info=false' "$repo_root/.config/taskwarrior-tui/handoffs.taskrc"
   ! grep -q '^uda.taskwarrior-tui.shortcuts.z=' "$repo_root/.taskrc"
   for i in 1 2 3 4 5 6 7 8 9; do grep -q "^uda.taskwarrior-tui.shortcuts.$i=.*__tui_shortcut_$i.sh" "$repo_root/.taskrc"; done
-}
-
-@test "handoffs report shows supported task IDs and the kind column" {
-  skip_if_encrypted "$repo_root/.taskrc"
-  grep -qx 'report.handoffs.columns=id,priority,due.relative,kind,description.desc' "$repo_root/.taskrc"
-  grep -qx 'report.handoffs.labels=ID,P,Due,Kind,Desc' "$repo_root/.taskrc"
-  grep -qx 'uda.kind.values=slack,command,pr,ack,other' "$repo_root/.taskrc"
-  # piotr_step stays a field: the brief still reads it.
-  grep -qx 'uda.piotr_step.type=string' "$repo_root/.taskrc"
-  grep -q '^uda.taskwarrior-tui.legend.handoffs=.*d done  s kind action  z details' "$repo_root/.taskrc"
 }
 
 @test "backlog legend labels key 7 with its Todo destination" {
@@ -198,27 +186,15 @@ setup() {
 
 @test "frequent reports have the intended picker order" {
   skip_if_encrypted "$repo_root/.taskrc"
-  for entry in inbox:1 handoffs:2 current:3 byrepo:4 byproject:5 myprojects:6; do
+  for entry in inbox:1 current:3 byrepo:4 byproject:5 myprojects:6; do
     grep -qx "uda.taskwarrior-tui.report.${entry%:*}.order=${entry#*:}" "$repo_root/.taskrc"
   done
 }
 
-@test "handoffs report renders kind and legacy rows" {
+@test "retired handoffs reports and project cycle entry are absent" {
   skip_if_encrypted "$repo_root/.taskrc"
-  command -v task >/dev/null || skip "task is not installed"
-  export TASKDATA="$BATS_TEST_TMPDIR/taskdata" TASKRC="$BATS_TEST_TMPDIR/taskrc"
-  mkdir -p "$TASKDATA"
-  printf 'data.location=%s\nhooks=off\nconfirmation=off\n' "$TASKDATA" > "$TASKRC"
-  grep -E '^(report.handoffs.(columns|labels|sort|filter|description)|uda.(piotr_step|kind).(type|label|values))=' "$repo_root/.taskrc" >> "$TASKRC"
-  task rc.confirmation=off add +piotr 'piotr_step:click Approve' kind:command 'A handoff' >/dev/null
-  task rc.confirmation=off add +piotr 'Legacy handoff' >/dev/null
-  run task rc.context=none rc.color=off rc.defaultwidth=140 handoffs
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'Kind'* ]]; [[ "$output" != *'Your step'* ]]
-  [[ "$output" == *'command'*'A handoff'* ]]; [[ "$output" == *'Legacy handoff'* ]]
-  [[ "$output" != *'click Approve'* ]]
-  run task rc.confirmation=off add +piotr kind:bogus 'Bad kind'
-  [ "$status" -ne 0 ]
+  ! grep -Eq '^(report\.handoffs([.-]|=)|uda\.taskwarrior-tui\.report\.handoffs([.-]|=)|uda\.taskwarrior-tui\.projects\.report\.handoffs\.)' "$repo_root/.taskrc"
+  ! grep -E '^uda\.taskwarrior-tui\.projects\.reports=' "$repo_root/.taskrc" | grep -qw handoffs
 }
 
 # Every view's legend reads digits in order, then letters, then control keys,
