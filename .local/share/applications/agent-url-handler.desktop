@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Agent Link Handler
+Comment=Open agent:// links in the agent's tmux session
+Exec=/home/decoder/dev/dotfiles/scripts/__agent_url.sh %u
+Type=Application
+NoDisplay=true
+MimeType=x-scheme-handler/agent;
