@@ -5266,7 +5266,7 @@ SH
     local n issues='' issue count="${SYNC_TEST_COUNT:-3}"
     for ((n = 1; n <= count; n++)); do
         task add "issue $n" "linear_issue_id:DEVOPS-$n" +fresh new_activity:2026-01-01T00:00:00Z >/dev/null
-        issue=$(jq -nc --arg n "$n" '{id:("id-"+$n),issue_id:("DEVOPS-"+$n),description:("issue "+$n),repository:"linear",project:"p",status:"In Review",updated_at:"2026-02-01T00:00:00Z"}')
+        issue=$(jq -nc --arg n "$n" '{id:("id-"+$n),issue_id:("DEVOPS-"+$n),description:("issue "+$n),repository:"linear",project:"p",status:"Todo",pr_url:("https://github.com/example/repo/pull/"+$n),updated_at:"2026-02-01T00:00:00Z"}')
         issues+="$issue"$'\n'
     done
     run sync_issues_to_taskwarrior "$issues"
