@@ -5296,15 +5296,25 @@ SH
     mkdir -p "$TASKDATA/hooks"
     cp tests/fixtures/taskwarrior-hooks/on-modify-fresh-review-mutual-exclusion.py "$TASKDATA/hooks/"
     printf 'hooks=on\n' >> "$TASKRC"
-    local issues='{"id":"f6b427d4-8af5-4241-888a-a5c762f75951","issue_id":"DEVOPS-51","description":"new issue one","repository":"linear","project":"p","status":"Todo","pr_url":"https://github.com/example/repo/pull/51"}
-{"id":"f6b427d4-8af5-4241-888a-a5c762f75952","issue_id":"DEVOPS-52","description":"new issue two","repository":"linear","project":"p","status":"Todo","pr_url":"https://github.com/example/repo/pull/52"}'
+    local issues='' issue n count="${SYNC_TEST_COUNT:-2}"
+    for ((n = 1; n <= count; n++)); do
+        issue=$(jq -nc --arg n "$n" '{id:("f6b427d4-8af5-4241-888a-" + ($n | tonumber | tostring | ("000000000000" + .)[-12:])),issue_id:("DEVOPS-"+$n),description:("new issue "+$n),repository:"linear",project:"p",status:"Todo",pr_url:("https://github.com/example/repo/pull/"+$n)}')
+        issues+="$issue"$'\n'
+    done
+    if [[ "${SYNC_COUNT_LOG:-0}" == 1 ]]; then
+        printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$TEST_DIR/task.log"\nexec %q "$@" </dev/null\n' "$REAL_TASK_BIN" > "$TEST_DIR/task"
+        : > "$TEST_DIR/task.log"
+    fi
     run sync_issues_to_taskwarrior "$issues"
     [ "$status" -eq 0 ]
-    [ "$(task +review -fresh count)" = 2 ]
-    task 'linear_issue_id.any:' export | jq -e 'length == 2 and all(.[]; any(.annotations[]?; .description | startswith("linear uuid: ")) and any(.annotations[]?; .description | contains("github.com/example/repo/pull/")))' >/dev/null
+    [ "$(task +review -fresh count)" = "$count" ]
+    if [[ "${SYNC_COUNT_LOG:-0}" == 1 ]]; then
+        printf 'new issues: %s, export calls: %s, _get calls: %s\n' "$count" "$(grep -c ' export' "$TEST_DIR/task.log" || :)" "$(grep -c '^_get ' "$TEST_DIR/task.log" || :)" >&3
+    fi
+    task 'linear_issue_id.any:' export | jq -e --argjson count "$count" 'length == $count and all(.[]; any(.annotations[]?; .description | startswith("linear uuid: ")) and any(.annotations[]?; .description | contains("github.com/example/repo/pull/")))' >/dev/null
     run sync_issues_to_taskwarrior "$issues"
     [ "$status" -eq 0 ]
-    [ "$(task 'linear_issue_id.any:' count)" = 2 ]
+    [ "$(task 'linear_issue_id.any:' count)" = "$count" ]
 }
 
 @test "bulk sync stops before processing issues when a snapshot fails" {
