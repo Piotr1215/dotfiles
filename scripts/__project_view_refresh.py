@@ -97,6 +97,13 @@ EXACT_URL = re.compile(r"https://[^\s<>\[\]()]+")
 ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]*-\d+", re.IGNORECASE)
 LINEAR_ISSUE_URL = re.compile(r"https://linear\.app/([\w-]+)/issue/([a-z][a-z0-9]*-\d+)(?:/[\w.-]+)?", re.IGNORECASE)
 SOURCE_HEADING = "\n\n## Source status\n"
+# A healthy footer keeps its stamps while the brief above it is unchanged and
+# they are under STAMP_HOLD old. Until 11 Dec the stamps moved every run, so
+# each run deleted and re-added every 38 KB project brief: about 2,440 rewrites
+# per project and 950 MB of Taskwarrior history, behind slow syncs and locks.
+STAMP_HOLD = timedelta(hours=6)
+HEALTHY_NOTE = ("Refresh: every 10 minutes. These times advance when this brief changes and at least every "
+                "6 hours; older times mean the refresh stopped, so treat the context as stale.")
 VIEW_METADATA = ("view_kind", "view_title", "view_state", "view_issue")
 TASK_UDA = ["rc.uda.view_project.type=string", "rc.uda.view_key.type=string",
             "rc.uda.view_rank.type=numeric", "rc.uda.linear_status.type=string", *(f"rc.uda.{field}.type=string" for field in VIEW_METADATA)]
@@ -1310,6 +1317,25 @@ def brief_text(task):
     return None
 
 
+def held_status(task, body, now):
+    """The previous healthy footer, when the brief body it describes is unchanged
+    and its stamps are under STAMP_HOLD old; else None."""
+    notes = sorted(task.get("annotations") or [], key=lambda a: a.get("entry", ""), reverse=True)
+    text = next((n["description"][6:].lstrip() for n in notes if n["description"].startswith("brief:")), None)
+    if text is None:
+        return None
+    old_body, heading, footer = text.partition(SOURCE_HEADING)
+    footer = footer.rstrip("\n")
+    match = re.fullmatch(r"Linear last verified: (\S+)\.\nGitHub last verified: (\S+)\.\n(.*)", footer, re.S)
+    if not heading or old_body != body or not match or match.group(3) != HEALTHY_NOTE:
+        return None
+    try:
+        stamps = [datetime.fromisoformat(stamp) for stamp in match.group(1, 2)]
+    except ValueError:
+        return None
+    return footer if all(timedelta(0) <= now - stamp < STAMP_HOLD for stamp in stamps) else None
+
+
 def source_status(rows, scopes, existing, snapshot, github, now, previous):
     """Retain useful verified content when any source needed for it is missing."""
     checks = previous.get("sources") or {}
@@ -1388,9 +1414,10 @@ def source_status(rows, scopes, existing, snapshot, github, now, previous):
                       + "GitHub last verified: " + (github_snapshot or "unknown") + ".\n"
                       + "These are source snapshot times. Current state may have changed; the existing timer retries.")
         else:
-            status = (f"Linear last verified: {now.isoformat()}.\n"
-                      f"GitHub last verified: {now.isoformat()}.\n"
-                      "Expected refresh: every 10 minutes. If these source times stop advancing, treat the context as stale.")
+            body = next(a[6:].lstrip().partition(SOURCE_HEADING)[0]
+                        for a in row["annotations"] if a.startswith("brief:"))
+            status = held_status(old, body, now) or (f"Linear last verified: {now.isoformat()}.\n"
+                                                     f"GitHub last verified: {now.isoformat()}.\n" + HEALTHY_NOTE)
         row["annotations"] = [a for a in row["annotations"] if not a.startswith("brief:")] + [
             "brief: " + next(a[6:].lstrip().partition(SOURCE_HEADING)[0]
                              for a in row["annotations"] if a.startswith("brief:")) + SOURCE_HEADING + status + "\n"]

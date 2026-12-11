@@ -734,7 +734,10 @@ class RefreshTests(unittest.TestCase):
         rows, scopes = pv.build_rows(partial, old, github(), later)
         sources = pv.source_status(rows, scopes, old, partial, github(), later, {"sources": sources})
         changed, _ = pv.plan(rows, scopes, old, later)
-        old = stored(changed)
+        # Taskwarrior keeps the rows a plan leaves out; only changed ones are replaced.
+        kept = {row["uuid"]: row for row in old}
+        kept.update({row["uuid"]: row for row in stored(changed)})
+        old = list(kept.values())
         self.assertEqual(sources["github_projects"], {"p1": NOW.isoformat(), "p2": later.isoformat()})
         final = NOW + timedelta(minutes=20)
         rows, scopes = pv.build_rows(snap, old, None, final)
@@ -749,13 +752,17 @@ class RefreshTests(unittest.TestCase):
         text = rows["standing:p1"]["annotations"][-1]
         self.assertIn("Linear last verified: " + NOW.isoformat(), text)
         self.assertIn("GitHub last verified: " + NOW.isoformat(), text)
-        self.assertIn("Expected refresh: every 10 minutes", text)
-        self.assertIn("times stop advancing", text)
+        self.assertIn("Refresh: every 10 minutes", text)
+        self.assertIn("older times mean the refresh stopped", text)
         same_rows, same_scopes, _ = self.generate(tasks=old, previous={"sources": sources})
         self.assertEqual(pv.plan(same_rows, same_scopes, old, NOW)[0], [])
+        # Unchanged content keeps its stamps for up to six hours, then they advance.
         next_rows, next_scopes, _ = self.generate(tasks=old, previous={"sources": sources},
                                                  when=NOW + timedelta(minutes=10))
-        self.assertEqual(len(pv.plan(next_rows, next_scopes, old, NOW + timedelta(minutes=10))[0]), 1)
+        self.assertEqual(pv.plan(next_rows, next_scopes, old, NOW + timedelta(minutes=10))[0], [])
+        late_rows, late_scopes, _ = self.generate(tasks=old, previous={"sources": sources},
+                                                 when=NOW + timedelta(hours=6))
+        self.assertEqual(len(pv.plan(late_rows, late_scopes, old, NOW + timedelta(hours=6))[0]), 1)
 
     def test_history_source_failure_preserves_old_done_in_partial_and_total_failure(self):
         self.snap["projects"]["p1"]["issues"].append(
@@ -832,6 +839,28 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(again, [])
         pv.publish_contexts(rows, old)
         self.assertEqual(path.stat().st_ino, inode)
+
+    def test_healthy_footer_holds_its_stamps_until_the_brief_changes_or_six_hours_pass(self):
+        """11 Dec: the stamps moved every 10 minutes, so each run rewrote every 38 KB brief,
+        about 950 MB of Taskwarrior history behind slow syncs and database locks."""
+        rows, scopes, sources = self.generate()
+        first, _ = pv.plan(rows, scopes, [], NOW)
+        old = stored(first)
+        later = NOW + timedelta(minutes=10)
+        rows, scopes, _ = self.generate(tasks=old, previous={"sources": sources}, when=later)
+        again, _ = pv.plan(rows, scopes, old, later)
+        self.assertEqual(again, [])
+        self.assertIn("Linear last verified: " + NOW.isoformat(), rows["standing:p1"]["annotations"][-1])
+        stale = NOW + timedelta(hours=6)
+        rows, scopes, _ = self.generate(tasks=old, previous={"sources": sources}, when=stale)
+        renewed, _ = pv.plan(rows, scopes, old, stale)
+        self.assertIn("Linear last verified: " + stale.isoformat(), rows["standing:p1"]["annotations"][-1])
+        self.assertIn("standing:p1", [row["view_key"] for row in renewed])
+        changed = copy.deepcopy(self.snap)
+        changed["projects"]["p1"]["issues"][0]["title"] = "A new title in the brief"
+        rows, scopes, _ = self.generate(snap=changed, tasks=old, previous={"sources": sources}, when=later)
+        self.assertIn("A new title in the brief", rows["standing:p1"]["annotations"][-1])
+        self.assertIn("Linear last verified: " + later.isoformat(), rows["standing:p1"]["annotations"][-1])
 
     def test_failed_project_or_github_retains_context_with_stable_source_age(self):
         rows, scopes, sources = self.generate()
