@@ -5412,6 +5412,28 @@ STUB
     [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
 }
 
+@test "transient locked bulk read still synchronizes its issue" {
+    use_real_task_in_sandbox
+    task add 'retry issue' linear_issue_id:ENGAI-510 +triaged >/dev/null
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *' export'* ]]; then
+    n=$(cat "$TEST_DIR/lock-count" 2>/dev/null || echo 0)
+    if (( n < 2 )); then
+        echo $((n + 1)) > "$TEST_DIR/lock-count"
+        echo 'SQLITE_BUSY' >&2
+        exit 2
+    fi
+fi
+exec "$REAL_TASK_BIN" "$@" </dev/null
+STUB
+    chmod +x "$TEST_DIR/task"
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"ENGAI-510","description":"retry issue","repository":"linear","project":"p","status":"In Progress"}'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TEST_DIR/lock-count")" -eq 2 ]
+    [[ "$output" == *'Task already exists for: retry issue'* ]]
+}
+
 @test "reassignment retains recent ask annotations and records the reason once" {
     local entry row prefix
     entry=$(date -u -d '1 day ago' +%Y%m%dT%H%M%SZ)
