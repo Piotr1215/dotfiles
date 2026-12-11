@@ -5364,6 +5364,37 @@ STUB
     [ "$(cat "$TEST_DIR/count")" -eq 1 ]
 }
 
+@test "locked issue read reports the issue and how to retry" {
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+echo 'SQLITE_BUSY' >&2
+exit 2
+STUB
+    chmod +x "$TEST_DIR/task"
+    local issue_number=ENGAI-510
+    run sync_opsbot_wait 12345678-1234-1234-1234-123456789abc other
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
+    [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
+    run task_get_optional 12345678-1234-1234-1234-123456789abc.cycle
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
+}
+
+@test "locked bulk snapshot names each affected issue and remedy" {
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+echo 'database is locked' >&2
+exit 2
+STUB
+    chmod +x "$TEST_DIR/task"
+    run sync_issues_to_taskwarrior $'{"issue_id":"ENGAI-510"}\n{"issue_id":"ENGAI-543"}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'could not read task for ENGAI-510'* ]]
+    [[ "$output" == *'could not read task for ENGAI-543'* ]]
+    [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
+}
+
 @test "reassignment retains recent ask annotations and records the reason once" {
     local entry row prefix
     entry=$(date -u -d '1 day ago' +%Y%m%dT%H%M%SZ)

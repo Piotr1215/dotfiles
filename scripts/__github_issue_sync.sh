@@ -49,6 +49,9 @@ task_with_retry() (
         if (( attempt == 5 )) || ! grep -Eqi 'database is locked|SQLITE_BUSY' "$dir/err"; then
             cat "$dir/out"
             cat "$dir/err" >&2
+            if (( attempt == 5 )) && grep -Eqi 'database is locked|SQLITE_BUSY' "$dir/err"; then
+                printf 'WARNING: Taskwarrior is locked for %s; retry the sync after other Taskwarrior commands finish.\n' "${issue_number:-the sync}" >&2
+            fi
             return "$status"
         fi
         sleep "0.$((100 + RANDOM % 200))"
@@ -83,6 +86,22 @@ task() {
         fi
     done
     task_with_retry "${args[@]}" rc.context=none
+}
+
+# An unset or undefined optional UDA can make _get fail. Preserve that existing
+# empty-value behavior, but never hide a database lock after retries are spent.
+task_get_optional() {
+    local output status
+    if output=$(task _get "$1" 2>&1); then
+        printf '%s\n' "$output"
+    else
+        status=$?
+        if [[ "${output,,}" == *'database is locked'* || "${output,,}" == *sqlite_busy* ]]; then
+            printf '%s\n' "$output" >&2
+            return "$status"
+        fi
+        printf '\n'
+    fi
 }
 
 # Team prefix → project mapping (edit here when teams rename)
@@ -814,7 +833,7 @@ handle_task_completion() {
 
     # We should only handle pending tasks
     local status
-    status=$(task _get "$task_uuid".status 2>/dev/null || echo "")
+    status=$(task_get_optional "$task_uuid".status) || return
 
     if [[ "$status" != "pending" ]]; then
         # Skip non-pending tasks entirely
@@ -822,7 +841,7 @@ handle_task_completion() {
     fi
 
     local is_deletable
-    is_deletable=$(task _get "$task_uuid".deletable 2>/dev/null || echo "false")
+    is_deletable=$(task_get_optional "$task_uuid".deletable) || return
 
     if [[ "$is_deletable" == "true" && "$action" == "delete" ]]; then
         log "Deleting task $task_uuid: $task_description"
@@ -910,7 +929,7 @@ update_linear_triage_marker() {
 update_linear_triage_details() {
     local task_uuid="$1" issue_line="$2" title="$3" row
     local -a changes=()
-    row=$(task "$task_uuid" export 2>/dev/null | jq -c '.[0] // {}') || return
+    row=$(task "$task_uuid" export | jq -c '.[0] // {}') || return
     mapfile -t changes < <(jq -rn --argjson row "$row" --argjson issue "$issue_line" --arg title "$title" '
         {linear_title: $title,
          linear_requester: ($issue.requester // ""),
@@ -942,7 +961,7 @@ update_task_status() {
     local has_fresh="false"
 
     # Use task export JSON for this specific task
-    task_json=$(task "$task_uuid" export 2>/dev/null)
+    task_json=$(task "$task_uuid" export) || return
     if [[ -z "$is_triage" ]]; then
         is_triage=false
         [[ "$issue_status" == Triage ]] && is_triage=true
@@ -998,7 +1017,7 @@ update_task_status() {
     if [[ -n "$issue_priority" && ("$issue_priority" == "1" || "$issue_priority" == "2") ]]; then
         # Check current priority
         local current_priority
-        current_priority=$(task _get "$task_uuid".priority 2>/dev/null || echo "")
+        current_priority=$(task_get_optional "$task_uuid".priority) || return
         if [[ "$current_priority" != "H" ]]; then
             log "Setting priority:H for High/Urgent Linear issue (priority=$issue_priority)"
             task rc.confirmation=no modify "$task_uuid" priority:H
@@ -1006,7 +1025,7 @@ update_task_status() {
     elif [[ -n "$issue_priority" && "$issue_priority" != "1" && "$issue_priority" != "2" ]]; then
         # Remove high priority if Linear priority changed
         local current_priority
-        current_priority=$(task _get "$task_uuid".priority 2>/dev/null || echo "")
+        current_priority=$(task_get_optional "$task_uuid".priority) || return
         if [[ "$current_priority" == "H" ]]; then
             log "Removing priority:H as Linear priority changed (priority=$issue_priority)"
             task rc.confirmation=no modify "$task_uuid" priority:
@@ -1075,7 +1094,7 @@ attach_pr_link() {
 
     # Read the task once; drive both the +review glance-tag and the annotation.
     local task_json
-    task_json=$(task "$task_uuid" export 2>/dev/null)
+    task_json=$(task "$task_uuid" export) || return
 
     # The +review glance-tag tracks the PR's LIVE state, never the mere existence
     # of a Linear attachment. Piotr's reports surface +review while hiding
@@ -1183,7 +1202,7 @@ attach_link_annotations() {
     [[ -z "$urls" ]] && return 0
 
     local task_json
-    task_json=$(task "$task_uuid" export 2>/dev/null)
+    task_json=$(task "$task_uuid" export) || return
     [[ -z "$task_json" ]] && return 0
 
     # Every url already annotated on this task, whatever prefix or prose wraps
@@ -1267,7 +1286,7 @@ mark_closable_issue() {
     fi
 
     local task_json verdict has_marker
-    task_json=$(task "$task_uuid" export 2>/dev/null)
+    task_json=$(task "$task_uuid" export) || return
     [[ -z "$task_json" ]] && return 0
 
     verdict=$(task_pr_closable_verdict "$task_json")
@@ -1327,9 +1346,9 @@ create_and_annotate_task() {
     if [[ -n "$task_uuid" ]]; then
         annotate_task "$task_uuid" "$issue_url"
         (( ${#full_title} > 60 )) && annotate_task "$task_uuid" "linear-title: $full_title"
-        attach_pr_link "$task_uuid" "$issue_pr_url" "$issue_status"
-        attach_link_annotations "$task_uuid" "slack" "$issue_slack_urls"
-        attach_link_annotations "$task_uuid" "link" "$issue_link_urls"
+        attach_pr_link "$task_uuid" "$issue_pr_url" "$issue_status" || return
+        attach_link_annotations "$task_uuid" "slack" "$issue_slack_urls" || return
+        attach_link_annotations "$task_uuid" "link" "$issue_link_urls" || return
         log "Task created and annotated for: $issue_description"
         # Keep the default until the issue's repository is known. The hook can
         # derive a repository from the Linear ID when the value is no-repo.
@@ -1345,7 +1364,7 @@ create_and_annotate_task() {
         # before the issue was ever assigned), so judge closability on creation
         # too.
         if [[ "$is_triage" != true ]]; then
-            mark_closable_issue "$task_uuid" "$issue_status"
+            mark_closable_issue "$task_uuid" "$issue_status" || return
         fi
         
         # Set due date if present
@@ -1578,7 +1597,9 @@ sync_to_taskwarrior() {
             # Taskwarrior's unmodified string filter is a substring match.
             existing_task_uuid=$(jq -r --arg id "$issue_number" '[.[] | select((.linear_issue_id // "") | contains($id))][0].uuid // empty' <<<"$sync_live_snapshot") || return 1
         else
-            existing_task_uuid=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r '.[0].uuid' 2>/dev/null || echo "")
+            local identifier_export
+            identifier_export=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export) || return
+            existing_task_uuid=$(jq -r '.[0].uuid // empty' <<<"$identifier_export" 2>/dev/null || echo "")
         fi
     fi
 
@@ -1619,7 +1640,7 @@ sync_to_taskwarrior() {
             if [[ -v sync_live_snapshot ]]; then
                 matches=$(jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end' <<<"$sync_live_snapshot") || { log "Ambiguous former identifier $previous_id"; return 1; }
             else
-                matches=$(task "linear_issue_id:$previous_id" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end') || { log "Ambiguous former identifier $previous_id"; return 1; }
+                matches=$(task "linear_issue_id:$previous_id" "${TASK_LIVE_FILTER[@]}" export | jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end') || { log "Former identifier lookup failed for $previous_id"; return 1; }
             fi
             if [[ -n "$matches" ]]; then existing_task_uuid="$matches"; break; fi
         done < <(jq -r '.previous_identifiers[]?' <<<"$issue_line")
@@ -1637,7 +1658,7 @@ sync_to_taskwarrior() {
     fi
     if [[ "${triage_dry_run:-false}" != true && -n "$existing_task_uuid" && "$existing_task_uuid" != null && -n "$issue_number" ]]; then
         local old_identifier
-        old_identifier=$(task _get "$existing_task_uuid".linear_issue_id 2>/dev/null || true)
+        old_identifier=$(task_get_optional "$existing_task_uuid".linear_issue_id) || return
         if [[ -n "$old_identifier" && "$old_identifier" != "$issue_number" ]] && { [[ -n "${uuid_match:-}" && "$uuid_match" == "$existing_task_uuid" ]] || jq -e --arg id "$old_identifier" '(.previous_identifiers // []) | index($id) != null' <<<"$issue_line" >/dev/null; }; then
             task rc.confirmation=no modify "$existing_task_uuid" "linear_issue_id:$issue_number" || return
             if [[ -v sync_live_snapshot ]]; then
@@ -1675,10 +1696,12 @@ sync_to_taskwarrior() {
 
     # If not found by linear_issue_id, try by description
     if [[ -z "$existing_task_uuid" && "$is_triage" != true && "${SELECTED_SYNC:-0}" != 1 ]]; then
-        existing_task_uuid=$(get_task_id_by_description "$issue_description")
+        local description_export
+        description_export=$(task '( +github or linear_issue_id.any: )' "${TASK_LIVE_FILTER[@]}" export) || return
+        existing_task_uuid=$(jq -r --arg desc "$issue_description" '[.[] | select(.description == $desc) | .uuid][0] // empty' <<<"$description_export" 2>/dev/null || echo "")
         if [[ -n "$existing_task_uuid" ]]; then
             local linked_issue
-            linked_issue=$(task _get "$existing_task_uuid".linear_issue_id 2>/dev/null || true)
+            linked_issue=$(task_get_optional "$existing_task_uuid".linear_issue_id) || return
             if [[ -n "$linked_issue" && "$linked_issue" != "$issue_number" ]]; then
                 existing_task_uuid=""
             fi
@@ -1700,10 +1723,11 @@ sync_to_taskwarrior() {
     # matching the feed. Only for a match by linear_issue_id: that match is
     # authoritative, while a description match already means the titles agree.
     if [[ -n "$task_uuid" && "$task_uuid" != "null" && -n "$issue_number" ]]; then
-        local current_description
-        current_description=$(task _get "$task_uuid".description 2>/dev/null || echo "")
+        local current_description current_identifier
+        current_description=$(task _get "$task_uuid".description) || return
+        current_identifier=$(task_get_optional "$task_uuid".linear_issue_id) || return
         if [[ -n "$current_description" && "$current_description" != "$issue_description" ]] && \
-           [[ "$(task _get "$task_uuid".linear_issue_id 2>/dev/null)" == "$issue_number" ]]; then
+           [[ "$current_identifier" == "$issue_number" ]]; then
             log "Linear title changed for $issue_number - updating task description"
             task rc.confirmation=no modify "$task_uuid" "description:$issue_description"
         fi
@@ -1714,7 +1738,7 @@ sync_to_taskwarrior() {
         create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title" "$is_triage" "$team" || return
         if [[ -n "$issue_number" ]]; then
             local created_task_uuid created_export added_marker=""
-            created_export=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null)
+            created_export=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export) || return
             created_task_uuid=$(jq -r '.[0].uuid // empty' <<<"$created_export" 2>/dev/null)
             if [[ -n "$created_task_uuid" && "$created_task_uuid" != "null" ]]; then
                 if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
@@ -1741,7 +1765,7 @@ sync_to_taskwarrior() {
         
         # Check if task should have fresh tag but doesn't
         local task_json latest_annotation
-        task_json=$(task "$task_uuid" export 2>/dev/null)
+        task_json=$(task "$task_uuid" export) || return
         # Capture before this sync attaches its own link annotations.
         latest_annotation=$(echo "$task_json" | jq -r '[.[0].annotations[]?.entry // empty] | max // empty')
         if (( ${#full_title} > 60 )) && ! jq -e --arg marker "linear-title: $full_title" 'any(.[0].annotations[]?; .description == $marker)' <<<"$task_json" >/dev/null; then
@@ -1795,17 +1819,17 @@ sync_to_taskwarrior() {
         fi
 
         # Backfill the Linear-attached PR onto already-synced tasks (idempotent).
-        attach_pr_link "$task_uuid" "$pr_url" "$issue_status"
+        attach_pr_link "$task_uuid" "$pr_url" "$issue_status" || return
 
         # Same backfill for Slack threads and other reference links. Tasks that
         # predate this feature pick their links up on the next sync.
-        attach_link_annotations "$task_uuid" "slack" "$slack_urls"
-        attach_link_annotations "$task_uuid" "link" "$link_urls"
+        attach_link_annotations "$task_uuid" "slack" "$slack_urls" || return
+        attach_link_annotations "$task_uuid" "link" "$link_urls" || return
 
         # Runs AFTER attach_pr_link so a PR annotation mirrored on this very run
         # is already visible to the verdict, instead of waiting 30 minutes.
         if [[ "$is_triage" != true ]]; then
-            mark_closable_issue "$task_uuid" "$issue_status"
+            mark_closable_issue "$task_uuid" "$issue_status" || return
         fi
 
         # Re-surface the issue when Linear shows newer activity than our watermark.
@@ -1864,7 +1888,7 @@ sync_to_taskwarrior() {
                     elif [[ -n "$last_actor_id" && "$last_actor_id" == "$LINEAR_USER_ID" && "$actor_epoch" -gt "$stored_epoch" ]]; then
                         log "Newest activity in this window is our own write ($last_actor_at), watermark bumped without +updated"
                     else
-                        has_fresh_tag=$(task "$task_uuid" export 2>/dev/null | jq -r '.[0].tags | if . then contains(["fresh"]) else false end')
+                        has_fresh_tag=$(task "$task_uuid" export | jq -r '.[0].tags | if . then contains(["fresh"]) else false end') || return
                         if [[ "$has_fresh_tag" != "true" && "$is_triage" != true ]]; then
                             log "Task is past fresh, adding +updated to re-surface for triage"
                             task rc.confirmation=no modify "$task_uuid" +updated
@@ -1881,7 +1905,7 @@ sync_to_taskwarrior() {
         elif [[ "$issue_due_date" == "null" || -z "$issue_due_date" ]]; then
             # Check if task currently has a due date
             local current_due
-            current_due=$(task _get "$task_uuid".due 2>/dev/null || echo "")
+            current_due=$(task_get_optional "$task_uuid".due) || return
             if [[ -n "$current_due" ]]; then
                 log "Removing due date (was: $current_due)"
                 task rc.confirmation=no modify "$task_uuid" due:
@@ -1892,7 +1916,7 @@ sync_to_taskwarrior() {
         if [[ -n "$cycle_number" && "$cycle_number" != "null" ]]; then
             # Check if cycle needs updating
             local current_cycle
-            current_cycle=$(task _get "$task_uuid".cycle 2>/dev/null || echo "")
+            current_cycle=$(task_get_optional "$task_uuid".cycle) || return
             if [[ "$current_cycle" != "$cycle_number" ]]; then
                 log "Updating cycle to: $cycle_number (was: $current_cycle)"
                 task rc.confirmation=no modify "$task_uuid" cycle:"$cycle_number"
@@ -1900,7 +1924,7 @@ sync_to_taskwarrior() {
         elif [[ "$cycle_number" == "null" || -z "$cycle_number" ]]; then
             # Check if task currently has a cycle
             local current_cycle
-            current_cycle=$(task _get "$task_uuid".cycle 2>/dev/null || echo "")
+            current_cycle=$(task_get_optional "$task_uuid".cycle) || return
             if [[ -n "$current_cycle" ]]; then
                 log "Removing cycle (was: $current_cycle)"
                 task rc.confirmation=no modify "$task_uuid" cycle:
@@ -1940,8 +1964,16 @@ sync_issues_to_taskwarrior() {
     SYNC_NEW_ISSUE_IDS=()
     SYNC_FAILED_ISSUE_IDS=()
     local sync_live_snapshot sync_deleted_snapshot
-    sync_live_snapshot=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export) || { log "ERROR: live task snapshot failed"; return 1; }
-    sync_deleted_snapshot=$(task 'linear_issue_id.any:' status:deleted export) || { log "ERROR: deleted task snapshot failed"; return 1; }
+    sync_live_snapshot=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export) || {
+        log "ERROR: live task snapshot failed; retry the sync after other Taskwarrior commands finish"
+        while IFS= read -r line; do log "WARNING: could not read task for $(jq -r '.issue_id // "unknown"' <<<"$line")"; done <<<"$issues"
+        return 1
+    }
+    sync_deleted_snapshot=$(task 'linear_issue_id.any:' status:deleted export) || {
+        log "ERROR: deleted task snapshot failed; retry the sync after other Taskwarrior commands finish"
+        while IFS= read -r line; do log "WARNING: could not read task for $(jq -r '.issue_id // "unknown"' <<<"$line")"; done <<<"$issues"
+        return 1
+    }
     jq -e 'type == "array"' <<<"$sync_live_snapshot" >/dev/null || { log "ERROR: invalid live task snapshot"; return 1; }
     jq -e 'type == "array"' <<<"$sync_deleted_snapshot" >/dev/null || { log "ERROR: invalid deleted task snapshot"; return 1; }
     while IFS= read -r line; do
