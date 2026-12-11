@@ -5269,9 +5269,16 @@ SH
         issue=$(jq -nc --arg n "$n" '{id:("id-"+$n),issue_id:("DEVOPS-"+$n),description:("issue "+$n),repository:"linear",project:"p",status:"Todo",pr_url:("https://github.com/example/repo/pull/"+$n),updated_at:"2026-02-01T00:00:00Z"}')
         issues+="$issue"$'\n'
     done
+    if [[ "${SYNC_COUNT_LOG:-0}" == 1 ]]; then
+        printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$TEST_DIR/task.log"\nexec %q "$@" </dev/null\n' "$REAL_TASK_BIN" > "$TEST_DIR/task"
+        : > "$TEST_DIR/task.log"
+    fi
     run sync_issues_to_taskwarrior "$issues"
     [ "$status" -eq 0 ]
     [ "$(task +review +updated -fresh count)" = "$count" ]
+    if [[ "${SYNC_COUNT_LOG:-0}" == 1 ]]; then
+        printf 'issues: %s, export calls: %s, _get calls: %s\n' "$count" "$(grep -c ' export' "$TEST_DIR/task.log")" "$(grep -c '^_get ' "$TEST_DIR/task.log")" >&3
+    fi
 }
 
 @test "bulk sync marks an issue closable after adding its closed PR" {
