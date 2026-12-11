@@ -5257,6 +5257,23 @@ SH
     [ ! -e "$TEST_DIR/created" ]
 }
 
+@test "bulk sync observes hook tag changes across active issues" {
+    use_real_task_in_sandbox
+    local hook="tests/fixtures/taskwarrior-hooks/on-modify-fresh-review-mutual-exclusion.py"
+    mkdir -p "$TASKDATA/hooks"
+    cp "$hook" "$TASKDATA/hooks/"
+    printf 'hooks=on\nuda.new_activity.type=date\n' >> "$TASKRC"
+    local n issues='' issue count="${SYNC_TEST_COUNT:-3}"
+    for ((n = 1; n <= count; n++)); do
+        task add "issue $n" "linear_issue_id:DEVOPS-$n" +fresh new_activity:2026-01-01T00:00:00Z >/dev/null
+        issue=$(jq -nc --arg n "$n" '{id:("id-"+$n),issue_id:("DEVOPS-"+$n),description:("issue "+$n),repository:"linear",project:"p",status:"In Review",updated_at:"2026-02-01T00:00:00Z"}')
+        issues+="$issue"$'\n'
+    done
+    run sync_issues_to_taskwarrior "$issues"
+    [ "$status" -eq 0 ]
+    [ "$(task +review +updated -fresh count)" = "$count" ]
+}
+
 @test "bulk sync stops before processing issues when a snapshot fails" {
     task() { [[ "$*" == *'status:deleted'* ]] && return 2; echo '[]'; }
     sync_to_taskwarrior() { echo unexpected > "$TEST_DIR/processed"; }
