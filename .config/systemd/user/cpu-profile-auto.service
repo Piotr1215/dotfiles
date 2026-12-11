@@ -29,6 +29,12 @@ Environment=CPU_PROFILE_AUTO_UP_SECONDS=60
 # so it stayed on Performance (package p50 89 C at 20-29% busy versus 64 C on
 # Balanced) and Piotr found it too hot. Drop to Balanced below 25%.
 Environment=CPU_PROFILE_AUTO_DOWN_PERCENT=25
+# 11 Dec: agent load sat at 25 to 35%, between the two thresholds, so it
+# flipped every 5 minutes (39 switches by 14:30) and each 5-minute gap after a
+# drop also blocked the switch back up. Replaying the watcher's 24 hours: a
+# 10-minute down window halves the flips (4.9 to 2.5 an hour) and cuts Balanced
+# minutes at 30% busy or more from 92 to 35, for about 2 C more on average.
+Environment=CPU_PROFILE_AUTO_DOWN_SECONDS=600
 ExecStart=%h/dev/dotfiles/scripts/__cpu_profile_auto.sh
 # The script holds an 85 C thermal target on Balanced. When auto is switched
 # off, cpu-tcc-offset.service puts back the 92 C target and the power limit.
