@@ -24,6 +24,23 @@
 # writes nothing is unverified.
 set -eo pipefail
 
+# A run inside another PID namespace (a Codex worker's bwrap sandbox) must not
+# write the shared cron state. On 11 Dec a worker ran __sync_with_notify through
+# this wrapper in its sandbox: the marker held its namespace pid 2, so the real
+# cron run at 19:03 read it as a dead run and recorded it "interrupted", and the
+# sandbox's read-only caches could have painted a false error. CRON_STATE_DIR
+# (a scratch directory) lets tests and sandboxed checks run it anyway.
+CRON_RUN_PROC="${CRON_RUN_PROC:-/proc}"
+if [ -z "${CRON_STATE_DIR:-}" ] && [ -r "${CRON_RUN_PROC}/1/comm" ]; then
+    case "$(cat "${CRON_RUN_PROC}/1/comm" 2>/dev/null)" in
+        systemd|init) ;;
+        *)
+            echo "__cron_run.sh: refusing to run in a sandbox (PID 1 is $(cat "${CRON_RUN_PROC}/1/comm")): its pid and read-only caches would land in the shared cron state. Run the job's command itself, or set CRON_STATE_DIR to a scratch directory." >&2
+            exit 1
+            ;;
+    esac
+fi
+
 # Cron opts in explicitly. The pacer preserves plain reminders' exact times;
 # the active flag prevents recursive pacing inside a dispatched check.
 if [ "${CRON_PACED:-0}" = 1 ] && [ "${CRON_PACED_ACTIVE:-0}" != 1 ]; then
@@ -210,13 +227,25 @@ fi
 # The fields are chosen for what actually root-causes a cron failure:
 #
 #   caller   cron vs a hand re-run. "works when I run it" is the most common
-#            false lead, and this settles it without guessing.
+#            false lead, and this settles it without guessing. cron means the
+#            cron daemon is an ancestor; a script or agent with no terminal is
+#            manual (until 11 Dec every run without a terminal read as cron).
 #   resolves the target after symlinks, with its mtime. A crontab line pointing
 #            at a stale duplicate of a script is invisible in the command line
 #            itself; this is what makes that class of bug legible.
 #   PATH     cron's environment is nearly bare, and a tool found interactively
 #            but missing under cron is the single most frequent cron-only fault.
-if [ -t 0 ]; then caller="interactive"; else caller="cron"; fi
+cron_run_caller() {
+    local pid="$PPID" comm n=0
+    while [ "${pid:-0}" -gt 1 ] && [ "$n" -lt 16 ]; do
+        comm=$(cat "${CRON_RUN_PROC}/${pid}/comm" 2>/dev/null) || break
+        [ "$comm" = cron ] && { echo cron; return; }
+        pid=$(awk '/^PPid:/ {print $2}' "${CRON_RUN_PROC}/${pid}/status" 2>/dev/null) || break
+        n=$((n + 1))
+    done
+    echo manual
+}
+if [ -t 0 ]; then caller="interactive"; else caller=$(cron_run_caller); fi
 
 # Home infrastructure rule (Piotr, 18 Nov): CRON_NEEDS on the crontab line
 # lists what the job relies on, "mount:/mnt/nas-backup" or "tcp:host:port".

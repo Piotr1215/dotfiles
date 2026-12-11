@@ -634,3 +634,41 @@ pause_lib() {
   [ "$(head -1 "$CRON_STATE_DIR/job.counts" | jq -r .ts)" = 502 ]
   [ "$(tail -1 "$CRON_STATE_DIR/job.counts" | jq -r .count)" = 3 ]
 }
+
+# 11 Dec: a Codex worker ran __sync_with_notify through the wrapper inside its
+# bwrap sandbox; the marker held namespace pid 2, so the real cron run recorded
+# it "interrupted", and the sandbox's read-only caches could paint a false error.
+@test "a run inside a sandbox refuses to write the shared cron state" {
+  bats_require_minimum_version 1.5.0
+  mkdir -p "$WORK/proc/1" "$WORK/home"
+  echo bwrap >"$WORK/proc/1/comm"
+  unset CRON_STATE_DIR
+  export HOME="$WORK/home" CRON_RUN_PROC="$WORK/proc"
+  run --separate-stderr "$CRON_RUN" job -- touch "$WORK/ran"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"refusing to run in a sandbox (PID 1 is bwrap)"* ]]
+  [ ! -e "$WORK/ran" ]
+  [ ! -e "$WORK/home/.local/state/cron-jobs" ]
+}
+
+@test "a sandboxed run with a scratch CRON_STATE_DIR still runs" {
+  mkdir -p "$WORK/proc/1"
+  echo bwrap >"$WORK/proc/1/comm"
+  export CRON_RUN_PROC="$WORK/proc"
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .state "$STATUS")" = no-hit ]
+}
+
+# Until 11 Dec every run without a terminal logged as cron, so an agent's or a
+# sandbox's run read as the scheduled one.
+@test "a run with no cron ancestor logs as manual, one under cron as cron" {
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  grep -q 'run start: job (pid [0-9]*, manual)' "$LOG"
+  printf '#!/bin/bash\n"$@"\n' >"$BIN/cron"
+  chmod +x "$BIN/cron"
+  run "$BIN/cron" "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  grep -q 'run start: job (pid [0-9]*, cron)' "$LOG"
+}
