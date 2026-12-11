@@ -7,6 +7,7 @@
 # green on the board.
 
 setup() {
+  ORIGINAL_HOME="$HOME"
   CRON_RUN="${CRON_RUN_TEST_BIN:-${BATS_TEST_DIRNAME}/../../scripts/__cron_run.sh}"
   WORK="$(mktemp -d)"
   BIN="${WORK}/bin"
@@ -119,6 +120,7 @@ EOF
 }
 
 teardown() {
+  export HOME="$ORIGINAL_HOME"
   rm -rf "$WORK"
 }
 
