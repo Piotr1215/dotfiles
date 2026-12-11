@@ -18,6 +18,11 @@ setup() {
     TEST_DIR="$(mktemp -d)"
     export TEST_DIR
     export XDG_STATE_HOME="$TEST_DIR/state"
+    # Some integration fixtures replace HOME, but the sync still needs the real
+    # shared retry library without exposing the rest of the user's scripts.
+    mkdir -p "$TEST_DIR/.claude/scripts" "$TEST_DIR/home/.claude/scripts"
+    ln -s "$ORIGINAL_HOME/.claude/scripts/__task_read_retry.sh" "$TEST_DIR/.claude/scripts/__task_read_retry.sh"
+    ln -s "$ORIGINAL_HOME/.claude/scripts/__task_read_retry.sh" "$TEST_DIR/home/.claude/scripts/__task_read_retry.sh"
     
     # Override task command to prevent real taskwarrior interactions
     export PATH="${TEST_DIR}:${PATH}"
