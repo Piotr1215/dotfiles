@@ -5446,6 +5446,25 @@ STUB
     [[ "$output" == *'Task already exists for: retry issue'* ]]
 }
 
+@test "exhausted per issue read identifies the issue and stops its sync" {
+    use_real_task_in_sandbox
+    task add 'locked issue' linear_issue_id:ENGAI-510 +triaged >/dev/null
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == _get && "$2" == *.description ]]; then
+    echo 'database is locked' >&2
+    exit 2
+fi
+exec "$REAL_TASK_BIN" "$@" </dev/null
+STUB
+    chmod +x "$TEST_DIR/task"
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"ENGAI-510","description":"locked issue","repository":"linear","project":"p","status":"In Progress"}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
+    [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
+    [[ "$output" != *'Task already exists for: locked issue'* ]]
+}
+
 @test "reassignment retains recent ask annotations and records the reason once" {
     local entry row prefix
     entry=$(date -u -d '1 day ago' +%Y%m%dT%H%M%SZ)
