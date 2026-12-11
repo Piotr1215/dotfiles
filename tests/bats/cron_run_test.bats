@@ -678,4 +678,9 @@ pause_lib() {
   run "$BIN/cron" "$CRON_RUN" job -- /bin/true
   [ "$status" -eq 0 ]
   grep -q 'run start: job (pid [0-9]*, cron)' "$LOG"
+  printf '#!/bin/bash\n"$@"\n' >"$BIN/systemd"
+  chmod +x "$BIN/systemd"
+  run "$BIN/systemd" "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  grep -q 'run start: job (pid [0-9]*, systemd)' "$LOG"
 }
