@@ -5333,7 +5333,7 @@ SH
 #!/usr/bin/env bash
 n=$(cat "$TEST_DIR/count" 2>/dev/null || echo 0)
 n=$((n + 1)); echo "$n" > "$TEST_DIR/count"
-if (( n <= ${LOCK_FAILURES:-0} )); then echo 'database is locked: Error code 5' >&2; exit 2; fi
+if (( n <= ${LOCK_FAILURES:-0} )); then echo "${LOCK_MESSAGE:-database is locked: Error code 5}" >&2; exit 2; fi
 if [[ ${OTHER_FAILURE:-0} == 1 ]]; then echo 'other failure' >&2; exit 7; fi
 echo success
 STUB
@@ -5344,6 +5344,13 @@ STUB
     [ "$output" = success ]
     [ "$(cat "$TEST_DIR/count")" -eq 3 ]
     rm "$TEST_DIR/count"
+    export LOCK_MESSAGE=SQLITE_BUSY
+    run task _get test-uuid.description
+    [ "$status" -eq 0 ]
+    [ "$output" = success ]
+    [ "$(cat "$TEST_DIR/count")" -eq 3 ]
+    rm "$TEST_DIR/count"
+    unset LOCK_MESSAGE
     export LOCK_FAILURES=9
     run task export
     [ "$status" -eq 2 ]

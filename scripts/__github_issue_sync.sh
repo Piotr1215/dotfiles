@@ -46,7 +46,7 @@ task_with_retry() (
         else
             status=$?
         fi
-        if (( attempt == 5 )) || ! grep -qi 'database is locked' "$dir/err"; then
+        if (( attempt == 5 )) || ! grep -Eqi 'database is locked|SQLITE_BUSY' "$dir/err"; then
             cat "$dir/out"
             cat "$dir/err" >&2
             return "$status"
