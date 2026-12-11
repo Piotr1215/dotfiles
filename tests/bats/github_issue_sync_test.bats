@@ -159,6 +159,57 @@ EOF
     [ "$status" -eq 0 ]
 }
 
+@test "supervised sync exits cleanly if its script is edited during the run" {
+    cp scripts/__github_issue_sync.sh "$TEST_DIR/sync.sh"
+    cp scripts/__lib_taskwarrior_interop.sh "$TEST_DIR/__lib_taskwarrior_interop.sh"
+    env LINEAR_SYNC_LOCKED=1 bash "$TEST_DIR/sync.sh" bash -c '
+        touch "$TEST_DIR/started"
+        while [[ ! -e "$TEST_DIR/continue" ]]; do sleep 0.02; done
+    ' >"$TEST_DIR/output" 2>&1 &
+    local pid=$! i
+    for ((i = 0; i < 250; i++)); do
+        [[ -e "$TEST_DIR/started" ]] && break
+        sleep 0.02
+    done
+    if [[ ! -e "$TEST_DIR/started" ]]; then
+        touch "$TEST_DIR/continue"
+        wait "$pid" || :
+        false
+    fi
+    { printf '# an edit during the running sync\n'; cat "$TEST_DIR/sync.sh"; } > "$TEST_DIR/new"
+    cat "$TEST_DIR/new" > "$TEST_DIR/sync.sh"
+    touch "$TEST_DIR/continue"
+    wait "$pid"
+    [ ! -s "$TEST_DIR/output" ] || { cat "$TEST_DIR/output" >&2; false; }
+}
+
+@test "sync supervisor exits cleanly if its script is edited during the run" {
+    cp scripts/__github_issue_sync.sh "$TEST_DIR/sync.sh"
+    cp scripts/__lib_taskwarrior_interop.sh "$TEST_DIR/__lib_taskwarrior_interop.sh"
+    cat > "$TEST_DIR/timeout" <<'EOF'
+#!/bin/bash
+touch "$TEST_DIR/started"
+while [[ ! -e "$TEST_DIR/continue" ]]; do sleep 0.02; done
+EOF
+    chmod +x "$TEST_DIR/timeout"
+    bash "$TEST_DIR/sync.sh" >"$TEST_DIR/output" 2>&1 &
+    local pid=$! i
+    for ((i = 0; i < 250; i++)); do
+        [[ -e "$TEST_DIR/started" ]] && break
+        sleep 0.02
+    done
+    if [[ ! -e "$TEST_DIR/started" ]]; then
+        touch "$TEST_DIR/continue"
+        wait "$pid" || :
+        false
+    fi
+    { printf '# an edit during the running sync\n'; cat "$TEST_DIR/sync.sh"; } > "$TEST_DIR/new"
+    cat "$TEST_DIR/new" > "$TEST_DIR/sync.sh"
+    touch "$TEST_DIR/continue"
+    wait "$pid"
+    [ ! -s "$TEST_DIR/output" ] || { cat "$TEST_DIR/output" >&2; false; }
+}
+
 @test "validate_env_vars detects missing LINEAR_API_KEY" {
     unset LINEAR_API_KEY
     run validate_env_vars

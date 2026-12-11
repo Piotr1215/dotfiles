@@ -2420,32 +2420,43 @@ run_locked_issue_sync() (
 
 # Execute the main function or the detached prep worker. Legacy shortcuts pass
 # selected UUIDs to bulk sync; --task is the explicit single-issue contract.
-usage="Usage: $0 [--task UUID | --triage-only [--dry-run]]"
-if [[ "${LINEAR_SYNC_LOCKED:-0}" == 1 ]]; then
-    unset LINEAR_SYNC_LOCKED
-    "$@"
-elif [[ "$1" == --triage-only ]]; then
-    if [[ $# -eq 1 ]]; then
-        run_locked_issue_sync sync_triage_only false
-    elif [[ $# -eq 2 && "$2" == --dry-run ]]; then
-        run_locked_issue_sync sync_triage_only true
-    else
-        echo "$usage" >&2
-        exit 1
-    fi
-elif [[ "$1" == --task ]]; then
-    if [[ $# -ne 2 ]]; then echo "$usage" >&2; exit 1; fi
-    run_locked_issue_sync selected_sync "$2"
-elif [[ $# -gt 0 ]]; then
-    for arg in "$@"; do
-        if [[ ! "$arg" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+# Parse the entry point before dispatch, then exit in the same parsed command.
+# Bash can otherwise resume at a stale file offset if this long run's script is
+# edited in place while the sync is executing.
+dispatch_issue_sync() {
+    local usage="Usage: $0 [--task UUID | --triage-only [--dry-run]]" arg
+    if [[ "${LINEAR_SYNC_LOCKED:-0}" == 1 ]]; then
+        unset LINEAR_SYNC_LOCKED
+        case "$1" in
+            main) shift; main "$@" ;;
+            selected_sync) shift; selected_sync "$@" ;;
+            sync_triage_only) shift; sync_triage_only "$@" ;;
+            *) "$@" ;;
+        esac
+    elif [[ "$1" == --triage-only ]]; then
+        if [[ $# -eq 1 ]]; then
+            run_locked_issue_sync sync_triage_only false
+        elif [[ $# -eq 2 && "$2" == --dry-run ]]; then
+            run_locked_issue_sync sync_triage_only true
+        else
             echo "$usage" >&2
-            exit 1
+            return 1
         fi
-    done
-    run_locked_issue_sync main
-elif [[ "${ISSUE_PREP_SYNC_WORKER:-0}" == 1 ]]; then
-    run_issue_prep_sync_worker
-else
-    run_locked_issue_sync main
-fi
+    elif [[ "$1" == --task ]]; then
+        if [[ $# -ne 2 ]]; then echo "$usage" >&2; return 1; fi
+        run_locked_issue_sync selected_sync "$2"
+    elif [[ $# -gt 0 ]]; then
+        for arg in "$@"; do
+            if [[ ! "$arg" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+                echo "$usage" >&2
+                return 1
+            fi
+        done
+        run_locked_issue_sync main
+    elif [[ "${ISSUE_PREP_SYNC_WORKER:-0}" == 1 ]]; then
+        run_issue_prep_sync_worker
+    else
+        run_locked_issue_sync main
+    fi
+}
+dispatch_issue_sync "$@"; exit $?
