@@ -5398,6 +5398,18 @@ STUB
     [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
 }
 
+@test "optional task read does not mix stderr into its value" {
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+echo 'configuration warning' >&2
+echo H
+STUB
+    chmod +x "$TEST_DIR/task"
+    run task_get_optional 12345678-1234-1234-1234-123456789abc.priority
+    [ "$status" -eq 0 ]
+    [ "$output" = H ]
+}
+
 @test "locked bulk snapshot names each affected issue and remedy" {
     cat > "$TEST_DIR/task" <<'STUB'
 #!/usr/bin/env bash

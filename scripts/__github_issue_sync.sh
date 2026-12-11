@@ -90,19 +90,21 @@ task() {
 
 # An unset or undefined optional UDA can make _get fail. Preserve that existing
 # empty-value behavior, but never hide a database lock after retries are spent.
-task_get_optional() {
-    local output status
-    if output=$(task _get "$1" 2>&1); then
+task_get_optional() (
+    local output status err
+    err=$(mktemp) || return 1
+    trap 'rm -f "$err"' EXIT
+    if output=$(task _get "$1" 2>"$err"); then
         printf '%s\n' "$output"
     else
         status=$?
-        if [[ "${output,,}" == *'database is locked'* || "${output,,}" == *sqlite_busy* ]]; then
-            printf '%s\n' "$output" >&2
+        if grep -Eqi 'database is locked|SQLITE_BUSY' "$err"; then
+            cat "$err" >&2
             return "$status"
         fi
         printf '\n'
     fi
-}
+)
 
 # Team prefix → project mapping (edit here when teams rename)
 declare -A TEAM_PREFIX_PROJECT=(
