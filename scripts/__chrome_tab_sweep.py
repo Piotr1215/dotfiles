@@ -9,25 +9,25 @@ background auto-close) a merged-PR tab in a live agent's tab group stays, and
 the oldest copy of a duplicate stays.
 
 op "report": DM Gordon (bus name "triage") the merged PRs the extension
-closed, through ~/.claude/scripts/snd, only when the message carries
-"report": true, which the extension sets while the popup's "Report closes to
-Gordon" box is ticked (off by default; Piotr, 26 Nov: "this is mostly noise",
-"either send all or don't", "report to gordon should only send closed prs not
-other tabs"). Duplicate closes never reach Gordon.
+closed, through ~/.claude/scripts/snd, only when "report": true. A PR is
+reported once per seven days. Duplicate closes never reach Gordon.
 """
 import importlib.util
 import json
 import os
 import re
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 MAX_MESSAGE = 8 * 1024 * 1024
 MAX_TITLE = 200
 PR_BATCH = 50
+REPORT_RETENTION = 7 * 86400
 PR_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)(?:[/?#]|$)")
 
 
@@ -143,20 +143,35 @@ def report_text(prs):
 
 
 def report(closed):
-    """DM triage the merged PRs among the closed rows; True when snd published it.
+    """DM triage merged PRs not reported in the past seven days.
 
-    Closed duplicates are left out, and with no merged PR nothing is sent."""
+    Serialize host processes until the send and state update finish. Failed
+    sends are not recorded, so the next close can retry them."""
     prs = sorted({r["pr"] for r in closed if isinstance(r, dict) and r.get("reason") == "merged" and isinstance(r.get("pr"), str)})
     if not prs:
         return {"reported": False}
     snd = os.environ.get("TAB_SWEEP_SND") or os.path.expanduser("~/.claude/scripts/snd")
     env = {**os.environ, "SND_FROM": "tab-sweep"}
     try:
-        run = subprocess.run([snd, "--no-human", "-t", os.environ.get("TAB_SWEEP_TO") or "triage", report_text(prs)],
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=env)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "chrome-tab-sweep"
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with sqlite3.connect(state / "reported.sqlite3", timeout=30) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS reports (pr TEXT PRIMARY KEY, reported_at REAL NOT NULL)")
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            db.execute("DELETE FROM reports WHERE reported_at < ?", (now - REPORT_RETENTION,))
+            seen = {row[0] for row in db.execute("SELECT pr FROM reports")}
+            new = [pr for pr in prs if pr not in seen]
+            if not new:
+                return {"reported": False}
+            run = subprocess.run([snd, "--no-human", "-t", os.environ.get("TAB_SWEEP_TO") or "triage", report_text(new)],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=env)
+            if run.returncode != 0:
+                return {"reported": False, "error": (run.stderr.strip() or f"snd exit {run.returncode}")[:300]}
+            db.executemany("INSERT INTO reports VALUES (?, ?)", ((pr, now) for pr in new))
+    except (OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
         return {"reported": False, "error": str(exc)}
-    return {"reported": run.returncode == 0, **({} if run.returncode == 0 else {"error": (run.stderr.strip() or f"snd exit {run.returncode}")[:300]})}
+    return {"reported": True}
 
 
 def handle(message):

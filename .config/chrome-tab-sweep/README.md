@@ -7,7 +7,7 @@ A toolbar button (a white broom on GitHub's merged purple) that closes two kinds
 
 Click the icon (or set a shortcut at `chrome://extensions/shortcuts`). The popup lists what would close; "Close N tabs" closes them. Tick "Auto-close, no click needed" and the extension sweeps on its own: 1.5 seconds after any tab changes URL, after a Chrome restart or an extension reload, when the box is ticked, and once a minute, since a PR that merges while its tab sits still changes no URL. A click then closes at once with no list. After a click the icon badge shows how many tabs it closed, since the popup itself vanishes when its window's active tab closes. A background close leaves no number on the icon (Piotr, 26 Nov: auto-close "just shows me numbers"); hover the icon to see when it last closed tabs and how many. Ctrl+Shift+T brings tabs back one at a time.
 
-Gordon hears only about merged PRs, and only while "Report merged PRs to Gordon" is ticked: then every close that took a merged-PR tab, by click or auto-close, sends him one DM naming the PRs. Duplicate closes never reach him. It is off by default (Piotr, 26 Nov: reporting each close "is mostly noise", "either send all or don't", "report to gordon should only send closed prs not other tabs").
+Gordon hears only about merged PRs, and only while "Report merged PRs to Gordon" is ticked. A PR is reported at most once in seven days, even if its tabs close in separate sweeps. Duplicate closes never reach him. Reporting is off by default.
 
 ## Rules
 
@@ -24,7 +24,7 @@ Gordon hears only about merged PRs, and only while "Report merged PRs to Gordon"
 
     Chrome tab sweep closed the tabs of 1 merged PR: loft-sh/vcluster#12.
 
-A report op without `"report": true`, or without a merged PR, sends nothing. `TAB_SWEEP_TO` sends the DM to another agent.
+A report op without `"report": true`, without a merged PR, or containing only recently reported PRs sends nothing. Successful reports are kept for seven days in `$XDG_STATE_HOME/chrome-tab-sweep/reported.sqlite3` (default `~/.local/state`). `TAB_SWEEP_TO` sends the DM to another agent.
 
 ## Install
 

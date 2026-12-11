@@ -178,6 +178,18 @@ def test_popup_with_auto_close_sweeps_on_open_and_reports_when_ticked(chrome):
     assert open_urls(cdp, worker).count("https://example.com/b") == 1
 
 
+def test_reopened_merged_pr_closes_without_a_second_report(chrome):
+    cdp, _, worker, tmp_path = chrome
+    run(cdp, worker, "chrome.storage.local.set({report: true})")
+    open_tabs(cdp, worker, [[f"{PR}/1", False]])
+    assert run(cdp, worker, "sweep()")['reported'] is True
+    open_tabs(cdp, worker, [[f"{PR}/1/files", False]])
+    result = run(cdp, worker, "sweep()")
+    assert len(result['closed']) == 1 and result['reported'] is False
+    assert result['error'] is None
+    assert len(sent(tmp_path)) == 1
+
+
 def wait_for(cdp, session, expression, want, seconds=10):
     for _ in range(int(seconds * 10)):
         value = run(cdp, session, expression)

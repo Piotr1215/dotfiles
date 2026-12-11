@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -209,6 +210,39 @@ def test_report_names_only_merged_prs_never_duplicates(fakes):
 def test_report_failure_is_returned_not_hidden(fakes, monkeypatch):
     monkeypatch.setenv('FAKE_SND_EXIT', '2')
     assert host.report([MERGED_ROW]) == {'reported': False, 'error': 'snd exit 2'}
+    monkeypatch.setenv('FAKE_SND_EXIT', '0')
+    assert host.report([MERGED_ROW]) == {'reported': True}
+
+
+def test_reports_only_new_prs_and_expires_old_entries(fakes):
+    other = {**MERGED_ROW, 'pr': 'o/r#1'}
+    assert host.report([MERGED_ROW]) == {'reported': True}
+    assert host.report([MERGED_ROW]) == {'reported': False}
+    assert host.report([MERGED_ROW, other]) == {'reported': True}
+    calls = [json.loads(line)['argv'][-1] for line in (fakes / 'snd-log').read_text().splitlines()]
+    assert calls == ['Chrome tab sweep closed the tabs of 1 merged PR: loft-sh/vcluster#12.',
+                     'Chrome tab sweep closed the tabs of 1 merged PR: o/r#1.']
+    with sqlite3.connect(fakes / 'state/chrome-tab-sweep/reported.sqlite3') as db:
+        db.execute('UPDATE reports SET reported_at = 0')
+    assert host.report([MERGED_ROW]) == {'reported': True}
+
+
+def test_concurrent_reports_send_once(fakes):
+    message = json.dumps({'op': 'report', 'closed': [MERGED_ROW], 'report': True}).encode()
+    frame = struct.pack('=I', len(message)) + message
+    processes = [subprocess.Popen([sys.executable, str(HOST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) for _ in range(4)]
+    for process in processes:
+        process.stdin.write(frame)
+        process.stdin.close()
+        process.stdin = None
+    replies = []
+    for process in processes:
+        output, error = process.communicate(timeout=30)
+        assert process.returncode == 0, error
+        replies.append(json.loads(output[4:]))
+    assert sum(reply['reported'] for reply in replies) == 1
+    assert len((fakes / 'snd-log').read_text().splitlines()) == 1
 
 
 def test_nothing_merged_sends_nothing(fakes):
