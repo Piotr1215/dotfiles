@@ -226,6 +226,8 @@ normalize_linear_issues() {
             cycle_number: .cycle.number,
             created_at: .createdAt,
             requester: .creator.name,
+            delegate_id: .delegate.id,
+            delegate_known: has("delegate"),
             labels: ([.labels.nodes[]?.name | sub("^kind-"; "")] | join(",")),
             last_actor_id: $last_actor.who,
             last_actor_at: $last_actor.at,
@@ -370,7 +372,7 @@ get_linear_connection() (
     jq -sc '.' "$temp_response"
 )
 
-LINEAR_ISSUE_FIELDS='id identifier team { key } previousIdentifiers title url state { name type } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } } createdAt creator { name } labels(first: 10) { nodes { name } }'
+LINEAR_ISSUE_FIELDS='id identifier delegate { id } team { key } previousIdentifiers title url state { name type } project { name } dueDate priority updatedAt cycle { number } history(first: 1) { nodes { createdAt actor { id } } } comments(first: 1) { nodes { createdAt user { id } } } attachments { nodes { url sourceType metadata } } createdAt creator { name } labels(first: 10) { nodes { name } }'
 LINEAR_ISSUE_CHECK='(.id | type == "string" and length > 0) and (.title | type == "string") and (.url | type == "string" and length > 0) and (.state.name | type == "string" and length > 0)'
 
 # Find all teams this user currently covers, including later pages.
@@ -1498,6 +1500,22 @@ PY
     done
 }
 
+# Hide a delegated pending task without losing its notes, and restore only a
+# wait installed by this sync when the delegation is removed.
+sync_opsbot_wait() {
+    local uuid="$1" delegate="$2" row
+    [[ -n "$uuid" && "$uuid" != null ]] || return 0
+    row=$(task "$uuid" export) || return 1
+    row=$(jq -ce 'if length == 1 then .[0] else error("expected one task") end' <<<"$row") || return 1
+    if [[ "$delegate" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
+        if [[ "$(jq -r '.status' <<<"$row")" == pending ]]; then
+            "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" +opsbot_suspended wait:2099-01-01 || return 1
+        fi
+    elif jq -e '(.tags // []) | index("opsbot_suspended") != null' <<<"$row" >/dev/null; then
+        "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" -opsbot_suspended wait: || return 1
+    fi
+}
+
 # Synchronize a single issue with Taskwarrior
 sync_to_taskwarrior() {
     local issue_line="$1"
@@ -1594,6 +1612,17 @@ sync_to_taskwarrior() {
             matches=$(task "linear_issue_id:$previous_id" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end') || { log "Ambiguous former identifier $previous_id"; return 1; }
             if [[ -n "$matches" ]]; then existing_task_uuid="$matches"; break; fi
         done < <(jq -r '.previous_identifiers[]?' <<<"$issue_line")
+    fi
+    if [[ "$(jq -r '.delegate_known // false' <<<"$issue_line")" == true ]]; then
+        local delegate_id
+        delegate_id=$(jq -r '.delegate_id // empty' <<<"$issue_line")
+        if [[ "${triage_dry_run:-false}" != true ]]; then
+            sync_opsbot_wait "$existing_task_uuid" "$delegate_id" || return 1
+        fi
+        if [[ "$delegate_id" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
+            log "Skipping $issue_number: delegated to Ops Bot"
+            return 0
+        fi
     fi
     if [[ "${triage_dry_run:-false}" != true && -n "$existing_task_uuid" && "$existing_task_uuid" != null && -n "$issue_number" ]]; then
         local old_identifier
@@ -2120,6 +2149,13 @@ selected_sync() {
     current_row=$(task "$uuid" export) || return 1
     current_identity=$(jq -ce --arg uuid "$uuid" 'if type == "array" and length == 1 and .[0].uuid == $uuid then .[0] else error("task not found") end | select(.status == "pending" or .status == "waiting") | {uuid,status,linear_issue_id,view_issue,view_key,is_view: ((.tags // []) | index("view") != null)}' <<<"$current_row") || { echo "Selected task is no longer live" >&2; return 1; }
     [[ "$row_identity" == "$current_identity" ]] || { echo "Selected task changed during refresh" >&2; return 1; }
+    if [[ "$(jq -r '.delegate.id // empty' <<<"$issue")" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
+        if ! jq -e '((.tags // []) | index("view")) != null' <<<"$row" >/dev/null; then
+            sync_opsbot_wait "$uuid" 84848f62-ed6d-4081-9c60-669edde86913 || return 1
+        fi
+        log "Skipping $key: delegated to Ops Bot"
+        return 0
+    fi
     state=$(jq -r '.state.name' <<<"$issue")
     assignee=$(jq -r '.assignee.id // empty' <<<"$issue")
     is_triage=$(jq -r '.is_triage' <<<"$normalized")

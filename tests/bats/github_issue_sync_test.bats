@@ -100,6 +100,35 @@ teardown() {
 # ENVIRONMENT VALIDATION TESTS
 # ====================================================
 
+@test "ops bot delegation hides and restores only sync-suspended tasks" {
+    export LINEAR_SYNC_TW="$TEST_DIR/tw"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$TEST_DIR/tw_calls"\n' > "$LINEAR_SYNC_TW"
+    chmod +x "$LINEAR_SYNC_TW"
+    task() { cat "$TEST_DIR/row"; }
+    printf '%s\n' '[{"uuid":"u1","status":"pending","tags":[]}]' > "$TEST_DIR/row"
+    run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
+    [ "$status" -eq 0 ]
+    grep -Fx 'mod u1 +opsbot_suspended wait:2099-01-01' "$TEST_DIR/tw_calls"
+    printf '%s\n' '[{"uuid":"u1","status":"waiting","tags":["opsbot_suspended"]}]' > "$TEST_DIR/row"
+    run sync_opsbot_wait u1 ''
+    [ "$status" -eq 0 ]
+    grep -Fx 'mod u1 -opsbot_suspended wait:' "$TEST_DIR/tw_calls"
+    : > "$TEST_DIR/tw_calls"
+    printf '%s\n' '[{"uuid":"u1","status":"waiting","tags":[]}]' > "$TEST_DIR/row"
+    run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
+    [ "$status" -eq 0 ]
+    [ ! -s "$TEST_DIR/tw_calls" ]
+}
+
+@test "ops bot delegated issue does not create a task" {
+    task() { echo '[]'; }
+    create_and_annotate_task() { echo created > "$TEST_DIR/created"; }
+    run sync_to_taskwarrior '{"id":"x","description":"test","repository":"linear","html_url":"https://linear.app/x","issue_id":"ENGAI-559","project":"ai","status":"Todo","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$TEST_DIR/created" ]
+    [[ "$output" == *'delegated to Ops Bot'* ]]
+}
+
 @test "overlapping linear sync skips without failing" {
     mkdir -p "$XDG_STATE_HOME/taskwarrior-sync"
     exec 8>"$XDG_STATE_HOME/taskwarrior-sync/linear-sync.lock"
