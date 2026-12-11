@@ -3716,23 +3716,10 @@ EOF
 }
 
 @test "sync selects only newly created non-Triage issue IDs for prep" {
-    printf '0' > "$TEST_DIR/task-export-count"
+    use_real_task_in_sandbox
+    printf 'uda.%s.type=string\n' linear_team linear_title linear_requester linear_labels >> "$TASKRC"
+    printf 'uda.%s.type=date\n' new_activity linear_created >> "$TASKRC"
     move_triage_issue_to_todo() { return 1; }
-    get_task_id_by_description() { echo ""; }
-    create_and_annotate_task() { :; }
-    task() {
-        [[ "$*" == *'status:deleted'* ]] && { echo '[]'; return; }
-        [[ "$1" == 'linear_issue_id.any:' ]] && { echo '[]'; return; }
-        # The Triage detail columns read and write the created row by UUID;
-        # only the identity lookups below take part in the count.
-        [[ "$1" == created-uuid ]] && { [[ "$2" == export ]] && printf '[{"uuid":"created-uuid"}]\n'; return; }
-        [[ "$2" == modify ]] && return
-        local count
-        count=$(cat "$TEST_DIR/task-export-count")
-        count=$((count + 1))
-        printf '%s' "$count" > "$TEST_DIR/task-export-count"
-        printf '[{"uuid":"created-uuid"}]\n'
-    }
     local issues='{"id":"triage-id","description":"Triage task","repository":"linear","html_url":"https://linear.app/loft/issue/DEVOPS-100/t","issue_id":"DEVOPS-100","project":"ops","status":"Triage"}
 {"id":"todo-id","description":"Todo task","repository":"linear","html_url":"https://linear.app/loft/issue/DEVOPS-101/t","issue_id":"DEVOPS-101","project":"ops","status":"Todo"}'
 
@@ -5332,6 +5319,46 @@ SH
     fi
 }
 
+@test "bulk sync bounds task reads across feed sizes for active and new issues" {
+    local kind count n issue issues exports gets
+    for kind in active new; do
+        for count in 1 3 10; do
+            use_real_task_in_sandbox
+            export TASKDATA="$TEST_DIR/data-$kind-$count"
+            mkdir -p "$TASKDATA/hooks"
+            printf 'data.location=%s\nuda.linear_issue_id.type=string\nuda.new_activity.type=date\nconfirmation=off\nverbose=nothing\nhooks=on\n' "$TASKDATA" > "$TASKRC"
+            cp tests/fixtures/taskwarrior-hooks/on-modify-fresh-review-mutual-exclusion.py "$TASKDATA/hooks/"
+            issues=''
+            for ((n = 1; n <= count; n++)); do
+                if [[ "$kind" == active ]]; then
+                    task add "issue $n" "linear_issue_id:DEVOPS-$n" +fresh new_activity:2026-01-01T00:00:00Z >/dev/null
+                fi
+                issue=$(jq -nc --arg n "$n" '{id:("f6b427d4-8af5-4241-888a-" + ("000000000000" + $n)[-12:]),issue_id:("DEVOPS-"+$n),description:("issue "+$n),repository:"linear",project:"p",status:"Todo",pr_url:("https://github.com/example/repo/pull/"+$n),updated_at:"2026-02-01T00:00:00Z"}')
+                issues+="$issue"$'\n'
+            done
+            printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$TEST_DIR/task.log"\nexec %q "$@" </dev/null\n' "$REAL_TASK_BIN" > "$TEST_DIR/task"
+            : > "$TEST_DIR/task.log"
+            run sync_issues_to_taskwarrior "$issues"
+            [ "$status" -eq 0 ] || { printf '%s\n' "$output" >&2; false; }
+            exports=$(grep -c ' export' "$TEST_DIR/task.log" || :)
+            gets=$(grep -c '^_get ' "$TEST_DIR/task.log" || :)
+            printf '%s issues=%s exports=%s gets=%s\n' "$kind" "$count" "$exports" "$gets" >&3
+            [ "$exports" -le 7 ]
+            [ "$gets" -eq 0 ]
+            [ "$(task +review -fresh count)" = "$count" ]
+        done
+    done
+}
+
+@test "bulk link stage does not repeat one URL across link kinds" {
+    use_real_task_in_sandbox
+    task add 'linked issue' linear_issue_id:DEVOPS-4 +triaged >/dev/null
+    local issue='{"id":"one","issue_id":"DEVOPS-4","description":"linked issue","repository":"linear","project":"p","status":"Todo","slack_urls":["https://example.com/thread?one=1"],"link_urls":["https://example.com/thread?two=2"]}'
+    run sync_issues_to_taskwarrior "$issue"
+    [ "$status" -eq 0 ]
+    task linear_issue_id:DEVOPS-4 export | jq -e '[.[0].annotations[]?.description | select(contains("example.com/thread"))] | length == 1' >/dev/null
+}
+
 @test "bulk sync marks an issue closable after adding its closed PR" {
     use_real_task_in_sandbox
     task add 'closable issue' linear_issue_id:DEVOPS-4 +triaged >/dev/null
@@ -5389,6 +5416,58 @@ SH
     [ "$(jq length <<<"$output")" -eq 1 ]
     [ "$(jq -r '.[0].uuid' <<<"$output")" = "$original" ]
     [ "$(jq -r '.[0].description' <<<"$output")" = 'second title' ]
+}
+
+@test "bulk sync retains description fallback for an unlinked github task" {
+    use_real_task_in_sandbox
+    task add 'fallback issue' +github +triaged >/dev/null
+    local original
+    original=$(task +github export | jq -r '.[0].uuid')
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"DEVOPS-4","description":"fallback issue","repository":"linear","project":"p","status":"Todo"}'
+    [ "$status" -eq 0 ]
+    [ "$(task status:pending count)" = 1 ]
+    [ "$(task +github export | jq -r '.[0].uuid')" = "$original" ]
+}
+
+@test "bulk uuid identity lookup ignores unlinked github tasks" {
+    use_real_task_in_sandbox
+    task add 'other issue' +github +triaged >/dev/null
+    local other
+    other=$(task +github export | jq -r '.[0].uuid')
+    task "$other" annotate -- 'linear uuid: f6b427d4-8af5-4241-888a-a5c762f75959' >/dev/null
+    run sync_issues_to_taskwarrior '{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-4","description":"new issue","repository":"linear","project":"p","status":"Todo"}'
+    [ "$status" -eq 0 ]
+    [ "$(task status:pending count)" = 2 ]
+    [ "$(task linear_issue_id:DEVOPS-4 count)" = 1 ]
+}
+
+@test "bulk sync skips an existing ops bot delegated issue" {
+    use_real_task_in_sandbox
+    task add 'delegated issue' linear_issue_id:DEVOPS-4 +triaged >/dev/null
+    export LINEAR_SYNC_TW="$TEST_DIR/tw"
+    cat > "$LINEAR_SYNC_TW" <<'SH'
+#!/bin/bash
+shift
+uuid="$1"
+shift
+exec "$REAL_TASK_BIN" rc.confirmation=no "$uuid" modify "$@"
+SH
+    chmod +x "$LINEAR_SYNC_TW"
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"DEVOPS-4","description":"delegated issue","repository":"linear","project":"p","status":"In Review","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'delegated to Ops Bot'* ]]
+    [ "$(task +opsbot_suspended status:waiting count)" = 1 ]
+    [ "$(task +review status:waiting count)" = 0 ]
+}
+
+@test "bulk sync applies the last status when a task appears twice" {
+    use_real_task_in_sandbox
+    task add 'duplicate issue' linear_issue_id:DEVOPS-42 +triaged >/dev/null
+    local issues='{"id":"same","issue_id":"DEVOPS-42","description":"duplicate issue","repository":"linear","project":"p","status":"In Review"}
+{"id":"same","issue_id":"DEVOPS-42","description":"duplicate issue","repository":"linear","project":"p","status":"Todo"}'
+    run sync_issues_to_taskwarrior "$issues"
+    [ "$status" -eq 0 ]
+    [ "$(task linear_issue_id:DEVOPS-42 +review count)" = 0 ]
 }
 
 @test "bulk identity lookup retains Taskwarrior string filter matching" {
@@ -5552,11 +5631,34 @@ fi
 exec "$REAL_TASK_BIN" "$@" </dev/null
 STUB
     chmod +x "$TEST_DIR/task"
-    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"ENGAI-510","description":"locked issue","repository":"linear","project":"p","status":"In Progress"}'
+    run sync_to_taskwarrior '{"id":"one","issue_id":"ENGAI-510","description":"locked issue","repository":"linear","project":"p","status":"In Progress"}'
     [ "$status" -ne 0 ]
     [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
     [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
     [[ "$output" != *'Task already exists for: locked issue'* ]]
+}
+
+
+@test "exhausted stage snapshot identifies affected issues and stops later stages" {
+    use_real_task_in_sandbox
+    task add 'locked issue' linear_issue_id:ENGAI-510 +triaged >/dev/null
+    cat > "$TEST_DIR/task" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *' export '* ]]; then
+    count=0
+    [[ -f "$TEST_DIR/read-count" ]] && count=$(cat "$TEST_DIR/read-count")
+    count=$((count + 1))
+    printf '%s' "$count" > "$TEST_DIR/read-count"
+    if (( count >= 3 )); then echo 'database is locked' >&2; exit 2; fi
+fi
+exec "$REAL_TASK_BIN" "$@" </dev/null
+STUB
+    chmod +x "$TEST_DIR/task"
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"ENGAI-510","description":"locked issue","repository":"linear","project":"p","status":"In Progress"}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'task snapshot after identity failed'* ]]
+    [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
+    [[ "$output" != *'Issue status is Todo/In Progress/Investigating'* ]]
 }
 
 @test "reassignment retains recent ask annotations and records the reason once" {
