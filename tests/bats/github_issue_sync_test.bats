@@ -5274,6 +5274,16 @@ SH
     [ "$(task +review +updated -fresh count)" = "$count" ]
 }
 
+@test "bulk sync marks an issue closable after adding its closed PR" {
+    use_real_task_in_sandbox
+    task add 'closable issue' linear_issue_id:DEVOPS-4 +triaged >/dev/null
+    echo CLOSED > "$TEST_DIR/pr_state"
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"DEVOPS-4","description":"closable issue","repository":"linear","project":"p","status":"Todo","pr_url":"https://github.com/example/repo/pull/4"}'
+    [ "$status" -eq 0 ]
+    [ "$(task linear_issue_id:DEVOPS-4 +issue_ready count)" = 1 ]
+    task linear_issue_id:DEVOPS-4 export | jq -e 'any(.[0].annotations[]?; .description == "https://github.com/example/repo/pull/4")' >/dev/null
+}
+
 @test "bulk sync stops before processing issues when a snapshot fails" {
     task() { [[ "$*" == *'status:deleted'* ]] && return 2; echo '[]'; }
     sync_to_taskwarrior() { echo unexpected > "$TEST_DIR/processed"; }
