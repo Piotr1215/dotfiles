@@ -6,7 +6,7 @@ Inactive timers are stopped. Active timers without a repeating schedule are OK.
 A repeating timer is overdue after twice its cadence, plus its randomized
 delay, since the later of its last trigger and activation. While its service
 is still running the timer cannot fire again, so that is ok until the run
-outlasts twice the cadence or an hour, whichever is longer. Calendar cadence is the largest of five elapse
+outlasts twice the cadence or an hour, whichever is longer. Calendar cadence is the largest of 32 elapse
 gaps per spec; multiple calendar and monotonic cadences use the smallest.
 """
 
@@ -66,19 +66,20 @@ def parse_span(value):
     return sum(float(m.group(1)) * units[m.group(2)] for m in matches)
 
 
-# Cache a fixed Friday sample so five weekdays include the weekend gap.
+# Include overnight gaps in daytime hourly schedules as well as weekday gaps.
 def calendar_interval(spec, cache):
-    if spec not in cache:
+    cache_key = f'32-elapses:{spec}'
+    if cache_key not in cache:
         env = dict(os.environ, TZ='UTC')
-        output = subprocess.run(['systemd-analyze', 'calendar', '--iterations=5',
+        output = subprocess.run(['systemd-analyze', 'calendar', '--iterations=32',
                                  '--base-time=2024-01-05 00:00:00 UTC', spec],
                                 check=True, capture_output=True, text=True, env=env).stdout
         dates = re.findall(r'(?:Next elapse|Iteration #\d+):\s+\w+ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)', output)
         times = [datetime.strptime(s, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc) for s in dates]
         if len(times) < 2:
             raise ValueError(f'cannot determine calendar interval: {spec}')
-        cache[spec] = max((b - a).total_seconds() for a, b in zip(times, times[1:]))
-    return cache[spec]
+        cache[cache_key] = max((b - a).total_seconds() for a, b in zip(times, times[1:]))
+    return cache[cache_key]
 
 
 # Find all recurring calendar and unit-relative monotonic schedules.

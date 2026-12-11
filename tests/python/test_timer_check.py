@@ -75,6 +75,13 @@ class TimerRules(unittest.TestCase):
     def test_calendar_weekday_largest_gap(self):
         self.assertEqual(timer_check.calendar_interval('Mon..Fri 18:00', {}), 72 * 3600)
 
+    def test_calendar_daytime_window_ignores_stale_short_cache(self):
+        schedule = '*-*-* 09..21:40:00'
+        cache = {schedule: 3600}
+        self.assertEqual(timer_check.calendar_interval(schedule, cache), 12 * 3600)
+        properties = prop(monotonic='OnBootUSec=1min', calendars=[schedule], activated=NOW - 86400)
+        self.assertEqual(timer_check.verdict(timer(NOW - 3 * 3600), properties, cache, NOW)[0], 'ok')
+
     def test_several_calendar_and_mixed_choose_smallest(self):
         properties = prop(monotonic='OnUnitInactiveUSec=30min', calendars=['daily', 'hourly'])
         with mock.patch.object(timer_check, 'calendar_interval', side_effect=[86400, 3600]):
@@ -131,7 +138,7 @@ class TimerCLI(unittest.TestCase):
             result = self.run_check()
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(log.read_text().splitlines()), 1)
-        self.assertEqual(json.loads((self.root / 'state/.timer-intervals.json').read_text())['Mon..Fri 18:00'], 259200)
+        self.assertEqual(json.loads((self.root / 'state/.timer-intervals.json').read_text())['32-elapses:Mon..Fri 18:00'], 259200)
 
     def test_systemctl_uses_user_runtime_without_session_environment(self):
         calls = []
