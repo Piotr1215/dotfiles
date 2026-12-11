@@ -5284,6 +5284,22 @@ SH
     task linear_issue_id:DEVOPS-4 export | jq -e 'any(.[0].annotations[]?; .description == "https://github.com/example/repo/pull/4")' >/dev/null
 }
 
+@test "bulk sync creates new issues with PR annotations and hook changes" {
+    use_real_task_in_sandbox
+    mkdir -p "$TASKDATA/hooks"
+    cp tests/fixtures/taskwarrior-hooks/on-modify-fresh-review-mutual-exclusion.py "$TASKDATA/hooks/"
+    printf 'hooks=on\n' >> "$TASKRC"
+    local issues='{"id":"f6b427d4-8af5-4241-888a-a5c762f75951","issue_id":"DEVOPS-51","description":"new issue one","repository":"linear","project":"p","status":"Todo","pr_url":"https://github.com/example/repo/pull/51"}
+{"id":"f6b427d4-8af5-4241-888a-a5c762f75952","issue_id":"DEVOPS-52","description":"new issue two","repository":"linear","project":"p","status":"Todo","pr_url":"https://github.com/example/repo/pull/52"}'
+    run sync_issues_to_taskwarrior "$issues"
+    [ "$status" -eq 0 ]
+    [ "$(task +review -fresh count)" = 2 ]
+    task 'linear_issue_id.any:' export | jq -e 'length == 2 and all(.[]; any(.annotations[]?; .description | startswith("linear uuid: ")) and any(.annotations[]?; .description | contains("github.com/example/repo/pull/")))' >/dev/null
+    run sync_issues_to_taskwarrior "$issues"
+    [ "$status" -eq 0 ]
+    [ "$(task 'linear_issue_id.any:' count)" = 2 ]
+}
+
 @test "bulk sync stops before processing issues when a snapshot fails" {
     task() { [[ "$*" == *'status:deleted'* ]] && return 2; echo '[]'; }
     sync_to_taskwarrior() { echo unexpected > "$TEST_DIR/processed"; }
