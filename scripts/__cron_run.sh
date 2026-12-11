@@ -174,13 +174,9 @@ run_taskwarrior_recurrence_primary() {
         nudge_state="${CRON_ERROR_NUDGE_STATE:-$HOME/.claude/data/cron-error-nudged.json}"
         started=$(date +%s)
         code=0
-        output=$("$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count 2>&1 >/dev/null) || code=$?
-        if [ "$code" -ne 0 ] && [[ "$output" == *'database is locked'* ]]; then
-            wlog WARN "recurrence expansion database is locked: retrying once"
-            sleep 1
-            code=0
-            output=$("$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count 2>&1 >/dev/null) || code=$?
-        fi
+        # shellcheck source=/dev/null
+        source "${TASK_RETRY_LIB:-$HOME/.claude/scripts/__task_read_retry.sh}"
+        output=$(task_retry_command "$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count 2>&1 >/dev/null) || code=$?
         if [ "$code" -ne 0 ]; then
             output="${output//$'\n'/; }"
             output="${output:-task exited non-zero}"

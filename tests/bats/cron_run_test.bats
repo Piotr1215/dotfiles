@@ -21,23 +21,25 @@ setup() {
   LOG="${CRON_STATE_DIR}/job.log"
 }
 
-@test "a locked recurrence retries once and a successful retry stays clean" {
+@test "a locked recurrence retries until it succeeds" {
   export TASKWARRIOR_BIN="$BIN/task" TASK_CALLS="$WORK/task-calls"
   cat >"$TASKWARRIOR_BIN" <<'EOF'
 #!/usr/bin/env bash
 echo call >>"$TASK_CALLS"
-if [ "$(wc -l <"$TASK_CALLS")" -eq 1 ]; then
+if [ "$(wc -l <"$TASK_CALLS")" -lt 3 ]; then
   echo 'database is locked' >&2
   exit 7
 fi
 EOF
   chmod +x "$TASKWARRIOR_BIN"
+  printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
+  chmod +x "$BIN/sleep"
+  export PATH="$BIN:$PATH"
   run "$CRON_RUN" job -- /bin/true
   [ "$status" -eq 0 ]
-  [ "$(wc -l <"$TASK_CALLS")" -eq 2 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 3 ]
   [ "$(state_of)" = no-hit ]
   [ ! -e "$CRON_STATE_DIR/taskwarrior-recurrence.json" ]
-  grep -q 'retrying once' "$LOG"
 }
 
 @test "a failed recurrence is retained for the watcher without changing the job" {
@@ -49,9 +51,12 @@ echo 'database is locked' >&2
 exit 7
 EOF
   chmod +x "$TASKWARRIOR_BIN"
+  printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
+  chmod +x "$BIN/sleep"
+  export PATH="$BIN:$PATH"
   run "$CRON_RUN" job -- /bin/true
   [ "$status" -eq 0 ]
-  [ "$(wc -l <"$TASK_CALLS")" -eq 2 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 7 ]
   [ "$(state_of)" = no-hit ]
   jq -e '.job == "taskwarrior-recurrence" and .state == "error" and .exit_code == 7 and .message == "database is locked"' "$CRON_STATE_DIR/taskwarrior-recurrence.json"
   TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
