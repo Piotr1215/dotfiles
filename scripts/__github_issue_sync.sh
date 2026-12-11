@@ -1574,12 +1574,19 @@ sync_to_taskwarrior() {
     if [[ -n "${SELECTED_NATIVE_UUID:-}" ]]; then
         existing_task_uuid="$SELECTED_NATIVE_UUID"
     elif [[ "${SELECTED_SYNC:-0}" != 1 && -n "$issue_number" ]]; then
-        existing_task_uuid=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r '.[0].uuid' 2>/dev/null || echo "")
+        if [[ -v sync_live_snapshot ]]; then
+            # Taskwarrior's unmodified string filter is a substring match.
+            existing_task_uuid=$(jq -r --arg id "$issue_number" '[.[] | select((.linear_issue_id // "") | contains($id))][0].uuid // empty' <<<"$sync_live_snapshot") || return 1
+        else
+            existing_task_uuid=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r '.[0].uuid' 2>/dev/null || echo "")
+        fi
     fi
 
     if [[ "${SELECTED_SYNC:-0}" != 1 && "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
         local uuid_export uuid_status
-        if uuid_export=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export); then
+        if [[ -v sync_live_snapshot ]]; then
+            uuid_export="$sync_live_snapshot"
+        elif uuid_export=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export); then
             :
         else
             uuid_status=$?
@@ -1609,7 +1616,11 @@ sync_to_taskwarrior() {
     if [[ ( -z "$existing_task_uuid" || "$existing_task_uuid" == null ) && "${SELECTED_SYNC:-0}" != 1 ]]; then
         while IFS= read -r previous_id; do
             [[ -n "$previous_id" ]] || continue
-            matches=$(task "linear_issue_id:$previous_id" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end') || { log "Ambiguous former identifier $previous_id"; return 1; }
+            if [[ -v sync_live_snapshot ]]; then
+                matches=$(jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end' <<<"$sync_live_snapshot") || { log "Ambiguous former identifier $previous_id"; return 1; }
+            else
+                matches=$(task "linear_issue_id:$previous_id" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r --arg id "$previous_id" '[.[] | select(.linear_issue_id == $id) | .uuid] | if length > 1 then error("duplicate former identifier") else .[0] // empty end') || { log "Ambiguous former identifier $previous_id"; return 1; }
+            fi
             if [[ -n "$matches" ]]; then existing_task_uuid="$matches"; break; fi
         done < <(jq -r '.previous_identifiers[]?' <<<"$issue_line")
     fi
@@ -1628,7 +1639,10 @@ sync_to_taskwarrior() {
         local old_identifier
         old_identifier=$(task _get "$existing_task_uuid".linear_issue_id 2>/dev/null || true)
         if [[ -n "$old_identifier" && "$old_identifier" != "$issue_number" ]] && { [[ -n "${uuid_match:-}" && "$uuid_match" == "$existing_task_uuid" ]] || jq -e --arg id "$old_identifier" '(.previous_identifiers // []) | index($id) != null' <<<"$issue_line" >/dev/null; }; then
-            task rc.confirmation=no modify "$existing_task_uuid" "linear_issue_id:$issue_number"
+            task rc.confirmation=no modify "$existing_task_uuid" "linear_issue_id:$issue_number" || return
+            if [[ -v sync_live_snapshot ]]; then
+                sync_live_snapshot=$(jq -c --arg uuid "$existing_task_uuid" --arg id "$issue_number" 'map(if .uuid == $uuid then .linear_issue_id = $id else . end)' <<<"$sync_live_snapshot") || return 1
+            fi
         fi
     fi
 
@@ -1636,7 +1650,9 @@ sync_to_taskwarrior() {
     # even when the issue was moved to another Linear team.
     if [[ ( -z "$existing_task_uuid" || "$existing_task_uuid" == null ) && "${SELECTED_SYNC:-0}" != 1 ]]; then
         local deleted_export deleted_match
-        if ! deleted_export=$(task 'linear_issue_id.any:' status:deleted export); then
+        if [[ -v sync_deleted_snapshot ]]; then
+            deleted_export="$sync_deleted_snapshot"
+        elif ! deleted_export=$(task 'linear_issue_id.any:' status:deleted export); then
             log "Task deleted-row export failed for $issue_number"
             return 1
         fi
@@ -1697,10 +1713,19 @@ sync_to_taskwarrior() {
         log "No valid existing task found - creating new task"
         create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title" "$is_triage" "$team" || return
         if [[ -n "$issue_number" ]]; then
-            local created_task_uuid
-            created_task_uuid=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null | jq -r '.[0].uuid // empty' 2>/dev/null)
+            local created_task_uuid created_export added_marker=""
+            created_export=$(task "linear_issue_id:$issue_number" "${TASK_LIVE_FILTER[@]}" export 2>/dev/null)
+            created_task_uuid=$(jq -r '.[0].uuid // empty' <<<"$created_export" 2>/dev/null)
             if [[ -n "$created_task_uuid" && "$created_task_uuid" != "null" ]]; then
-                if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then annotate_task "$created_task_uuid" "$uuid_marker"; fi
+                if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+                    annotate_task "$created_task_uuid" "$uuid_marker" || return
+                    added_marker="$uuid_marker"
+                fi
+                if [[ -v sync_live_snapshot ]]; then
+                    sync_live_snapshot=$(jq -c --argjson rows "$created_export" --arg marker "$added_marker" '
+                        . + [$rows[0] | if $marker != "" then .annotations = ((.annotations // []) + [{description:$marker}]) else . end]
+                    ' <<<"$sync_live_snapshot") || return 1
+                fi
                 if [[ "$is_triage" == true ]]; then
                     update_linear_triage_details "$created_task_uuid" "$issue_line" "$(sanitize_description "$full_title")" || return
                     log "TRIAGE ADDED $team $issue_number"
@@ -1723,7 +1748,10 @@ sync_to_taskwarrior() {
             annotate_task "$task_uuid" "linear-title: $full_title"
         fi
         if [[ "$issue_id" =~ ^[0-9a-fA-F-]{36}$ ]] && ! jq -e --arg marker "$uuid_marker" 'any(.[0].annotations[]?; .description == $marker)' <<<"$task_json" >/dev/null; then
-            annotate_task "$task_uuid" "$uuid_marker"
+            annotate_task "$task_uuid" "$uuid_marker" || return
+            if [[ -v sync_live_snapshot ]]; then
+                sync_live_snapshot=$(jq -c --arg uuid "$task_uuid" --arg marker "$uuid_marker" 'map(if .uuid == $uuid then .annotations = ((.annotations // []) + [{description:$marker}]) else . end)' <<<"$sync_live_snapshot") || return 1
+            fi
         fi
         if [[ -n "$task_json" ]]; then
             local has_fresh=$(echo "$task_json" | jq -r '.[0].tags | if . then contains(["fresh"]) else false end')
@@ -1819,7 +1847,7 @@ sync_to_taskwarrior() {
             # side and skew by the local offset, re-flagging every issue every
             # run. Export renders it as explicit-UTC basic-ISO (YYYYMMDDTHHMMSSZ),
             # which ts_to_epoch normalizes to a UTC epoch.
-            stored_activity=$(task "$task_uuid" export 2>/dev/null | jq -r '.[0].new_activity // empty')
+            stored_activity=$(jq -r '.[0].new_activity // empty' <<<"$task_json")
             if [[ -z "$stored_activity" || "$stored_activity" == "null" ]]; then
                 log "No new_activity watermark yet, seeding silently to $issue_updated_at (no +updated)"
                 task rc.confirmation=no modify "$task_uuid" new_activity:"$issue_updated_at"
@@ -1911,6 +1939,11 @@ sync_issues_to_taskwarrior() {
     local sync_status=0
     SYNC_NEW_ISSUE_IDS=()
     SYNC_FAILED_ISSUE_IDS=()
+    local sync_live_snapshot sync_deleted_snapshot
+    sync_live_snapshot=$(task 'linear_issue_id.any:' "${TASK_LIVE_FILTER[@]}" export) || { log "ERROR: live task snapshot failed"; return 1; }
+    sync_deleted_snapshot=$(task 'linear_issue_id.any:' status:deleted export) || { log "ERROR: deleted task snapshot failed"; return 1; }
+    jq -e 'type == "array"' <<<"$sync_live_snapshot" >/dev/null || { log "ERROR: invalid live task snapshot"; return 1; }
+    jq -e 'type == "array"' <<<"$sync_deleted_snapshot" >/dev/null || { log "ERROR: invalid deleted task snapshot"; return 1; }
     while IFS= read -r line; do
         SYNC_FAILURE_REASON=""
         if sync_to_taskwarrior "$line"; then

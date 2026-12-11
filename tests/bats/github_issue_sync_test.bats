@@ -1956,6 +1956,27 @@ EOF
 # ISSUE-UPDATE RE-SURFACING TESTS (new_activity watermark)
 # ====================================================
 
+@test "activity watermark reuses the issue's existing task export" {
+    use_real_task_in_sandbox
+    printf 'uda.new_activity.type=date\n' >> "$TASKRC"
+    task add 'watermark' linear_issue_id:DEVOPS-200 +triaged new_activity:2026-06-26T05:46:13Z >/dev/null
+    local uuid real_task issue without_count with_count
+    uuid=$(task linear_issue_id:DEVOPS-200 export | jq -r '.[0].uuid')
+    real_task="$REAL_TASK_BIN"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$TEST_DIR/task.log"\nexec %q "$@" </dev/null\n' "$real_task" > "$TEST_DIR/task"
+    issue='{"id":"abc","description":"watermark","repository":"linear","issue_id":"DEVOPS-200","project":"p","status":"In Progress"}'
+    : > "$TEST_DIR/task.log"
+    run sync_to_taskwarrior "$issue"
+    [ "$status" -eq 0 ]
+    without_count=$(grep -c "$uuid export" "$TEST_DIR/task.log")
+    : > "$TEST_DIR/task.log"
+    issue=$(jq -c '.updated_at = "2026-06-26T05:46:13Z"' <<<"$issue")
+    run sync_to_taskwarrior "$issue"
+    [ "$status" -eq 0 ]
+    with_count=$(grep -c "$uuid export" "$TEST_DIR/task.log")
+    [ "$with_count" -eq "$without_count" ]
+}
+
 @test "sync_to_taskwarrior adds +updated when Linear updatedAt is newer and task not fresh" {
     # Carries no last_actor_id, so this also pins the unknown-actor case: when
     # Linear tells us nothing about who moved the issue, the nudge still fires.
@@ -3650,6 +3671,7 @@ EOF
     create_and_annotate_task() { :; }
     task() {
         [[ "$*" == *'status:deleted'* ]] && { echo '[]'; return; }
+        [[ "$1" == 'linear_issue_id.any:' ]] && { echo '[]'; return; }
         # The Triage detail columns read and write the created row by UUID;
         # only the identity lookups below take part in the count.
         [[ "$1" == created-uuid ]] && { [[ "$2" == export ]] && printf '[{"uuid":"created-uuid"}]\n'; return; }
@@ -3658,11 +3680,7 @@ EOF
         count=$(cat "$TEST_DIR/task-export-count")
         count=$((count + 1))
         printf '%s' "$count" > "$TEST_DIR/task-export-count"
-        if [[ "$count" == 2 || "$count" -ge 4 ]]; then
-            printf '[{"uuid":"created-uuid"}]\n'
-        else
-            printf '[]\n'
-        fi
+        printf '[{"uuid":"created-uuid"}]\n'
     }
     local issues='{"id":"triage-id","description":"Triage task","repository":"linear","html_url":"https://linear.app/loft/issue/DEVOPS-100/t","issue_id":"DEVOPS-100","project":"ops","status":"Triage"}
 {"id":"todo-id","description":"Todo task","repository":"linear","html_url":"https://linear.app/loft/issue/DEVOPS-101/t","issue_id":"DEVOPS-101","project":"ops","status":"Todo"}'
@@ -3761,6 +3779,7 @@ EOF
 
 @test "sync reports an earlier issue failure even when the last issue succeeds" {
     printf '0' > "$TEST_DIR/sync-count"
+    task() { echo '[]'; }
     sync_to_taskwarrior() {
         local count
         count=$(cat "$TEST_DIR/sync-count")
@@ -5125,6 +5144,7 @@ SH
 
 @test "sync failure reports the issue and returns failure" {
     export HOME="$TEST_DIR"
+    task() { echo '[]'; }
     get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-2079"}'; }
     find_and_clean_reassigned_tasks() { :; }
     compare_and_clean_tasks() { :; }
@@ -5215,6 +5235,62 @@ SH
     [ "$(grep -c 'WARN: Skipping deleted task for DEVOPS-42' <<<"$output")" -eq 1 ]
     [ "$(task linear_issue_id:DEVOPS-42 status:pending count)" = 0 ]
     [ "$(task linear_issue_id:DEVOPS-43 status:pending count)" = 1 ]
+}
+
+@test "bulk sync reads live and deleted identities once for multiple deleted issues" {
+    task() {
+        printf 'call\n' >> "$TEST_DIR/exports"
+        if [[ "$*" == *'status:deleted'* ]]; then
+            echo '[{"uuid":"deleted-a","linear_issue_id":"OLD-42"},{"uuid":"deleted-b","linear_issue_id":"DEVOPS-43"}]'
+        else
+            echo '[]'
+        fi
+    }
+    create_and_annotate_task() { echo unexpected > "$TEST_DIR/created"; }
+    local issues='{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","previous_identifiers":["OLD-42"],"description":"first","status":"Todo"}
+{"id":"f6b427d4-8af5-4241-888a-a5c762f75950","issue_id":"DEVOPS-43","description":"second","status":"Todo"}'
+    run sync_issues_to_taskwarrior "$issues"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Skipping deleted task for DEVOPS-42'* ]]
+    [[ "$output" == *'Skipping deleted task for DEVOPS-43'* ]]
+    [ "$(wc -l < "$TEST_DIR/exports")" -eq 2 ] || { cat "$TEST_DIR/exports" >&2; false; }
+    [ ! -e "$TEST_DIR/created" ]
+}
+
+@test "bulk sync stops before processing issues when a snapshot fails" {
+    task() { [[ "$*" == *'status:deleted'* ]] && return 2; echo '[]'; }
+    sync_to_taskwarrior() { echo unexpected > "$TEST_DIR/processed"; }
+    run sync_issues_to_taskwarrior '{"issue_id":"DEVOPS-42"}'
+    [ "$status" -ne 0 ]
+    [ ! -e "$TEST_DIR/processed" ]
+}
+
+@test "bulk sync carries a moved task identity forward within the feed" {
+    use_real_task_in_sandbox
+    task add 'old title' linear_issue_id:OLD-42 +triaged >/dev/null
+    local original issues
+    original=$(task linear_issue_id:OLD-42 export | jq -r '.[0].uuid')
+    issues='{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","previous_identifiers":["OLD-42"],"description":"first title","repository":"linear","project":"p","status":"In Progress"}
+{"id":"f6b427d4-8af5-4241-888a-a5c762f75959","issue_id":"DEVOPS-42","description":"second title","repository":"linear","project":"p","status":"In Progress"}'
+    run sync_issues_to_taskwarrior "$issues"
+    [ "$status" -eq 0 ]
+    run task linear_issue_id:DEVOPS-42 export
+    [ "$(jq length <<<"$output")" -eq 1 ]
+    [ "$(jq -r '.[0].uuid' <<<"$output")" = "$original" ]
+    [ "$(jq -r '.[0].description' <<<"$output")" = 'second title' ]
+}
+
+@test "bulk identity lookup retains Taskwarrior string filter matching" {
+    use_real_task_in_sandbox
+    task add 'existing' linear_issue_id:DEVOPS-420 +triaged >/dev/null
+    local original issue
+    original=$(task linear_issue_id:DEVOPS-42 export | jq -r '.[0].uuid')
+    [ -n "$original" ]
+    issue='{"id":"not-a-uuid","issue_id":"DEVOPS-42","description":"existing","repository":"linear","project":"p","status":"In Progress"}'
+    run sync_issues_to_taskwarrior "$issue"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"UUID: $original"* ]]
+    [ "$(task linear_issue_id:DEVOPS-42 export | jq length)" -eq 1 ]
 }
 
 @test "deleted former identifier prevents recreation after a Linear move" {
