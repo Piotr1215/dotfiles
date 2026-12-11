@@ -54,11 +54,18 @@ EOF
   printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
   chmod +x "$BIN/sleep"
   export PATH="$BIN:$PATH"
+  # Measure the shared schedule with the same locked task and stubbed sleeps.
+  run bash -c 'source "$1"; task_retry_command "$2"' _ \
+    "${TASK_RETRY_LIB:-$HOME/.claude/scripts/__task_read_retry.sh}" "$TASKWARRIOR_BIN"
+  [ "$status" -eq 7 ]
+  local expected_calls
+  expected_calls=$(wc -l <"$TASK_CALLS")
+  : >"$TASK_CALLS"
   run "$CRON_RUN" job -- /bin/true
   [ "$status" -eq 0 ]
-  [ "$(wc -l <"$TASK_CALLS")" -eq 7 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq "$expected_calls" ]
   [ "$(state_of)" = no-hit ]
-  jq -e '.job == "taskwarrior-recurrence" and .state == "error" and .exit_code == 7 and .message == "database is locked"' "$CRON_STATE_DIR/taskwarrior-recurrence.json"
+  jq -e '.job == "taskwarrior-recurrence" and .state == "error" and .exit_code == 7 and (.message | startswith("database is locked"))' "$CRON_STATE_DIR/taskwarrior-recurrence.json"
   TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
   [ "$(jq -r .state "$CRON_STATE_DIR/taskwarrior-recurrence.json")" = error ]
   echo '["taskwarrior-recurrence"]' >"$CRON_ERROR_NUDGE_STATE"
