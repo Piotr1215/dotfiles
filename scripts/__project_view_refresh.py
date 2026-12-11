@@ -32,7 +32,6 @@ PROJECT_VIEW_LINEAR_URL, PROJECT_VIEW_STATE (~/.local/state/project-view).
 import argparse
 import json
 import os
-import random
 import re
 import shlex
 import subprocess
@@ -642,24 +641,29 @@ def read_attached_prs(refs):
     return prs, unavailable
 
 
-TASK_LOCK_RETRIES = 5
+def task_run(args, **kwargs):
+    """Match the shared Taskwarrior lock retry, preserving input on each attempt."""
+    start = time.monotonic()
+    for delay in (1, 2, 4, 8, 16, 32, 64, 53, 0):
+        result = subprocess.run(args, timeout=240, **kwargs)
+        if result.returncode == 0:
+            return result
+        locked = "database is locked" in result.stderr.lower()
+        remaining = 180 - (time.monotonic() - start)
+        if not locked or delay == 0 or remaining <= 0:
+            if locked:
+                result.stderr += "\nTaskwarrior database is locked after the 180 second retry window.\n"
+            return result
+        time.sleep(min(delay, remaining))
 
 
 def task_json(*args):
-    """Export tasks through Taskwarrior with no context and no hooks.
-
-    A concurrent Taskwarrior writer holds the SQLite lock for moments; on 6 Dec
-    one such moment failed project-page.service outright ("database is locked").
-    Retry only that error, with jitter, as __github_issue_sync.sh does."""
-    for attempt in range(TASK_LOCK_RETRIES + 1):
-        result = subprocess.run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off", "rc.verbose=nothing",
+    """Export tasks through Taskwarrior with no context and no hooks."""
+    result = task_run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off", "rc.verbose=nothing",
                                  "rc.confirmation=off", *args, "export"],
-                                capture_output=True, text=True, timeout=60, check=False)
-        if result.returncode == 0:
-            return json.loads(result.stdout or "[]")
-        if attempt == TASK_LOCK_RETRIES or "database is locked" not in result.stderr.lower():
-            break
-        time.sleep(0.1 + random.random() * 0.2 * (attempt + 1))
+                                capture_output=True, text=True, check=False)
+    if result.returncode == 0:
+        return json.loads(result.stdout or "[]")
     raise RuntimeError(f"task export failed: {result.stderr.strip()}")
 
 
@@ -974,7 +978,7 @@ def apply_associations(intents):
             result["skipped"] += 1
             continue
         expected = intent["expected"]
-        reply = subprocess.run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off",
+        reply = task_run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off",
                                 "rc.confirmation=off", "rc.bulk=0", "rc.verbose=nothing",
                                 "uuid:" + intent["uuid"], "status:pending", "+piotr", "-view",
                                 "project.is:" + expected["project"],
@@ -982,7 +986,7 @@ def apply_associations(intents):
                                 "description.is:" + expected["description"],
                                 "view_project.is:" + expected["view_project"],
                                 "modify", "view_project:" + intent["view_project"]],
-                               capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+                               capture_output=True, text=True, encoding="utf-8", check=False)
         if reply.returncode == 0:
             result["changed"] += 1
         elif reply.returncode == 1 and not reply.stdout.strip() and not reply.stderr.strip():
@@ -1011,13 +1015,13 @@ def apply_statuses(intents):
     for uid, ident, old, state in intents:
         if str(uuid.UUID(uid)) != uid.lower():
             raise ValueError("status UUID must be canonical")
-        result = subprocess.run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off",
+        result = task_run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off",
                                  "rc.confirmation=off", "rc.bulk=0", "rc.verbose=nothing",
                                  "uuid:" + uid, "status:pending", "linear_issue_id.is:" + ident,
                                  "linear_status.is:" + old, "modify", "linear_status:" + state,
                                  *(["+backlog", "-next", "-hold"] if state == "Backlog" else
                                    ["-backlog"] if state in ("Todo", "In Progress", "Investigating", "In Review") else [])],
-                                capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+                                capture_output=True, text=True, encoding="utf-8", check=False)
         if result.returncode and not (result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip()):
             raise RuntimeError(f"task status modify failed: {result.stderr.strip()}")
 
@@ -1215,10 +1219,10 @@ def apply(payload):
     """Write one UTF-8 task import without surrogate escapes, hooks off."""
     if not payload:
         return
-    result = subprocess.run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off", "rc.verbose=nothing",
+    result = task_run([*TASK_CMD, *TASK_UDA, "rc.context=none", "rc.hooks=off", "rc.verbose=nothing",
                              "rc.confirmation=off", "import", "-"],
                             input=json.dumps(payload, ensure_ascii=False), capture_output=True,
-                            text=True, encoding="utf-8", timeout=60, check=False)
+                            text=True, encoding="utf-8", check=False)
     if result.returncode != 0:
         raise RuntimeError(f"task import failed: {result.stderr.strip()}")
 

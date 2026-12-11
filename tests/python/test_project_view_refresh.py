@@ -129,9 +129,19 @@ class LinearStatusTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         with mock.patch.object(pv.subprocess, "run", return_value=locked) as run, \
                 mock.patch.object(pv.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "database is locked"):
+            with self.assertRaisesRegex(RuntimeError, "180 second retry window"):
                 pv.task_json("status:pending")
-        self.assertEqual(run.call_count, pv.TASK_LOCK_RETRIES + 1)
+        self.assertEqual(run.call_count, 9)
+
+    def test_import_retries_with_same_input(self):
+        locked = subprocess.CompletedProcess([], 1, "", "database is locked")
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(pv.subprocess, "run", side_effect=[locked, done]) as run, \
+                mock.patch.object(pv.time, "sleep"):
+            pv.apply([{"uuid": "example"}])
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].kwargs["input"], run.call_args_list[1].kwargs["input"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 240)
 
     def test_exact_linear_ids_are_fetched_for_regular_tasks(self):
         self.assertEqual(pv.referenced_identifiers([{"linear_issue_id": "DEVOPS-1688", "tags": ["work"]}]), {"DEVOPS-1688"})

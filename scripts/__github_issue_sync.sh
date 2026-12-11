@@ -19,6 +19,7 @@
 
 # shellcheck disable=SC2155,SC1091,SC2016
 source "$(dirname "${BASH_SOURCE[0]}")/__lib_taskwarrior_interop.sh"
+source "$HOME/.claude/scripts/__task_read_retry.sh"
 
 set -eo pipefail
 
@@ -34,29 +35,7 @@ IFS=$'\n\t'
 TASK_LIVE_FILTER=( '(status:pending or status:waiting)' )
 
 # Retry transient database contention while preserving the final command output.
-task_with_retry() (
-    local dir status attempt
-    dir=$(mktemp -d) || return 1
-    trap 'rm -rf "$dir"' EXIT
-    for attempt in 0 1 2 3 4 5; do
-        if command task "$@" >"$dir/out" 2>"$dir/err"; then
-            cat "$dir/out"
-            cat "$dir/err" >&2
-            return 0
-        else
-            status=$?
-        fi
-        if (( attempt == 5 )) || ! grep -Eqi 'database is locked|SQLITE_BUSY' "$dir/err"; then
-            cat "$dir/out"
-            cat "$dir/err" >&2
-            if (( attempt == 5 )) && grep -Eqi 'database is locked|SQLITE_BUSY' "$dir/err"; then
-                printf 'WARNING: Taskwarrior is locked for %s; retry the sync after other Taskwarrior commands finish.\n' "${issue_number:-the sync}" >&2
-            fi
-            return "$status"
-        fi
-        sleep "0.$((100 + RANDOM % 200))"
-    done
-)
+task_with_retry() { task_retry_command task "$@"; }
 
 # Run task with the active context disabled, so a context such as `work` cannot
 # hide a task from a lookup or a uuid-addressed update. rc.context=none goes at

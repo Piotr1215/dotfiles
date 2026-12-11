@@ -5519,6 +5519,7 @@ SH
 }
 
 @test "task retries locked database and preserves final failure" {
+    sleep() { :; }
     cat > "$TEST_DIR/task" <<'STUB'
 #!/usr/bin/env bash
 n=$(cat "$TEST_DIR/count" 2>/dev/null || echo 0)
@@ -5536,16 +5537,17 @@ STUB
     rm "$TEST_DIR/count"
     export LOCK_MESSAGE=SQLITE_BUSY
     run task _get test-uuid.description
-    [ "$status" -eq 0 ]
-    [ "$output" = success ]
-    [ "$(cat "$TEST_DIR/count")" -eq 3 ]
+    [ "$status" -eq 2 ]
+    [[ "$output" == *SQLITE_BUSY* ]]
+    [ "$(cat "$TEST_DIR/count")" -eq 1 ]
     rm "$TEST_DIR/count"
     unset LOCK_MESSAGE
     export LOCK_FAILURES=9
     run task export
     [ "$status" -eq 2 ]
     [[ "$output" == *'database is locked'* ]]
-    [ "$(cat "$TEST_DIR/count")" -eq 6 ]
+    [[ "$output" == *'180 second retry window'* ]]
+    [ "$(cat "$TEST_DIR/count")" -eq 9 ]
     rm "$TEST_DIR/count"
     export LOCK_FAILURES=0 OTHER_FAILURE=1
     run task export
@@ -5554,7 +5556,7 @@ STUB
     [ "$(cat "$TEST_DIR/count")" -eq 1 ]
 }
 
-@test "locked issue read reports the issue and how to retry" {
+@test "sqlite busy issue read fails without retry" {
     cat > "$TEST_DIR/task" <<'STUB'
 #!/usr/bin/env bash
 echo 'SQLITE_BUSY' >&2
@@ -5564,11 +5566,10 @@ STUB
     local issue_number=ENGAI-510
     run sync_opsbot_wait 12345678-1234-1234-1234-123456789abc other
     [ "$status" -ne 0 ]
-    [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
-    [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
+    [[ "$output" == *'SQLITE_BUSY'* ]]
     run task_get_optional 12345678-1234-1234-1234-123456789abc.cycle
     [ "$status" -ne 0 ]
-    [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
+    [[ "$output" == *'SQLITE_BUSY'* ]]
 }
 
 @test "optional task read does not mix stderr into its value" {
@@ -5606,7 +5607,7 @@ if [[ "$*" == *' export'* ]]; then
     n=$(cat "$TEST_DIR/lock-count" 2>/dev/null || echo 0)
     if (( n < 2 )); then
         echo $((n + 1)) > "$TEST_DIR/lock-count"
-        echo 'SQLITE_BUSY' >&2
+        echo 'database is locked' >&2
         exit 2
     fi
 fi
@@ -5633,8 +5634,7 @@ STUB
     chmod +x "$TEST_DIR/task"
     run sync_to_taskwarrior '{"id":"one","issue_id":"ENGAI-510","description":"locked issue","repository":"linear","project":"p","status":"In Progress"}'
     [ "$status" -ne 0 ]
-    [[ "$output" == *'Taskwarrior is locked for ENGAI-510'* ]]
-    [[ "$output" == *'retry the sync after other Taskwarrior commands finish'* ]]
+    [[ "$output" == *'180 second retry window'* ]]
     [[ "$output" != *'Task already exists for: locked issue'* ]]
 }
 
