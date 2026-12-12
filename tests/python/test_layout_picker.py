@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from __layout_picker_model import Selection, frames
+from __layout_picker_model import Selection, floating_frame, frames
 from __layout_picker_x11 import Window
 
 
@@ -174,11 +174,28 @@ def test_bar_moves_selected_tile_left_and_stacks_others_in_order():
     selection.divide()
     assert selection.target is None
     assert [(choice.window, choice.pinned) for choice in selection.choices] == [
-        (CHROME_1, False), (ALACRITTY, True), (LIBREWOLF, False),
+        (CHROME_1, False), (ALACRITTY, False), (LIBREWOLF, False),
     ]
     assert frames(AREA, [choice.window for choice in selection.choices], selection.divider) == (
         (0, 30, 400, 900), (400, 30, 800, 450), (400, 480, 800, 450),
     )
+
+
+def test_floating_window_uses_square_and_leaves_numbering_to_grid():
+    selection = Selection()
+    selection.toggle("a", [ALACRITTY])
+    selection.toggle("s", [SLACK], pinned=True)
+    selection.divide()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("l", [LIBREWOLF])
+    assert selection.grid_indices() == (0, 2, 3, 4)
+    assert selection.clockwise_indices() == (0, 2, 3, 4)
+    assert selection.grid_divider() == 1
+    assert floating_frame(AREA, SLACK) == (40, 280, 400, 400)
+    assert selection.select_target("s")
+    with pytest.raises(ValueError, match="before unpinning"):
+        selection.toggle_pin(selection.target)
 
 
 def test_unknown_swap_target_changes_nothing_and_backspace_cancels_selection():

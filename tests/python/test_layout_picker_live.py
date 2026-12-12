@@ -28,6 +28,9 @@ class FakeWindow:
     def is_sticky(self):
         return False
 
+    def is_pinned(self):
+        return False
+
     def get_workspace(self):
         return FakeWorkspace()
 
@@ -53,7 +56,7 @@ class FakeWindow:
         if name in {
             "set_fullscreen", "unmaximize", "unminimize", "set_shaded", "unshade", "shade",
             "maximize", "maximize_horizontally", "maximize_vertically",
-            "make_above", "make_below", "minimize",
+            "make_above", "unmake_above", "make_below", "minimize", "pin", "unpin",
         }:
             return lambda *args: self.calls.append((name, *args))
         if name == "is_shaded":
@@ -116,6 +119,24 @@ def test_empty_update_restores_current_preview_but_allows_another(transaction):
     assert windows[10].geometry == (40, 50, 900, 700)
     layout.update([(11, 0, 0, 960, 1000)])
     assert windows[11].geometry == (0, 0, 960, 1000)
+
+
+def test_float_stays_in_place_when_grid_changes_and_clear_restores_flags(transaction):
+    layout, windows = transaction
+    floating = [(10, 40, 180, 640, 640)]
+    layout.update([(11, 0, 0, 1920, 1000)], floating)
+    assert windows[10].calls == [("set_geometry", 40, 180, 640, 640), ("pin",), ("make_above",)]
+    layout.update([(12, 0, 0, 1920, 1000)], floating)
+    assert len(windows[10].calls) == 3
+    layout.update([])
+    assert windows[10].calls[-3:] == [("unmake_above",), ("unpin",), ("set_geometry", 40, 50, 900, 700)]
+
+
+def test_unpin_returns_window_to_grid(transaction):
+    layout, windows = transaction
+    layout.update([], [(10, 40, 180, 640, 640)])
+    layout.update([(10, 0, 0, 1920, 1000)])
+    assert windows[10].calls[-3:] == [("unmake_above",), ("unpin",), ("set_geometry", 0, 0, 1920, 1000)]
 
 
 def test_escape_restores_and_enter_keeps_preview(transaction, monkeypatch):

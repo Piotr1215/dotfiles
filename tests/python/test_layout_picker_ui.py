@@ -41,7 +41,7 @@ def placed(*xids):
 
 def test_keys():
     assert press("a")
-    live.update.assert_called_once_with([(1, 0, 0, 1200, 900)])
+    live.update.assert_called_once_with([(1, 0, 0, 1200, 900)], [])
     assert press("c") and press("Tab")
     placed(2, 1)
     assert press("z", control)
@@ -59,8 +59,25 @@ def test_keys():
     assert picker.get_visible()
     assert press("z", control)
     placed(1, 2, 3, 4)
+    assert press("S", ui.Gdk.ModifierType.SHIFT_MASK) and press("asciicircum")
+    placed(1, 2, 3)
+    assert live.update.call_args.args[1] == [(4, 40, 250, 400, 400)]
+    assert press("asciicircum")
+    placed(1, 2, 3, 4)
+    assert live.update.call_args.args[1] == []
+    assert press("BackSpace")
+    ui.launch_app = Mock()
+    assert press("asciicircum") and press("z")
+    ui.launch_app.assert_called_once_with("z")
     assert press("Return")
-    live.finish.assert_called_once_with(keep=True, focus=1, timestamp=0, pins=())
+    live.finish.assert_not_called()
+    zoom = Window(5, "Zoom", "Video call")
+    ui.snapshot = lambda: (0, 1, [*windows, zoom])
+    ui.GLib.source_remove(picker.poll_source)
+    picker.poll_launches()
+    placed(1, 2, 3, 4)
+    assert live.update.call_args.args[1] == [(5, 40, 250, 400, 400)]
+    live.finish.assert_called_once_with(keep=True, focus=1, timestamp=0)
 
 errors = []
 

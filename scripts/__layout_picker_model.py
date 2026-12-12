@@ -73,6 +73,17 @@ def frames(work_area, windows, divider=None):
     )
 
 
+def floating_frame(work_area, window):
+    """Use the square size from the Super+Shift+R window size cycle."""
+    x, y, width, height = work_area
+    side = min(width // 3, height)
+    float_width = max(side, window.min_width)
+    float_height = max(side, window.min_height)
+    if float_width > width or float_height > height:
+        raise ValueError("The pinned window is too large for this screen.")
+    return x + min(40, width - float_width), y + (height - float_height) // 2, float_width, float_height
+
+
 @dataclass
 class Choice:
     key: str
@@ -93,11 +104,26 @@ class Selection:
         choices, self.divider, self.target = checkpoint
         self.choices = [replace(choice) for choice in choices]
 
+    def grid_indices(self):
+        return tuple(index for index, choice in enumerate(self.choices) if not choice.pinned)
+
+    def grid_divider(self):
+        if self.divider is not None:
+            return sum(index < self.divider for index in self.grid_indices()) or None
+        return None
+
     def clockwise_indices(self):
-        count = len(self.choices)
-        if self.divider is not None and 0 < self.divider < count:
-            return (0, *range(self.divider, count), *range(self.divider - 1, 0, -1))
-        return tuple(range(count))
+        grid = self.grid_indices()
+        divider = self.grid_divider()
+        if divider is not None and divider < len(grid):
+            return (grid[0], *grid[divider:], *reversed(grid[1:divider]))
+        return grid
+
+    def toggle_pin(self, index):
+        choice = self.choices[index]
+        if choice.pinned and len(self.grid_indices()) == 4:
+            raise ValueError("Four windows selected. Remove a tile before unpinning.")
+        choice.pinned = not choice.pinned
 
     def select_target(self, key):
         matches = [index for index, choice in reversed(list(enumerate(self.choices)))
@@ -126,15 +152,16 @@ class Selection:
 
     def divide(self):
         if self.target is not None:
-            for index in range(self.target, 0, -1):
-                self._swap(index, index - 1)
+            if self.choices[self.target].pinned:
+                self.toggle_pin(self.target)
+            self.choices.insert(0, self.choices.pop(self.target))
             self.divider = 1
             self.target = None
             return
         if self.divider is not None:
             self.divider = None
             return
-        if not self.choices or len(self.choices) == 4:
+        if not 0 < len(self.grid_indices()) < 4:
             raise ValueError("Put | between the left and right window keys.")
         self.divider = len(self.choices)
 
@@ -151,7 +178,7 @@ class Selection:
     def backspace(self):
         if self.target is not None:
             self.target = None
-        elif self.divider == len(self.choices):
+        elif self.divider is not None and self.grid_divider() == len(self.grid_indices()):
             self.divider = None
         elif self.choices:
             return self.remove(len(self.choices) - 1)
@@ -164,12 +191,12 @@ class Selection:
     def toggle(self, key, windows, pinned=False):
         """Return the added choice, or None when the key removes a choice."""
         window = self.next_window(windows)
-        full = len(self.choices) == 4
+        full = not pinned and len(self.grid_indices()) == 4
         if window is None or full:
             for index in reversed(range(len(self.choices))):
                 if self.choices[index].key == key:
                     if pinned:
-                        self.choices[index].pinned = not self.choices[index].pinned
+                        self.toggle_pin(index)
                     else:
                         self.remove(index)
                     return None
@@ -202,12 +229,20 @@ class Selection:
         for choice in self.choices:
             by_key.setdefault(choice.key, []).append(choice)
         key = next((choice.key for choice in reversed(self.choices)
-                    if len(by_key[choice.key]) > 1), self.choices[-1].key)
+                    if len(by_key[choice.key]) > 1), None)
+        if key is None:
+            grid = self.grid_indices()
+            if len(grid) == 2 and all(self.choices[index].window for index in grid):
+                self._swap(*grid)
+                return True
+            key = self.choices[-1].key
         slots = by_key[key]
         if any(choice.window is None for choice in slots):
             return False
         if len(slots) == 1:
-            available = sorted(window_groups.get(key, ()), key=lambda window: window.xid)
+            taken = {choice.window.xid for choice in self.choices if choice.window and choice is not slots[0]}
+            available = sorted((window for window in window_groups.get(key, ()) if window.xid not in taken),
+                               key=lambda window: window.xid)
             if len(available) < 2:
                 return False
             index = next((index for index, win in enumerate(available)
