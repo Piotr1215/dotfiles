@@ -1,96 +1,156 @@
-"""Geometry, window assignment and hint keys for the layout picker."""
+"""Window selection and geometry for the letter-driven layout picker."""
 
-import string
 from dataclasses import dataclass
 
-
-@dataclass(frozen=True)
-class Shape:
-    key: str
-    name: str
-    # x, y, width, height on a 2×2 grid, with the primary tile first.
-    cells: tuple[tuple[int, int, int, int], ...]
-
-    def frames(self, work_area):
-        x, y, width, height = work_area
-        for col, row, cols, rows in self.cells:
-            left, right = col * width // 2, (col + cols) * width // 2
-            top, bottom = row * height // 2, (row + rows) * height // 2
-            yield x + left, y + top, right - left, bottom - top
+from __layout_picker_x11 import Window
 
 
-SHAPES = (
-    Shape("1", "Split", ((0, 0, 1, 2), (1, 0, 1, 2))),
-    Shape("2", "Stack", ((0, 0, 1, 2), (1, 0, 1, 1), (1, 1, 1, 1))),
-    Shape("3", "Wide bottom", ((0, 1, 2, 1), (0, 0, 1, 1), (1, 0, 1, 1))),
-    Shape("4", "Grid", ((0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 1, 1), (1, 1, 1, 1))),
-)
-
-
-def arrange(shape, work_area, windows, active, requested, previous=()):
-    """Return one complete assignment in tile order, or None if it can't fit."""
-    frames = tuple(shape.frames(work_area))
-    count = len(frames)
-    if len(windows) < count or len(requested) > count:
-        return None
-
-    # Prefer the focused window in the primary tile when setting up a new
-    # arrangement. Keep known positions when applying an arrangement again.
-    order = dict.fromkeys((active, *requested, *(win.xid for win in windows)))
-    ranks = {xid: len(order) - index for index, xid in enumerate(order)}
-    full = (1 << count) - 1
-    best = {0: ((0, 0, 0, 0, 0), (None,) * count)}
-    for index, window in enumerate(windows):
-        for mask, (score, placed) in tuple(best.items()):
-            for slot, (_, _, width, height) in enumerate(frames):
-                bit = 1 << slot
-                if mask & bit or width < window.min_width or height < window.min_height:
-                    continue
-                priority = (
-                    window.xid in requested,
-                    window.xid == active,
-                    1 << (len(windows) - index - 1),
-                    slot < len(previous) and previous[slot] == (window.xid, window.wm_class),
-                    ranks[window.xid] * (count - slot),
-                )
-                total = tuple(a + b for a, b in zip(score, priority))
-                next_mask = mask | bit
-                if next_mask not in best or total > best[next_mask][0]:
-                    best[next_mask] = (total, placed[:slot] + (window,) + placed[slot + 1:])
-    if full in best and best[full][0][0] == len(requested):
-        return best[full][1]
-    return None
-
-
-MNEMONICS = {
-    "codex": "c", "alacritty": "t", "terminal": "t", "slack": "s",
-    "chrome": "b", "chromium": "b", "librewolf": "b", "firefox": "b",
-    "obsidian": "o", "zed": "z",
+# Tile order is clockwise from the top left. For three windows the last
+# window spans the bottom row.
+CELLS = {
+    1: ((0, 0, 2, 2),),
+    2: ((0, 0, 1, 2), (1, 0, 1, 2)),
+    3: ((0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 2, 1)),
+    4: ((0, 0, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1), (0, 1, 1, 1)),
 }
 
 
-def window_hints(windows):
-    """Give each window a stable, prefix-free hint for this set of windows."""
-    alphabet = string.ascii_lowercase
-    free = set(alphabet)
-    free.remove("x")  # Prefix for overflow hints when more than 25 windows are open.
-    ordered = sorted(windows, key=lambda window: window.xid)
-    hints = {}
-    for window in ordered:
-        key = MNEMONICS.get(window.app.casefold())
-        if key in free:
-            hints[window.xid] = key
-            free.remove(key)
-    remaining = [window for window in ordered if window.xid not in hints]
-    for window in remaining[:len(free)]:
-        key = next((letter for letter in window.app.casefold() if letter in free), min(free))
-        hints[window.xid] = key
-        free.remove(key)
-    overflow = [window for window in remaining if window.xid not in hints]
-    digits = 1
-    while 26**digits < len(overflow):
-        digits += 1
-    for index, window in enumerate(overflow):
-        suffix = "".join(alphabet[index // 26**i % 26] for i in reversed(range(digits)))
-        hints[window.xid] = "x" + suffix
-    return hints
+
+def _column_frames(work_area, windows, divider):
+    x, y, width, height = work_area
+    columns = (windows[:divider], windows[divider:])
+    minima = [max(win.min_width if win else 1 for win in column) for column in columns]
+    if sum(minima) > width:
+        raise ValueError("These windows don’t fit side by side.")
+    if len(columns[0]) == 1:
+        ideal = width // 3
+    elif len(columns[1]) == 1:
+        ideal = width * 2 // 3
+    else:
+        ideal = width // 2
+    split = max(minima[0], min(ideal, width - minima[1]))
+    result = []
+    for column, left, column_width in zip(columns, (x, x + split), (split, width - split)):
+        row_minima = [win.min_height if win else 1 for win in column]
+        if sum(row_minima) > height:
+            raise ValueError("These windows don’t fit stacked on this screen.")
+        remaining = height
+        top = y
+        for index, minimum in enumerate(row_minima):
+            room = remaining - sum(row_minima[index + 1:])
+            row_height = max(minimum, min(remaining // (len(column) - index), room))
+            result.append((left, top, column_width, row_height))
+            top += row_height
+            remaining -= row_height
+    return tuple(result)
+
+
+def frames(work_area, windows, divider=None):
+    """Split the work area in typing order, adjusting for minimum sizes."""
+    if divider is not None and 0 < divider < len(windows):
+        return _column_frames(work_area, windows, divider)
+    cells = CELLS[len(windows)]
+    x, y, width, height = work_area
+
+    def split(size, axis, minima):
+        bounds = [1, 1]
+        for cell, minimum in zip(cells, minima):
+            if cell[axis + 2] == 2:
+                if minimum > size:
+                    raise ValueError("A selected window is too large for this screen.")
+            else:
+                bounds[cell[axis]] = max(bounds[cell[axis]], minimum)
+        if sum(bounds) > size:
+            raise ValueError("These windows don’t fit this layout on this screen.")
+        return (0, max(bounds[0], min(size // 2, size - bounds[1])), size)
+
+    columns = split(width, 0, (win.min_width if win else 1 for win in windows))
+    rows = split(height, 1, (win.min_height if win else 1 for win in windows))
+    return tuple(
+        (x + columns[col], y + rows[row],
+         columns[col + cols] - columns[col], rows[row + count] - rows[row])
+        for col, row, cols, count in cells
+    )
+
+
+@dataclass
+class Choice:
+    key: str
+    window: Window | None = None
+    pinned: bool = False
+
+
+class Selection:
+    def __init__(self):
+        self.choices = []
+        self.divider = None
+
+    def divide(self):
+        if not self.choices or len(self.choices) == 4:
+            raise ValueError("Put | between the left and right window keys.")
+        count = len(self.choices)
+        self.divider = None if self.divider == count else count
+
+    def remove(self, index):
+        choice = self.choices.pop(index)
+        if self.divider is not None and index < self.divider:
+            self.divider = self.divider - 1 or None
+        return choice
+
+    def backspace(self):
+        if self.divider == len(self.choices):
+            self.divider = None
+        elif self.choices:
+            return self.remove(len(self.choices) - 1)
+        return None
+
+    def next_window(self, windows):
+        taken = {choice.window.xid for choice in self.choices if choice.window}
+        return next((win for win in sorted(windows, key=lambda win: win.xid) if win.xid not in taken), None)
+
+    def toggle(self, key, windows, pinned=False):
+        """Return the added choice, or None when the key removes a choice."""
+        window = self.next_window(windows)
+        full = len(self.choices) == 4
+        if window is None or full:
+            for index in reversed(range(len(self.choices))):
+                if self.choices[index].key == key:
+                    if pinned:
+                        self.choices[index].pinned = not self.choices[index].pinned
+                    else:
+                        self.remove(index)
+                    return None
+        if full:
+            raise ValueError("Four windows selected. Backspace removes the last.")
+        if window is None:
+            if windows:
+                raise ValueError("No unused window for that key.")
+        choice = Choice(key, window, pinned)
+        self.choices.append(choice)
+        return choice
+
+    def resolve(self, window_groups):
+        for choice in self.choices:
+            if choice.window is None:
+                choice.window = self.next_window(window_groups.get(choice.key, ()))
+
+    def cycle(self, window_groups):
+        """Rotate actual windows within the last app's slots, keeping slot flags."""
+        if not self.choices:
+            return False
+        key = self.choices[-1].key
+        slots = [choice for choice in self.choices if choice.key == key]
+        if any(choice.window is None for choice in slots):
+            return False
+        if len(slots) == 1:
+            available = sorted(window_groups.get(key, ()), key=lambda window: window.xid)
+            if len(available) < 2:
+                return False
+            index = next((index for index, win in enumerate(available)
+                          if win.xid == slots[0].window.xid), -1)
+            slots[0].window = available[(index + 1) % len(available)]
+        else:
+            selected = [choice.window for choice in slots]
+            for slot, window in zip(slots, selected[1:] + selected[:1]):
+                slot.window = window
+        return True

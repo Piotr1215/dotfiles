@@ -4,62 +4,107 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from __layout_picker_model import SHAPES, arrange, window_hints
+from __layout_picker_model import Selection, frames
 from __layout_picker_x11 import Window
 
 
-CODEX = Window(1, "Codex", "", 480, 600, "Chatgpt")
-TERMINAL = Window(2, "Alacritty", "", wm_class="Alacritty")
-BROWSER = Window(3, "LibreWolf", "", wm_class="librewolf")
-SLACK = Window(4, "Slack", "", wm_class="com.slack.Slack")
-OBSIDIAN = Window(5, "Obsidian", "", wm_class="obsidian")
-ZED = Window(6, "Zed", "", wm_class="Zed")
-WINDOWS = (CODEX, TERMINAL, BROWSER, SLACK, OBSIDIAN, ZED)
-SCREEN = (0, 32, 3840, 2128)
-SPLIT, STACK, WIDE, GRID = SHAPES
+CHROME_1 = Window(1, "Chrome", "First")
+CHROME_2 = Window(2, "Chrome", "Second")
+ALACRITTY = Window(3, "Alacritty", "")
+LIBREWOLF = Window(4, "LibreWolf", "")
+AREA = (0, 30, 1200, 900)
 
 
-@pytest.mark.parametrize(("shape", "pinned", "expected"), [
-    (SPLIT, [], (CODEX, TERMINAL)),
-    (SPLIT, [SLACK.xid], (CODEX, SLACK)),
-    (SPLIT, [OBSIDIAN.xid, ZED.xid], (OBSIDIAN, ZED)),
-    (STACK, [OBSIDIAN.xid, BROWSER.xid], (CODEX, OBSIDIAN, BROWSER)),
-    (GRID, [OBSIDIAN.xid, ZED.xid], (CODEX, OBSIDIAN, ZED, TERMINAL)),
-])
-def test_one_layout_per_shape_with_exact_pins(shape, pinned, expected):
-    assert arrange(shape, SCREEN, WINDOWS, CODEX.xid, pinned) == expected
+def test_repeated_letter_picks_next_unused_window_in_stable_order():
+    selection = Selection()
+    assert selection.toggle("c", [CHROME_2, CHROME_1]).window == CHROME_1
+    assert selection.toggle("c", [CHROME_1, CHROME_2]).window == CHROME_2
+    assert selection.toggle("c", [CHROME_1, CHROME_2]) is None
+    assert [choice.window for choice in selection.choices] == [CHROME_1]
 
 
-def test_focus_change_keeps_accepted_positions():
-    previous = ((CODEX.xid, CODEX.wm_class), (TERMINAL.xid, TERMINAL.wm_class))
-    recent = (TERMINAL, CODEX, *WINDOWS[2:])
-    assert arrange(SPLIT, SCREEN, recent, TERMINAL.xid, [], previous) == (CODEX, TERMINAL)
+def test_tapping_selected_app_removes_its_tile_and_keeps_remaining_order():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1])
+    selection.toggle("a", [ALACRITTY])
+    selection.toggle("l", [LIBREWOLF])
+    assert selection.toggle("a", [ALACRITTY]) is None
+    assert [choice.window for choice in selection.choices] == [CHROME_1, LIBREWOLF]
 
 
-def test_oversubscribed_layout_does_not_drop_pinned_windows():
-    assert arrange(SPLIT, SCREEN, WINDOWS, CODEX.xid, [1, 2, 3]) is None
+def test_tapping_pending_app_removes_its_reserved_tile():
+    selection = Selection()
+    assert selection.toggle("l", []).window is None
+    assert selection.toggle("l", []) is None
+    selection.resolve({"l": [LIBREWOLF]})
+    assert selection.choices == []
 
 
-def test_codex_goes_in_full_height_tile_on_short_screen():
-    screen = (0, 28, 1920, 1052)
-    pinned = [CODEX.xid]
-    assert arrange(STACK, screen, WINDOWS, CODEX.xid, pinned)[0] == CODEX
-    assert arrange(WIDE, screen, WINDOWS, CODEX.xid, pinned) is None
-    assert arrange(GRID, screen, WINDOWS, CODEX.xid, pinned) is None
+def test_app_startup_preserves_typing_order_even_when_apps_open_out_of_order():
+    selection = Selection()
+    assert selection.toggle("l", []).window is None
+    assert selection.toggle("c", []).window is None
+    selection.toggle("a", [ALACRITTY])
+    selection.resolve({"c": [CHROME_1]})
+    assert [choice.window for choice in selection.choices] == [None, CHROME_1, ALACRITTY]
+    selection.resolve({"l": [LIBREWOLF]})
+    assert [choice.window for choice in selection.choices] == [LIBREWOLF, CHROME_1, ALACRITTY]
 
 
-def test_frames_share_edges_on_odd_sized_secondary_work_area():
-    assert tuple(GRID.frames((1920, 33, 1001, 1003))) == (
-        (1920, 33, 500, 501), (2420, 33, 501, 501),
-        (1920, 534, 500, 502), (2420, 534, 501, 502),
+def test_split_follows_typing_order():
+    assert frames(AREA, [ALACRITTY, CHROME_1]) == ((0, 30, 600, 900), (600, 30, 600, 900))
+
+
+def test_three_windows_use_wide_bottom_or_a_visual_divider():
+    windows = [CHROME_1, CHROME_2, ALACRITTY]
+    assert frames(AREA, windows) == ((0, 30, 600, 450), (600, 30, 600, 450), (0, 480, 1200, 450))
+    assert frames(AREA, windows, divider=1) == (
+        (0, 30, 400, 900), (400, 30, 800, 450), (400, 480, 800, 450),
+    )
+    assert frames(AREA, windows, divider=2) == (
+        (0, 30, 800, 450), (0, 480, 800, 450), (800, 30, 400, 900),
     )
 
 
-def test_hints_are_stable_across_focus_changes_and_prefix_free_with_duplicates():
-    windows = (*WINDOWS, *(Window(xid, "Alacritty", "Shell") for xid in range(10, 70)))
-    hints = window_hints(windows)
-    assert hints == window_hints(tuple(reversed(windows)))
-    assert [hints[win.xid] for win in WINDOWS] == ["c", "t", "b", "s", "o", "z"]
-    assert len(set(hints.values())) == len(windows)
-    assert all(not other.startswith(key)
-               for key in hints.values() for other in hints.values() if other != key)
+def test_divider_stays_on_screen_boundary_as_right_column_grows():
+    selection = Selection()
+    selection.toggle("a", [ALACRITTY])
+    selection.divide()
+    selection.toggle("c", [CHROME_2, CHROME_1])
+    assert frames(AREA, [choice.window for choice in selection.choices], selection.divider) == (
+        (0, 30, 400, 900), (400, 30, 800, 900),
+    )
+    selection.toggle("c", [CHROME_2, CHROME_1])
+    assert frames(AREA, [choice.window for choice in selection.choices], selection.divider) == (
+        (0, 30, 400, 900), (400, 30, 800, 450), (400, 480, 800, 450),
+    )
+    selection.toggle("a", [ALACRITTY])
+    assert selection.divider is None
+
+
+def test_tab_swaps_actual_chrome_windows_but_pin_stays_in_second_slot():
+    selection = Selection()
+    selection.toggle("a", [ALACRITTY])
+    selection.divide()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("c", [CHROME_1, CHROME_2], pinned=True)
+    assert selection.cycle({"c": [CHROME_1, CHROME_2]})
+    assert [(choice.window, choice.pinned) for choice in selection.choices] == [
+        (ALACRITTY, False), (CHROME_2, False), (CHROME_1, True),
+    ]
+
+
+def test_four_windows_go_clockwise_and_share_edges_on_odd_sized_monitor():
+    assert frames((1920, 33, 1001, 1003), [CHROME_1, CHROME_2, ALACRITTY, LIBREWOLF]) == (
+        (1920, 33, 500, 501), (2420, 33, 501, 501),
+        (2420, 534, 501, 502), (1920, 534, 500, 502),
+    )
+
+
+def test_minimum_size_shifts_boundary_without_swapping_windows():
+    codex = Window(5, "Codex", "", 480, 600)
+    assert frames((0, 30, 1920, 1000), [codex, CHROME_1, ALACRITTY]) == (
+        (0, 30, 960, 600), (960, 30, 960, 600), (0, 630, 1920, 400),
+    )
+    with pytest.raises(ValueError, match="fit"):
+        frames((0, 30, 1920, 600), [codex, CHROME_1, ALACRITTY])

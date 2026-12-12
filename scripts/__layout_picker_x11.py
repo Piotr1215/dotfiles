@@ -116,6 +116,16 @@ def snapshot():
     return desktop, active_xid, windows
 
 
+def tile_xid(xid, x, y, width, height):
+    """Place and raise an exact managed window through Mutter's TileHelper."""
+    result = _run("gdbus", "call", "--session", "-d", "org.gnome.Shell",
+                  "-o", "/org/gnome/Shell/Extensions/TileHelper", "-m",
+                  "org.gnome.Shell.Extensions.TileHelper.TileXid", str(xid),
+                  str(x), str(y), str(width), str(height))
+    if result.returncode or result.stdout.strip() != "(true,)":
+        raise RuntimeError(f"Could not place {xid:x}. The layout may be incomplete.")
+
+
 def apply_layout(desktop: int, placements: list[tuple[int, int, int, int, int]],
                  active_xid: int | None):
     """Validate the whole selection, tile it, and restore useful focus."""
@@ -136,10 +146,5 @@ def apply_layout(desktop: int, placements: list[tuple[int, int, int, int, int]],
 
     # The helper activates each tile; place the window we want focused last.
     focus = active_xid if any(p[0] == active_xid for p in placements) else placements[0][0]
-    for xid, x, y, width, height in sorted(placements, key=lambda tile: tile[0] == focus):
-        result = _run("gdbus", "call", "--session", "-d", "org.gnome.Shell",
-                      "-o", "/org/gnome/Shell/Extensions/TileHelper", "-m",
-                      "org.gnome.Shell.Extensions.TileHelper.TileXid", str(xid),
-                      str(x), str(y), str(width), str(height))
-        if result.returncode or result.stdout.strip() != "(true,)":
-            raise RuntimeError(f"Could not place {xid:x}. The layout may be incomplete.")
+    for placement in sorted(placements, key=lambda tile: tile[0] == focus):
+        tile_xid(*placement)
