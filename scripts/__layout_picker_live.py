@@ -55,6 +55,20 @@ class LiveLayout:
             and (workspace is None or window.is_sticky() or window.get_workspace() == workspace)
         }
 
+    def visible_layout(self, xids):
+        available = self._windows()
+        states = {}
+        for xid in xids:
+            window = available.get(xid)
+            if window is None or window.is_minimized() or window.is_above() or window.is_pinned():
+                return {}
+            states[xid] = (window.get_pid(), self._save(window))
+        return states
+
+    def adopt(self, states):
+        self.original = {xid: state for xid, (_, state) in states.items()}
+        self.current = set(states)
+
     @staticmethod
     def _save(window):
         state = window.get_state()

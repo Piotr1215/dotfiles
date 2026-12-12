@@ -28,6 +28,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from __layout_picker_apps import APPS, app_key, launch_app
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
+from __layout_picker_recall import load_layout, save_layout
 
 
 CSS = b"""
@@ -86,11 +87,13 @@ def icon(key, size):
 
 
 class Picker(Gtk.Window):
-    def __init__(self, area, desktop, active_xid, windows, on_close=Gtk.main_quit):
+    def __init__(self, area, desktop, active_xid, windows, on_close=Gtk.main_quit, recall_path=None):
         super().__init__(title="Layout Picker", decorated=False, resizable=False)
         self.area, self.desktop = area, desktop
         self.active_xid = active_xid
         self.on_close = on_close
+        self.recall_path = recall_path
+        self.recalled = False
         self.selection = Selection()
         self.history = []
         self.live = LiveLayout(desktop)
@@ -106,6 +109,11 @@ class Picker(Gtk.Window):
         self.keyboard_seat = None
         self.grab_source = 0
         self.grab_attempts = 0
+        if recall_path is not None:
+            recalled = load_layout(recall_path, self.live, area, windows, active_xid)
+            if recalled is not None:
+                self.selection, self.last_placements = recalled
+                self.recalled = True
 
         install_css(self.get_screen())
         self.get_style_context().add_class("picker")
@@ -330,6 +338,9 @@ class Picker(Gtk.Window):
         self.refresh()
 
     def select(self, key):
+        if self.recalled:
+            self.selection = Selection()
+            self.recalled = False
         try:
             choice = self.selection.toggle(key, self.groups().get(key, ()))
         except ValueError as error:
@@ -407,6 +418,7 @@ class Picker(Gtk.Window):
         else:
             return False
         self.keep_after_launch = False
+        self.recalled = False
         self.sync_launches()
         self.refresh()
         return True
@@ -433,6 +445,7 @@ class Picker(Gtk.Window):
         control = event.state & Gdk.ModifierType.CONTROL_MASK
         direction_key = ARROW_KEYS.get(key, key if control else None)
         if direction_key in TILE_DIRECTIONS:
+            self.recalled = False
             if self.selection.move_target(self.tile_frames, *TILE_DIRECTIONS[direction_key]):
                 self.refresh()
             return True
@@ -476,6 +489,7 @@ class Picker(Gtk.Window):
         else:
             return False
         self.keep_after_launch = False
+        self.recalled = False
         self.remember(before)
         return True
 
@@ -496,6 +510,8 @@ class Picker(Gtk.Window):
                 if window and window.xid in selected:
                     focus = window.xid
             self.live.finish(keep=self.kept, focus=focus, timestamp=self.keep_time)
+            if self.kept and self.recall_path is not None:
+                save_layout(self.recall_path, self.live, self.selection, self.last_placements)
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
         finally:
@@ -545,7 +561,10 @@ class PickerSession:
 
     def open(self, area, get_inventory=snapshot):
         desktop, active_xid, windows = get_inventory()
-        self.picker = Picker(area, desktop, active_xid, windows, on_close=self.on_close)
+        context = (os.environ.get("DISPLAY", ""), desktop, area)
+        tag = hashlib.sha256(repr(context).encode()).hexdigest()[:16]
+        recall_path = Path(GLib.get_user_runtime_dir()) / f"dotfiles-layout-picker-{tag}.json"
+        self.picker = Picker(area, desktop, active_xid, windows, on_close=self.on_close, recall_path=recall_path)
         if self.expiry:
             GLib.source_remove(self.expiry)
             self.expiry = 0
