@@ -1192,6 +1192,23 @@ class SourcePaginationTests(unittest.TestCase):
         self.assertEqual(missing, refs)
         self.assertEqual(query.call_count, (2 * 4 - 1) + (2 * 2 - 1))
 
+    def test_token_wide_saml_rejection_stops_the_read_without_bisecting(self):
+        refs = {f"loft-sh/tool#{n}" for n in range(1, 1201)}
+        saml = subprocess.CompletedProcess(
+            [], 1, "", "gh: Resource protected by organization SAML enforcement. (HTTP 403)")
+        with mock.patch.object(pv.subprocess, "run", return_value=saml) as run:
+            with self.assertRaises(pv.GitHubTokenRejected):
+                pv.read_attached_prs(refs)
+        self.assertLessEqual(run.call_count, 4)  # one in flight per worker, no bisection
+
+    def test_attached_pr_read_has_a_hard_deadline(self):
+        refs = {f"loft-sh/tool#{n}" for n in range(1, 101)}
+        with mock.patch.object(pv, "gh_graphql", side_effect=pv.GitHubUnreadable("HTTP 404")) as query, \
+                mock.patch.object(pv, "GH_READ_DEADLINE", -1):
+            with self.assertRaisesRegex(RuntimeError, "deadline"):
+                pv.read_attached_prs(refs)
+        query.assert_not_called()
+
     def test_null_or_incomplete_attached_pr_reply_remains_unknown(self):
         refs = ["loft-sh/tool#1", "loft-sh/tool#2", "loft-sh/tool#3"]
         incomplete = pr(refs[1], state="MERGED", merged=1)

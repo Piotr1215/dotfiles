@@ -79,6 +79,11 @@ RATE_HEADERS = {"retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-
                 "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "x-complexity"}
 PAGES = 10
 GH_CHUNK = 25
+# One failure that hits the whole token (SSO not granted, bad credentials) must
+# end the GitHub read at once, and the attached-PR read has a hard deadline, so
+# bisecting every chunk cannot run for the service's whole start timeout.
+GH_READ_DEADLINE = 180
+TOKEN_WIDE_ERROR = re.compile(r"SAML enforcement|Bad credentials|HTTP 401\b", re.I)
 REFERENCE_LIMIT = 200
 LINEAR_CHUNK = 25
 HISTORY_LIMIT = 100
@@ -545,6 +550,10 @@ class GitHubUnreadable(RuntimeError):
     """A GitHub resource is missing or inaccessible to the current token."""
 
 
+class GitHubTokenRejected(RuntimeError):
+    """GitHub refuses the token for every resource, so bisecting cannot help."""
+
+
 def gh_graphql(query):
     """Run one gh GraphQL query; incomplete replies cannot verify ownership."""
     result = subprocess.run([*GH_CMD, "api", "graphql", "-f", f"query={query}"],
@@ -556,6 +565,8 @@ def gh_graphql(query):
     if result.returncode or reply.get("errors") or not reply.get("data"):
         message = (result.stderr or "gh api graphql failed").strip().splitlines()[-1]
         errors = reply.get("errors") or []
+        if not errors and TOKEN_WIDE_ERROR.search(result.stderr or ""):
+            raise GitHubTokenRejected(message)
         resource_errors = errors and all(
             error.get("type") in ("NOT_FOUND", "FORBIDDEN") and error.get("path")
             and re.fullmatch(r"p\d+", str(error["path"][0]))
@@ -609,7 +620,15 @@ def read_attached_prs(refs):
     chunk, at most 2*n-1 queries run; a healthy chunk needs one. Null or
     incomplete PR replies remain unknown rather than being treated as closed.
     """
+    deadline = time.monotonic() + GH_READ_DEADLINE
+    stop = threading.Event()
+
     def read_chunk(chunk):
+        if stop.is_set():
+            raise RuntimeError("GitHub attached PR read stopped after an earlier failure")
+        if time.monotonic() > deadline:
+            stop.set()
+            raise RuntimeError(f"GitHub attached PR read passed its {GH_READ_DEADLINE} second deadline")
         fields = []
         for i, ref in enumerate(chunk):
             repo, number = ref.split("#")
@@ -621,6 +640,9 @@ def read_attached_prs(refs):
                 f'{{ __typename ... on User {{ login }} ... on Team {{ slug organization {{ login }} }} }} }} }} }} }}')
         try:
             data = gh_graphql("query { " + " ".join(fields) + " }")
+        except GitHubTokenRejected:
+            stop.set()
+            raise
         except GitHubUnreadable:  # Isolate missing or inaccessible repositories.
             if len(chunk) == 1:
                 return {}, {chunk[0]}
