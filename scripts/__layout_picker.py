@@ -44,6 +44,7 @@ CSS = b"""
 
 LAUNCH_TIMEOUT = 30
 TILE_DIRECTIONS = {"h": (0, -1), "j": (1, 1), "k": (1, -1), "l": (0, 1)}
+ARROW_KEYS = {"left": "h", "down": "j", "up": "k", "right": "l"}
 TILE_NUMBERS = ("1", "2", "3", "4")
 
 
@@ -247,7 +248,7 @@ class Picker(Gtk.Window):
             (style.add_class if key in selected else style.remove_class)("selected")
             (style.remove_class if key in groups else style.add_class)("closed")
         self.help.set_text(
-            "Ctrl+H/J/K/L selects   ·   Number swaps   ·   | divides   ·   Tab swaps   ·   Enter / Esc keeps\n"
+            "Arrows / Ctrl+HJKL selects   ·   Number swaps   ·   | divides   ·   Tab swaps   ·   Enter / Esc keeps\n"
             "Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
         )
         try:
@@ -347,10 +348,6 @@ class Picker(Gtk.Window):
         return GLib.SOURCE_CONTINUE
 
     def on_control(self, key):
-        if key in TILE_DIRECTIONS:
-            if self.selection.move_target(self.tile_frames, *TILE_DIRECTIONS[key]):
-                self.refresh()
-            return True
         if key == "z":
             if not self.history:
                 return True
@@ -384,10 +381,16 @@ class Picker(Gtk.Window):
         if event.state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK):
             return False
         key = (Gdk.keyval_name(event.keyval) or "").lower()
+        control = event.state & Gdk.ModifierType.CONTROL_MASK
+        direction_key = ARROW_KEYS.get(key, key if control else None)
+        if direction_key in TILE_DIRECTIONS:
+            if self.selection.move_target(self.tile_frames, *TILE_DIRECTIONS[direction_key]):
+                self.refresh()
+            return True
         number = key.removeprefix("kp_")
         if number in TILE_NUMBERS:
             key = number
-        if event.state & Gdk.ModifierType.CONTROL_MASK:
+        if control:
             return self.on_control(key)
         before = self.selection.checkpoint()
         if key in ("return", "kp_enter", "escape"):

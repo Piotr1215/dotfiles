@@ -75,10 +75,11 @@ def test_keys():
     focus = 3
     if close_key == "Escape":
         count = live.update.call_count
-        assert press("k", control) and picker.selection.target == 0
-        assert press("l", control) and picker.selection.target == 1
-        assert press("j", control) and picker.selection.target == 2
-        assert press("k", control) and press("l", control)
+        assert press("Up") and picker.selection.target == 0
+        assert press("Right") and picker.selection.target == 1
+        assert press("Left") and picker.selection.target == 0
+        assert press("Down") and picker.selection.target == 2
+        assert press("Up") and press("l", control)
         assert live.update.call_count == count
         assert press("1")
         placed(5, 2, 3)
