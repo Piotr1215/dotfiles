@@ -107,6 +107,11 @@ class Selection:
     def grid_indices(self):
         return tuple(index for index, choice in enumerate(self.choices) if not choice.pinned)
 
+    def highlighted_index(self):
+        if self.target is not None:
+            return self.target
+        return len(self.choices) - 1 if self.choices else None
+
     def grid_divider(self):
         if self.divider is not None:
             return sum(index < self.divider for index in self.grid_indices()) or None

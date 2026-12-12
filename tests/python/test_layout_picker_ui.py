@@ -27,7 +27,8 @@ from __layout_picker_x11 import Window
 live = Mock()
 ui.LiveLayout = Mock(return_value=live)
 windows = [Window(1, "Alacritty", "Terminal"), Window(2, "Chrome", "Browser"),
-           Window(3, "LibreWolf", "Video"), Window(4, "Slack", "Chat")]
+           Window(3, "LibreWolf", "Video"), Window(4, "Slack", "Chat"),
+           Window(6, "Chrome", "Second browser")]
 picker = ui.Picker((0, 0, 1200, 900), 0, 1, windows)
 picker.grab_keyboard = Mock(return_value=False)
 picker.place_popup()
@@ -65,10 +66,20 @@ def test_keys():
     assert press("asciicircum")
     placed(1, 2, 3, 4)
     assert live.update.call_args.args[1] == []
-    assert press("BackSpace")
+    assert press("c", control)
+    assert press("c") and press("c") and press("s")
+    placed(2, 6, 4)
+    assert press("asciicircum")
+    placed(2, 6)
+    assert live.update.call_args.args[1] == [(4, 40, 250, 400, 400)]
+    assert picker.floating_status.get_label() == "<b>^s  Slack</b>"
+    assert press("asciicircum")
+    placed(2, 6, 4)
+    assert press("c", control)
     ui.launch_app = Mock()
     assert press("asciicircum") and press("z")
     ui.launch_app.assert_called_once_with("z")
+    assert press("a") and press("c") and press("l") and press("s")
     assert press("Return")
     live.finish.assert_not_called()
     zoom = Window(5, "Zoom", "Video call")

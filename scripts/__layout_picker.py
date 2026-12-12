@@ -209,16 +209,14 @@ class Picker(Gtk.Window):
         choices = self.selection.choices
         grid_indices = self.selection.grid_indices()
         grid = [choices[index] for index in grid_indices]
-        pinned = [choice for choice in choices if choice.pinned]
+        pinned = [(index, choice) for index, choice in enumerate(choices) if choice.pinned]
         divider = self.selection.grid_divider()
         for child in self.preview.get_children():
             self.preview.remove(child)
         width, height = self.preview_size
         geometry = ()
         fit_error = None
-        highlighted = self.selection.target
-        if highlighted is None and grid_indices:
-            highlighted = grid_indices[-1]
+        highlighted = self.selection.highlighted_index()
         if grid:
             try:
                 geometry = frames(self.area, [choice.window for choice in grid], divider)
@@ -240,7 +238,11 @@ class Picker(Gtk.Window):
             hint.set_size_request(width, height)
             self.preview.put(hint, 0, 0)
         self.preview.show_all()
-        self.floating_status.set_text("  ·  ".join(f"^{choice.key}  {APPS[choice.key].name}" for choice in pinned))
+        pinned_labels = []
+        for index, choice in pinned:
+            text = GLib.markup_escape_text(f"^{choice.key}  {APPS[choice.key].name}")
+            pinned_labels.append(f"<b>{text}</b>" if index == highlighted else text)
+        self.floating_status.set_markup("  ·  ".join(pinned_labels))
         self.floating_status.set_visible(bool(pinned))
 
         groups = self.groups()
@@ -250,7 +252,7 @@ class Picker(Gtk.Window):
             (style.add_class if key in selected else style.remove_class)("selected")
             (style.remove_class if key in groups else style.add_class)("closed")
         self.help.set_text(
-            "Shift+letter selects   ·   | divides   ·   ^ floats and pins   ·   Tab swaps   ·   Enter / Esc keeps\n"
+            "Shift+letter selects   ·   | divides   ·   ^ pins highlighted   ·   Tab swaps   ·   Enter / Esc keeps\n"
             "Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
         )
         try:
@@ -262,7 +264,7 @@ class Picker(Gtk.Window):
                     (choice.window.xid, *rect) for choice, rect in zip(grid, geometry)
                 ]
                 floating = [(choice.window.xid, *floating_frame(self.area, choice.window))
-                            for choice in pinned if choice.window is not None]
+                            for _, choice in pinned if choice.window is not None]
                 # An unresolved grid entry can retain the old layout, including
                 # an XID that has just been moved out of that grid.
                 float_ids = {xid for xid, *_ in floating}
@@ -436,12 +438,13 @@ class Picker(Gtk.Window):
                 if self.selection.grid_divider() == len(self.selection.grid_indices()):
                     self.message("Type the apps for the right side")
         elif key in ("asciicircum", "dead_circumflex"):
-            if self.selection.target is None:
+            highlighted = self.selection.highlighted_index()
+            if highlighted is None:
                 self.pin_next = not self.pin_next
                 self.message("Float and pin the next window" if self.pin_next else "")
             else:
                 try:
-                    self.selection.toggle_pin(self.selection.target)
+                    self.selection.toggle_pin(highlighted)
                 except ValueError as error:
                     self.message(str(error), error=True)
                 else:
