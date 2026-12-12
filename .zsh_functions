@@ -1004,3 +1004,16 @@ judge() {
 function weather() {
     curl "wttr.in/${1:-$CITY}"
 }
+
+# gh, plus an SSO check after a login or refresh. Each one issues a new token,
+# and loft-sh and vClusterLabs-Experiments refuse it until it is granted for
+# their SAML SSO (12 Dec 2026: five units failed for 15 minutes). The check
+# opens any missing grant page in the work Chrome profile.
+gh() {
+    command gh "$@"
+    local rc=$?
+    if (( rc == 0 )) && [[ $1 == auth && ( $2 == login || $2 == refresh ) ]]; then
+        ~/dev/dotfiles/scripts/__gh_sso_grant.sh --open
+    fi
+    return $rc
+}
