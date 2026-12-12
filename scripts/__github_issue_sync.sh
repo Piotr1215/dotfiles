@@ -2428,6 +2428,33 @@ write_cron_issue_count() {
     printf '%s\n' "$count" >"$CRON_COUNT_FILE" 2>/dev/null || true
 }
 
+# Keep the nudge independent of the sync's pipes and Taskwarrior locks. The
+# inherited fd 9 holds this separate lock for the lifetime of the nudge.
+start_auto_triage_nudge() (
+    local lock_file="${XDG_RUNTIME_DIR:-/tmp}/auto-triage-nudge-${UID}.lock"
+    local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cron-jobs"
+    local nudge_log="$log_dir/__sync_with_notify.auto-triage.log"
+    mkdir -p "$log_dir" || return 1
+    exec 9>"$lock_file" || return 1
+    local lock_status=0
+    flock -n -E 75 9 || lock_status=$?
+    if [[ "$lock_status" -eq 75 ]]; then
+        log "Skipping auto-triage nudge: another nudge is running"
+        return 0
+    elif [[ "$lock_status" -ne 0 ]]; then
+        log "WARN: could not acquire auto-triage nudge lock (status $lock_status)"
+        return 1
+    fi
+    log "Triggering auto-triage nudge"
+    # Same bound as __cron_run.sh keeps for job logs: 1 MiB, one generation.
+    if [[ -f "$nudge_log" ]] && (( $(stat -c %s "$nudge_log" 2>/dev/null || echo 0) > 1048576 )); then
+        mv -f "$nudge_log" "${nudge_log}.1"
+    fi
+    setsid bash -c '"$1" || printf "%s\n" "WARN: auto-triage nudge failed (continuing)"' _ \
+        "$HOME/.claude/scripts/__auto_triage_nudge.sh" \
+        </dev/null >>"$nudge_log" 2>&1 7>&- 8>&- &
+)
+
 # Main function to orchestrate the synchronization
 main() {
     # Phase 1: Environment and Setup
@@ -2522,8 +2549,7 @@ main() {
     # Previously this lived only in __sync_with_notify.sh, so manual runs
     # of this script never produced a nudge — see triage thread 2026-05-12.
     if [[ -x "$HOME/.claude/scripts/__auto_triage_nudge.sh" ]]; then
-        log "Triggering auto-triage nudge"
-        "$HOME/.claude/scripts/__auto_triage_nudge.sh" 7>&- || log "WARN: auto-triage nudge failed (continuing)"
+        start_auto_triage_nudge || log "WARN: could not start auto-triage nudge (continuing)"
     fi
     write_cron_issue_count "$linear_issues"
 }

@@ -7,6 +7,8 @@ load 'helpers/test_helper'
 
 # Setup function runs before each test
 setup() {
+    cd "$BATS_TEST_DIRNAME/../.."
+    export REPO_ROOT="$PWD"
     ORIGINAL_HOME="$HOME"
     export REAL_TASK_BIN
     REAL_TASK_BIN=$(command -v task || true)
@@ -3560,6 +3562,45 @@ EOF
     grep -q "CLEAN2" "${TEST_DIR}/calls.log"
 }
 
+@test "main detaches the nudge and skips an overlapping nudge" {
+    export HOME="$TEST_DIR" XDG_RUNTIME_DIR="$TEST_DIR"
+    get_linear_issues() { printf '%s\n' '{"issue_id":"DEVOPS-1","description":"x"}'; }
+    find_and_clean_reassigned_tasks() { :; }
+    compare_and_clean_tasks() { :; }
+    sync_issues_to_taskwarrior() { :; }
+    cat > "$HOME/.claude/scripts/__auto_triage_nudge.sh" <<'EOF'
+#!/bin/bash
+echo started >> "$TEST_DIR/nudge-starts"
+[[ ! -e /proc/$$/fd/7 && ! -e /proc/$$/fd/8 ]] || echo leaked > "$TEST_DIR/leaked"
+[[ $(readlink /proc/$$/fd/0) == /dev/null ]] || echo bad-stdin > "$TEST_DIR/leaked"
+echo nudge-output
+for ((i = 0; i < 1000; i++)); do
+    [[ -e "$TEST_DIR/release" ]] && break
+    sleep 0.02
+done
+touch "$TEST_DIR/nudge-finished"
+EOF
+    chmod +x "$HOME/.claude/scripts/__auto_triage_nudge.sh"
+    exec 7>"$TEST_DIR/fd7" 8>"$TEST_DIR/fd8"
+
+    run main
+    [ "$status" -eq 0 ]
+    [ ! -e "$TEST_DIR/nudge-finished" ]
+    local i
+    for ((i = 0; i < 250; i++)); do [[ -s "$TEST_DIR/nudge-starts" ]] && break; sleep 0.02; done
+    [ -s "$TEST_DIR/nudge-starts" ]
+    run main
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Skipping auto-triage nudge: another nudge is running"* ]]
+    [ "$(wc -l < "$TEST_DIR/nudge-starts")" -eq 1 ]
+    [ ! -e "$TEST_DIR/leaked" ]
+    touch "$TEST_DIR/release"
+    for ((i = 0; i < 250; i++)); do [[ -e "$TEST_DIR/nudge-finished" ]] && break; sleep 0.02; done
+    [ -e "$TEST_DIR/nudge-finished" ]
+    grep -q 'nudge-output' "$XDG_STATE_HOME/cron-jobs/__sync_with_notify.auto-triage.log"
+    exec 7>&- 8>&-
+}
+
 @test "main reports a failed fetch with no feed and skips cleanup" {
     export HOME="$TEST_DIR"
     get_linear_issues() { return 2; }
@@ -5608,6 +5649,7 @@ STUB
 }
 
 @test "locked bulk snapshot names each affected issue and remedy" {
+    sleep() { :; }
     cat > "$TEST_DIR/task" <<'STUB'
 #!/usr/bin/env bash
 echo 'database is locked' >&2
@@ -5644,6 +5686,7 @@ STUB
 }
 
 @test "exhausted per issue read identifies the issue and stops its sync" {
+    sleep() { :; }
     use_real_task_in_sandbox
     task add 'locked issue' linear_issue_id:ENGAI-510 +triaged >/dev/null
     cat > "$TEST_DIR/task" <<'STUB'
@@ -5663,6 +5706,7 @@ STUB
 
 
 @test "exhausted stage snapshot identifies affected issues and stops later stages" {
+    sleep() { :; }
     use_real_task_in_sandbox
     task add 'locked issue' linear_issue_id:ENGAI-510 +triaged >/dev/null
     cat > "$TEST_DIR/task" <<'STUB'
