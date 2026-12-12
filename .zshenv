@@ -23,5 +23,10 @@ if [[ -n $CLAUDECODE || -n $CODEX_MANAGED_BY_NPM ]]; then
     fd() { command fd --hidden --exclude .git "$@"; }
 fi
 
+# chelp lists Claude Code's commands and flags. A function here, not an alias in
+# .zsh_aliases: Claude Code's ! prompt runs a shell that loads no aliases, so
+# `! chelp flags` said "command not found" (Piotr, 13 Dec 2026).
+chelp() { __claude_extended_help.sh "$@"; }
+
 if [ -e /home/decoder/.nix-profile/etc/profile.d/nix.sh ]; then . /home/decoder/.nix-profile/etc/profile.d/nix.sh; fi # added by Nix installer
 . "$HOME/.cargo/env"
