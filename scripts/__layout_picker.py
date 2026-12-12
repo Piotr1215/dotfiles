@@ -17,7 +17,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from __layout_picker_apps import APPS, app_key, launch_app
 from __layout_picker_live import LiveLayout
-from __layout_picker_model import Selection, floating_frame, frames
+from __layout_picker_model import Selection, frames
 from __layout_picker_x11 import snapshot
 
 
@@ -39,9 +39,12 @@ CSS = b"""
 .picker .app-key:hover, .picker .app-key:focus { border-color: #85d0e7; }
 .picker .app-key.selected { background: #35485a; }
 .picker .app-key.closed label:not(.key) { color: #a4acbd; }
+.picker .count { color: #b6becd; font-size: 0.85em; }
 """
 
 LAUNCH_TIMEOUT = 30
+TILE_DIRECTIONS = {"h": (0, -1), "j": (1, 1), "k": (1, -1), "l": (0, 1)}
+TILE_NUMBERS = ("1", "2", "3", "4")
 
 
 def label(text="", *classes):
@@ -70,14 +73,13 @@ class Picker(Gtk.Window):
         self.history = []
         self.live = LiveLayout(desktop)
         self.windows = windows
-        self.pin_next = False
         self.pending = {}
         self.poll_source = 0
         self.last_placements = []
-        self.last_floating = []
         self.kept = False
         self.keep_time = 0
         self.chips = {}
+        self.window_counts = {}
         self.keyboard_seat = None
         self.grab_source = 0
         self.grab_attempts = 0
@@ -117,14 +119,14 @@ class Picker(Gtk.Window):
             line = Gtk.Box(spacing=5)
             line.pack_start(label(key, "key"), False, False, 0)
             line.pack_start(label(app.name), False, False, 0)
+            count = label("0", "count")
+            line.pack_start(count, False, False, 0)
+            self.window_counts[key] = count
             chip.add(line)
             key_row.add(chip)
             self.chips[key] = chip
         contents.pack_start(key_row, False, False, 0)
 
-        self.floating_status = label("", "muted")
-        self.floating_status.set_no_show_all(True)
-        contents.pack_start(self.floating_status, False, False, 0)
         self.status = label("", "status")
         self.status.set_ellipsize(Pango.EllipsizeMode.END)
         contents.pack_start(self.status, False, False, 0)
@@ -207,25 +209,23 @@ class Picker(Gtk.Window):
 
     def refresh(self):
         choices = self.selection.choices
-        grid_indices = self.selection.grid_indices()
-        grid = [choices[index] for index in grid_indices]
-        pinned = [(index, choice) for index, choice in enumerate(choices) if choice.pinned]
-        divider = self.selection.grid_divider()
+        count = len(choices)
         for child in self.preview.get_children():
             self.preview.remove(child)
         width, height = self.preview_size
         geometry = ()
+        self.tile_frames = ()
         fit_error = None
         highlighted = self.selection.highlighted_index()
-        if grid:
+        if count:
             try:
-                geometry = frames(self.area, [choice.window for choice in grid], divider)
+                geometry = frames(self.area, [choice.window for choice in choices], self.selection.divider)
             except ValueError as error:
                 fit_error = str(error)
-            visual = geometry or frames(self.area, [None] * len(grid), divider)
+            self.tile_frames = geometry or frames(self.area, [None] * count, self.selection.divider)
             slots = {index: slot for slot, index in enumerate(self.selection.clockwise_indices(), 1)}
             x, y, area_width, area_height = self.area
-            for index, choice, rect in zip(grid_indices, grid, visual):
+            for index, (choice, rect) in enumerate(zip(choices, self.tile_frames)):
                 rx, ry, rw, rh = rect
                 left, top = (rx - x) * width // area_width, (ry - y) * height // area_height
                 right = (rx + rw - x) * width // area_width
@@ -234,93 +234,70 @@ class Picker(Gtk.Window):
                                  max(1, right - left - 6), max(1, bottom - top - 6))
                 self.preview.put(tile, left + 3, top + 3)
         else:
-            hint = label("Type app letters to arrange windows" if not pinned else "", "muted")
+            hint = label("Type app letters to arrange windows", "muted")
             hint.set_size_request(width, height)
             self.preview.put(hint, 0, 0)
         self.preview.show_all()
-        pinned_labels = []
-        for index, choice in pinned:
-            text = GLib.markup_escape_text(f"^{choice.key}  {APPS[choice.key].name}")
-            pinned_labels.append(f"<b>{text}</b>" if index == highlighted else text)
-        self.floating_status.set_markup("  ·  ".join(pinned_labels))
-        self.floating_status.set_visible(bool(pinned))
 
         groups = self.groups()
         selected = {choice.key for choice in choices}
         for key, chip in self.chips.items():
+            self.window_counts[key].set_text(str(len(groups.get(key, ()))))
             style = chip.get_style_context()
             (style.add_class if key in selected else style.remove_class)("selected")
             (style.remove_class if key in groups else style.add_class)("closed")
         self.help.set_text(
-            "Shift+letter selects   ·   | divides   ·   ^ pins highlighted   ·   Tab swaps   ·   Enter / Esc keeps\n"
+            "Ctrl+H/J/K/L selects   ·   Number swaps   ·   | divides   ·   Tab swaps   ·   Enter / Esc keeps\n"
             "Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
         )
         try:
-            if fit_error:
+            if count == 0:
+                self.apply_preview([])
+                self.message("")
+            elif any(choice.window is None for choice in choices):
+                names = ", ".join(APPS[choice.key].name for choice in choices if choice.window is None)
+                self.message(f"Opening {names}…")
+            elif fit_error:
                 self.message(fit_error, error=True)
             else:
-                pending = [choice for choice in choices if choice.window is None]
-                placements = self.last_placements if any(choice.window is None for choice in grid) else [
-                    (choice.window.xid, *rect) for choice, rect in zip(grid, geometry)
-                ]
-                floating = [(choice.window.xid, *floating_frame(self.area, choice.window))
-                            for _, choice in pinned if choice.window is not None]
-                # An unresolved grid entry can retain the old layout, including
-                # an XID that has just been moved out of that grid.
-                float_ids = {xid for xid, *_ in floating}
-                placements = [placement for placement in placements if placement[0] not in float_ids]
-                self.apply_preview(placements, floating)
-                if pending:
-                    names = ", ".join(APPS[choice.key].name for choice in pending)
-                    self.message(f"Opening {names}…")
-                elif self.selection.target is None:
+                windows = [choice.window for choice in choices]
+                self.apply_preview([(window.xid, *rect) for window, rect in zip(windows, geometry)])
+                if self.selection.target is None:
                     self.message("")
                 else:
                     key = choices[self.selection.target].key
-                    self.message(f"{APPS[key].name} selected   ·   ^ toggles pin   ·   | moves left")
+                    self.message(f"{APPS[key].name} selected   ·   Number swaps   ·   | moves left")
         except (ValueError, RuntimeError) as error:
             self.message(str(error), error=True)
 
-    def apply_preview(self, placements, floating):
-        if placements != self.last_placements or floating != self.last_floating:
+    def apply_preview(self, placements):
+        if placements != self.last_placements:
             try:
-                self.live.update(placements, floating)
+                self.live.update(placements)
             finally:
                 # TileHelper raises each target, but key events still belong
                 # to this popup. Return visual focus to it after the batch.
                 self.present()
             self.last_placements = placements
-            self.last_floating = floating
-
-    def checkpoint(self):
-        return self.selection.checkpoint(), self.pin_next
 
     def remember(self, before):
-        if before != self.checkpoint():
+        if before != self.selection.checkpoint():
             self.history.append(before)
 
     def select_chip(self, key):
-        self.kept = False
-        before = self.checkpoint()
+        before = self.selection.checkpoint()
         self.select(key)
         self.remember(before)
 
     def select(self, key):
-        if self.selection.target is not None:
-            if self.selection.swap_target(key):
-                self.refresh()
-            else:
-                self.message(f"No other {APPS[key].name} tile to swap with.", error=True)
-            return
-        pinned, self.pin_next = self.pin_next, False
         try:
-            choice = self.selection.toggle(key, self.groups().get(key, ()), pinned=pinned)
+            choice = self.selection.toggle(key, self.groups().get(key, ()))
         except ValueError as error:
             self.message(str(error), error=True)
             return
+        self.selection.target = None
         if choice is None:
-            if not any(choice.key == key and choice.window is None for choice in self.selection.choices):
-                self.pending.pop(key, None)
+            self.pending.pop(key, None)
             self.refresh()
             return
         if choice.window is None:
@@ -362,40 +339,36 @@ class Picker(Gtk.Window):
             self.present()
             self.refresh()
         if expired:
-            self.kept = False
             self.message("No window opened for " + ", ".join(APPS[key].name for key in expired),
                          error=True)
         if not self.pending:
             self.poll_source = 0
-            if self.kept:
-                self.hide()
-                self.destroy()
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def on_control(self, key):
+        if key in TILE_DIRECTIONS:
+            if self.selection.move_target(self.tile_frames, *TILE_DIRECTIONS[key]):
+                self.refresh()
+            return True
         if key == "z":
             if not self.history:
                 return True
-            previous, self.pin_next = self.history.pop()
-            self.selection.restore(previous)
+            self.selection.restore(self.history.pop())
             self.selection.resolve(self.groups())
         elif key == "c":
-            before = self.checkpoint()
+            before = self.selection.checkpoint()
             self.selection = Selection()
-            self.pin_next = False
             self.remember(before)
-        elif (digit := key.removeprefix("kp_")) in ("1", "2", "3", "4"):
-            slot = int(digit) - 1
-            indices = self.selection.clockwise_indices()
-            if slot >= len(indices):
+        elif key in TILE_NUMBERS:
+            index = self.selection.numbered_index(int(key))
+            if index is None:
                 return True
-            before = self.checkpoint()
-            self.selection.remove(indices[slot])
+            before = self.selection.checkpoint()
+            self.selection.remove(index)
             self.remember(before)
         else:
             return False
-        self.kept = False
         deadline = time.monotonic() + LAUNCH_TIMEOUT
         self.pending = {choice.key: self.pending.get(choice.key, deadline)
                         for choice in self.selection.choices if choice.window is None}
@@ -411,21 +384,20 @@ class Picker(Gtk.Window):
         if event.state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK):
             return False
         key = (Gdk.keyval_name(event.keyval) or "").lower()
+        number = key.removeprefix("kp_")
+        if number in TILE_NUMBERS:
+            key = number
         if event.state & Gdk.ModifierType.CONTROL_MASK:
             return self.on_control(key)
-        before = self.checkpoint()
+        before = self.selection.checkpoint()
         if key in ("return", "kp_enter", "escape"):
-            waiting = self.pending and not self.kept
             self.kept = True
             self.keep_time = event.time
-            if not waiting:
-                self.hide()
-                self.destroy()
+            self.hide()
+            self.destroy()
             return True
         elif key == "backspace":
-            if self.pin_next:
-                self.pin_next = False
-            elif (removed := self.selection.backspace()) and removed.window is None:
+            if (removed := self.selection.backspace()) and removed.window is None:
                 self.pending.pop(removed.key, None)
             self.refresh()
         elif key == "bar":
@@ -435,35 +407,20 @@ class Picker(Gtk.Window):
                 self.message(str(error), error=True)
             else:
                 self.refresh()
-                if self.selection.grid_divider() == len(self.selection.grid_indices()):
+                if self.selection.divider == len(self.selection.choices):
                     self.message("Type the apps for the right side")
-        elif key in ("asciicircum", "dead_circumflex"):
-            highlighted = self.selection.highlighted_index()
-            if highlighted is None:
-                self.pin_next = not self.pin_next
-                self.message("Float and pin the next window" if self.pin_next else "")
-            else:
-                try:
-                    self.selection.toggle_pin(highlighted)
-                except ValueError as error:
-                    self.message(str(error), error=True)
-                else:
-                    self.refresh()
         elif key == "tab":
             if self.selection.cycle(self.groups()):
                 self.refresh()
+        elif key in TILE_NUMBERS:
+            if self.selection.swap_target(int(key)):
+                self.refresh()
         elif key in APPS:
             if event.state & Gdk.ModifierType.SHIFT_MASK:
-                self.pin_next = False
-                if self.selection.select_target(key):
-                    self.refresh()
-                else:
-                    self.message(f"No {APPS[key].name} tile to select.", error=True)
-            else:
-                self.select(key)
+                return False
+            self.select(key)
         else:
             return False
-        self.kept = False
         self.remember(before)
         return True
 
@@ -476,8 +433,13 @@ class Picker(Gtk.Window):
             self.keyboard_seat.ungrab()
             self.keyboard_seat = None
         try:
-            selected = [xid for xid, *_ in (*self.last_placements, *self.last_floating)]
+            selected = [xid for xid, *_ in self.last_placements]
             focus = self.active_xid if self.active_xid in selected else next(iter(selected), None)
+            highlighted = self.selection.highlighted_index()
+            if highlighted is not None:
+                window = self.selection.choices[highlighted].window
+                if window and window.xid in selected:
+                    focus = window.xid
             self.live.finish(keep=self.kept, focus=focus, timestamp=self.keep_time)
         except RuntimeError as error:
             print(str(error), file=sys.stderr)

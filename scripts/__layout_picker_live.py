@@ -23,7 +23,6 @@ class WindowState:
     above: bool
     below: bool
     shaded: bool
-    pinned: bool
 
 
 class LiveLayout:
@@ -38,7 +37,6 @@ class LiveLayout:
             raise RuntimeError("Could not connect to the window manager.")
         self.original = {}
         self.current = set()
-        self.floating = set()
         self.closed = False
 
     def _windows(self):
@@ -54,8 +52,7 @@ class LiveLayout:
             window.get_xid(): window
             for window in self.screen.get_windows()
             if window.get_window_type() == Wnck.WindowType.NORMAL
-            and (workspace is None or window.is_pinned() or window.is_sticky()
-                 or window.get_workspace() == workspace)
+            and (workspace is None or window.is_sticky() or window.get_workspace() == workspace)
         }
 
     @staticmethod
@@ -70,20 +67,10 @@ class LiveLayout:
             bool(state & Wnck.WindowState.ABOVE),
             bool(state & Wnck.WindowState.BELOW),
             bool(state & Wnck.WindowState.SHADED),
-            window.is_pinned(),
         )
-
-    def _restore_float_flags(self, xid, window):
-        original = self.original[xid]
-        if not original.above:
-            window.unmake_above()
-        if not original.pinned:
-            window.unpin()
 
     def _restore(self, xid, window):
         original = self.original[xid]
-        if xid in self.floating:
-            self._restore_float_flags(xid, window)
         if window.is_fullscreen():
             window.set_fullscreen(False)
         if window.is_maximized():
@@ -117,14 +104,13 @@ class LiveLayout:
         if original.minimized:
             window.minimize()
 
-    def update(self, placements: list[tuple[int, int, int, int, int]], floating=()) -> None:
+    def update(self, placements: list[tuple[int, int, int, int, int]]) -> None:
         if self.closed:
             raise RuntimeError("The layout preview has already ended.")
-        all_placements = [*placements, *floating]
-        xids = [placement[0] for placement in all_placements]
-        if len(placements) > 4 or len(set(xids)) != len(xids):
+        xids = [placement[0] for placement in placements]
+        if len(xids) > 4 or len(set(xids)) != len(xids):
             raise RuntimeError("Choose up to four different windows.")
-        if any(width <= 0 or height <= 0 for _, _, _, width, height in all_placements):
+        if any(width <= 0 or height <= 0 for _, _, _, width, height in placements):
             raise RuntimeError("The selected layout has an invalid window size.")
 
         available = self._windows()
@@ -140,34 +126,16 @@ class LiveLayout:
                 self._restore(xid, available[xid])
 
         self.current.difference_update(removed)
-        self.floating.difference_update(removed)
         # TileHelper moves and activates each window synchronously in Mutter.
         # A plain X11 raise request can leave it behind another application's
         # focused window. The popup holds a keyboard grab during this batch.
         for placement in placements:
             xid = placement[0]
             window = available[xid]
-            if xid in self.floating:
-                self._restore_float_flags(xid, window)
-                if self.original[xid].below:
-                    window.make_below()
-                self.floating.remove(xid)
             if window.is_fullscreen():
                 window.set_fullscreen(False)
             self.current.add(xid)
             tile_xid(*placement)
-        for placement in floating:
-            xid = placement[0]
-            if xid in self.floating:
-                continue
-            window = available[xid]
-            if window.is_fullscreen():
-                window.set_fullscreen(False)
-            self.current.add(xid)
-            tile_xid(*placement)
-            window.pin()
-            window.make_above()
-            self.floating.add(xid)
 
     def finish(self, keep: bool, focus=None, timestamp=0) -> None:
         if self.closed:
@@ -184,6 +152,5 @@ class LiveLayout:
                 if xid in available:
                     self._restore(xid, available[xid])
         self.current.clear()
-        self.floating.clear()
         self.original.clear()
         self.closed = True

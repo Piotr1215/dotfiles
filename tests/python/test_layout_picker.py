@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from __layout_picker_model import Selection, floating_frame, frames
+from __layout_picker_model import Selection, frames
 from __layout_picker_x11 import Window
 
 
@@ -101,26 +101,22 @@ def test_second_bar_clears_an_active_divider_without_reordering_tiles(extra_wind
     assert [choice.window for choice in selection.choices] == windows
 
 
-def test_tab_swaps_actual_chrome_windows_but_pin_stays_in_second_slot():
+def test_tab_swaps_actual_chrome_windows_in_divided_layout():
     selection = Selection()
     selection.toggle("a", [ALACRITTY])
     selection.divide()
     selection.toggle("c", [CHROME_1, CHROME_2])
-    selection.toggle("c", [CHROME_1, CHROME_2], pinned=True)
+    selection.toggle("c", [CHROME_1, CHROME_2])
     assert selection.cycle({"c": [CHROME_1, CHROME_2]})
-    assert [(choice.window, choice.pinned) for choice in selection.choices] == [
-        (ALACRITTY, False), (CHROME_2, False), (CHROME_1, True),
-    ]
+    assert [choice.window for choice in selection.choices] == [ALACRITTY, CHROME_2, CHROME_1]
 
 
-def test_tab_swaps_two_different_apps_and_leaves_the_pin_in_its_slot():
+def test_tab_swaps_two_different_apps():
     selection = Selection()
     selection.toggle("c", [CHROME_1, CHROME_2])
-    selection.toggle("s", [SLACK], pinned=True)
+    selection.toggle("s", [SLACK])
     assert selection.cycle({"c": [CHROME_1, CHROME_2], "s": [SLACK]})
-    assert [(choice.key, choice.window, choice.pinned) for choice in selection.choices] == [
-        ("s", SLACK, False), ("c", CHROME_1, True),
-    ]
+    assert [(choice.key, choice.window) for choice in selection.choices] == [("s", SLACK), ("c", CHROME_1)]
 
 
 def test_tab_swaps_chrome_pair_even_when_slack_was_selected_last():
@@ -140,70 +136,54 @@ def test_tab_leaves_a_pending_split_in_typing_order():
     assert [choice.key for choice in selection.choices] == ["c", "s"]
 
 
-def test_shift_selects_the_tiled_chrome_even_if_another_window_is_open():
+def test_move_selects_the_tiled_chrome_even_if_another_window_is_open():
     selection = Selection()
     selection.toggle("c", [CHROME_1, CHROME_2])
-    selection.toggle("s", [SLACK], pinned=True)
+    selection.toggle("s", [SLACK])
     selection.toggle("l", [LIBREWOLF])
-    assert selection.select_target("c")
+    assert selection.move_target(frames(AREA, [CHROME_1, SLACK, LIBREWOLF]), 1, -1)
     assert selection.target == 0
-    assert selection.swap_target("s")
-    assert selection.target is None
-    assert [(choice.window, choice.pinned) for choice in selection.choices] == [
-        (SLACK, False), (CHROME_1, True), (LIBREWOLF, False),
-    ]
+    assert selection.swap_target(2)
+    assert selection.target == 1
+    assert [choice.window for choice in selection.choices] == [SLACK, CHROME_1, LIBREWOLF]
 
 
-def test_repeating_shift_letter_selects_another_tiled_instance():
+def test_move_selects_between_tiled_instances_without_wrapping():
     selection = Selection()
     selection.toggle("c", [CHROME_1, CHROME_2])
     selection.toggle("c", [CHROME_1, CHROME_2])
     selection.toggle("s", [SLACK])
-    assert selection.select_target("c") and selection.target == 1
-    assert selection.select_target("c") and selection.target == 0
-    assert selection.swap_target("s")
+    rectangles = frames(AREA, [CHROME_1, CHROME_2, SLACK])
+    assert selection.move_target(rectangles, 1, -1) and selection.target == 0
+    assert selection.move_target(rectangles, 0, 1) and selection.target == 1
+    assert not selection.move_target(rectangles, 0, 1) and selection.target == 1
+    assert selection.move_target(rectangles, 0, -1) and selection.target == 0
+    assert selection.swap_target(3)
     assert [choice.window for choice in selection.choices] == [SLACK, CHROME_2, CHROME_1]
 
 
 def test_bar_moves_selected_tile_left_and_stacks_others_in_order():
     selection = Selection()
     selection.toggle("a", [ALACRITTY])
-    selection.toggle("c", [CHROME_1], pinned=True)
+    selection.toggle("c", [CHROME_1])
     selection.toggle("l", [LIBREWOLF])
-    assert selection.select_target("c")
+    rectangles = frames(AREA, [ALACRITTY, CHROME_1, LIBREWOLF])
+    assert selection.move_target(rectangles, 1, -1)
+    assert selection.move_target(rectangles, 0, 1) and selection.target == 1
     selection.divide()
     assert selection.target is None
-    assert [(choice.window, choice.pinned) for choice in selection.choices] == [
-        (CHROME_1, False), (ALACRITTY, False), (LIBREWOLF, False),
-    ]
+    assert [choice.window for choice in selection.choices] == [CHROME_1, ALACRITTY, LIBREWOLF]
     assert frames(AREA, [choice.window for choice in selection.choices], selection.divider) == (
         (0, 30, 400, 900), (400, 30, 800, 450), (400, 480, 800, 450),
     )
-
-
-def test_floating_window_uses_square_and_leaves_numbering_to_grid():
-    selection = Selection()
-    selection.toggle("a", [ALACRITTY])
-    selection.toggle("s", [SLACK], pinned=True)
-    selection.divide()
-    selection.toggle("c", [CHROME_1, CHROME_2])
-    selection.toggle("c", [CHROME_1, CHROME_2])
-    selection.toggle("l", [LIBREWOLF])
-    assert selection.grid_indices() == (0, 2, 3, 4)
-    assert selection.clockwise_indices() == (0, 2, 3, 4)
-    assert selection.grid_divider() == 1
-    assert floating_frame(AREA, SLACK) == (40, 280, 400, 400)
-    assert selection.select_target("s")
-    with pytest.raises(ValueError, match="before unpinning"):
-        selection.toggle_pin(selection.target)
 
 
 def test_unknown_swap_target_changes_nothing_and_backspace_cancels_selection():
     selection = Selection()
     selection.toggle("c", [CHROME_1])
     selection.toggle("s", [SLACK])
-    assert selection.select_target("c")
-    assert not selection.swap_target("a")
+    assert selection.move_target(frames(AREA, [CHROME_1, SLACK]), 0, -1)
+    assert not selection.swap_target(4)
     assert selection.target == 0
     assert selection.backspace() is None
     assert selection.target is None
