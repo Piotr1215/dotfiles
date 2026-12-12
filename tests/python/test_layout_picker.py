@@ -12,6 +12,7 @@ CHROME_1 = Window(1, "Chrome", "First")
 CHROME_2 = Window(2, "Chrome", "Second")
 ALACRITTY = Window(3, "Alacritty", "")
 LIBREWOLF = Window(4, "LibreWolf", "")
+SLACK = Window(5, "Slack", "")
 AREA = (0, 30, 1200, 900)
 
 
@@ -92,6 +93,33 @@ def test_tab_swaps_actual_chrome_windows_but_pin_stays_in_second_slot():
     assert [(choice.window, choice.pinned) for choice in selection.choices] == [
         (ALACRITTY, False), (CHROME_2, False), (CHROME_1, True),
     ]
+
+
+def test_tab_swaps_two_different_apps_and_leaves_the_pin_in_its_slot():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("s", [SLACK], pinned=True)
+    assert selection.cycle({"c": [CHROME_1, CHROME_2], "s": [SLACK]})
+    assert [(choice.key, choice.window, choice.pinned) for choice in selection.choices] == [
+        ("s", SLACK, False), ("c", CHROME_1, True),
+    ]
+
+
+def test_tab_swaps_chrome_pair_even_when_slack_was_selected_last():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("s", [SLACK])
+    assert selection.cycle({"c": [CHROME_1, CHROME_2], "s": [SLACK]})
+    assert [choice.window for choice in selection.choices] == [CHROME_2, CHROME_1, SLACK]
+
+
+def test_tab_leaves_a_pending_split_in_typing_order():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("s", [])
+    assert not selection.cycle({"c": [CHROME_1, CHROME_2]})
+    assert [choice.key for choice in selection.choices] == ["c", "s"]
 
 
 def test_four_windows_go_clockwise_and_share_edges_on_odd_sized_monitor():

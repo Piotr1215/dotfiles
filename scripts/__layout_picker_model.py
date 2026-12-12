@@ -135,11 +135,23 @@ class Selection:
                 choice.window = self.next_window(window_groups.get(choice.key, ()))
 
     def cycle(self, window_groups):
-        """Rotate actual windows within the last app's slots, keeping slot flags."""
+        """Swap a pair or rotate a repeated app, keeping each slot's flags."""
         if not self.choices:
             return False
-        key = self.choices[-1].key
-        slots = [choice for choice in self.choices if choice.key == key]
+        if len(self.choices) == 2:
+            left, right = self.choices
+            if left.window is None or right.window is None:
+                return False
+            left.key, right.key = right.key, left.key
+            left.window, right.window = right.window, left.window
+            return True
+
+        by_key = {}
+        for choice in self.choices:
+            by_key.setdefault(choice.key, []).append(choice)
+        key = next((choice.key for choice in reversed(self.choices)
+                    if len(by_key[choice.key]) > 1), self.choices[-1].key)
+        slots = by_key[key]
         if any(choice.window is None for choice in slots):
             return False
         if len(slots) == 1:
