@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 from __layout_picker_x11 import snapshot
@@ -16,6 +17,7 @@ if __name__ == "__main__":
     # Window discovery only reads X11 state and can finish during GTK startup.
     startup = ThreadPoolExecutor(max_workers=1)
     initial_inventory = startup.submit(snapshot)
+    startup.shutdown(wait=False)
 
 import gi
 
@@ -53,6 +55,17 @@ LAUNCH_TIMEOUT = 30
 TILE_DIRECTIONS = {"h": (0, -1), "j": (1, 1), "k": (1, -1), "l": (0, 1)}
 ARROW_KEYS = {"left": "h", "down": "j", "up": "k", "right": "l"}
 TILE_NUMBERS = ("1", "2", "3", "4")
+IDLE_TIMEOUT = 600
+BUS_PATH = "/org/dotfiles/LayoutPicker"
+BUS_INTERFACE = Gio.DBusNodeInfo.new_for_xml("""
+<node><interface name="org.dotfiles.LayoutPicker">
+  <method name="Open">
+    <arg type="i" direction="in"/><arg type="i" direction="in"/>
+    <arg type="i" direction="in"/><arg type="i" direction="in"/>
+    <arg type="b" direction="out"/>
+  </method>
+</interface></node>
+""").interfaces[0]
 
 
 def label(text="", *classes):
@@ -73,10 +86,11 @@ def icon(key, size):
 
 
 class Picker(Gtk.Window):
-    def __init__(self, area, desktop, active_xid, windows):
+    def __init__(self, area, desktop, active_xid, windows, on_close=Gtk.main_quit):
         super().__init__(title="Layout Picker", decorated=False, resizable=False)
         self.area, self.desktop = area, desktop
         self.active_xid = active_xid
+        self.on_close = on_close
         self.selection = Selection()
         self.history = []
         self.live = LiveLayout(desktop)
@@ -93,9 +107,7 @@ class Picker(Gtk.Window):
         self.grab_source = 0
         self.grab_attempts = 0
 
-        style = Gtk.CssProvider()
-        style.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(self.get_screen(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        install_css(self.get_screen())
         self.get_style_context().add_class("picker")
         self.set_keep_above(True)
         self.set_skip_taskbar_hint(True)
@@ -487,10 +499,85 @@ class Picker(Gtk.Window):
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
         finally:
+            self.on_close()
+
+
+@lru_cache(maxsize=1)
+def install_css(screen):
+    style = Gtk.CssProvider()
+    style.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+def notify_error(error):
+    subprocess.run(["notify-send", "Layout Picker", str(error)], check=False)
+
+
+class PickerSession:
+    """Keep GTK initialized between opens, with a new window for every layout."""
+
+    def __init__(self, bus_name):
+        self.picker = None
+        self.expiry = 0
+        self.bus = None
+        if bus_name is None:
+            return
+        self.version = self.source_version()
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            reply = bus.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+                GLib.Variant("(su)", (bus_name, 4)), GLib.VariantType.new("(u)"), Gio.DBusCallFlags.NONE, 1000, None,
+            )
+            if reply.unpack() == (1,):
+                bus.register_object(BUS_PATH, BUS_INTERFACE, self.open_on_bus, None, None)
+                self.bus = bus
+        except GLib.Error:
+            pass
+
+    @staticmethod
+    def source_version():
+        try:
+            directory = Path(__file__).parent
+            return tuple((path.name, path.stat().st_mtime_ns) for path in sorted(directory.glob("__layout_picker*")))
+        except OSError:
+            return None
+
+    def open(self, area, get_inventory=snapshot):
+        desktop, active_xid, windows = get_inventory()
+        self.picker = Picker(area, desktop, active_xid, windows, on_close=self.on_close)
+        if self.expiry:
+            GLib.source_remove(self.expiry)
+            self.expiry = 0
+        self.picker.place_popup()
+
+    def open_on_bus(self, _bus, _sender, _path, _interface, _method, parameters, invocation):
+        area = parameters.unpack()
+        accepted = area[2] > 0 and area[3] > 0
+        if accepted and self.picker is None:
+            if self.version is None or self.source_version() != self.version:
+                invocation.return_value(GLib.Variant("(b)", (False,)))
+                Gtk.main_quit()
+                return
+            try:
+                self.open(area)
+            except RuntimeError as error:
+                notify_error(error)
+        invocation.return_value(GLib.Variant("(b)", (accepted,)))
+
+    def on_close(self):
+        self.picker = None
+        if self.bus is None:
             Gtk.main_quit()
+        else:
+            self.expiry = GLib.timeout_add_seconds(IDLE_TIMEOUT, self.expire)
+
+    def expire(self):
+        Gtk.main_quit()
+        return GLib.SOURCE_REMOVE
 
 
-def main(area, get_inventory=snapshot):
+def main(area, get_inventory=snapshot, bus_name=None):
     if not Gtk.init_check()[0]:
         print("Could not open the display for Layout Picker.", file=sys.stderr)
         return 1
@@ -501,14 +588,13 @@ def main(area, get_inventory=snapshot):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
+        session = PickerSession(bus_name)
         try:
-            desktop, active_xid, windows = get_inventory()
-            picker = Picker(area, desktop, active_xid, windows)
+            session.open(area, get_inventory)
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
-            subprocess.run(["notify-send", "Layout Picker", str(error)], check=False)
+            notify_error(error)
             return 1
-        picker.place_popup()
         Gtk.main()
     return 0
 
@@ -525,10 +611,11 @@ def read_work_area(args):
 
 
 if __name__ == "__main__":
-    with startup:
-        try:
-            area = read_work_area(sys.argv[1:])
-        except RuntimeError as error:
-            subprocess.run(["notify-send", "Layout Picker", str(error)], check=False)
-            sys.exit(1)
-        sys.exit(main(area, initial_inventory.result))
+    args = sys.argv[1:]
+    try:
+        area = read_work_area(args)
+    except RuntimeError as error:
+        notify_error(error)
+        sys.exit(1)
+    bus_name = args[2] if args[0] == "--area-file" and len(args) == 3 else None
+    sys.exit(main(area, initial_inventory.result, bus_name))
