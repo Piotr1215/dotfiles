@@ -1556,7 +1556,10 @@ sync_opsbot_wait() {
     row=$(sync_task_export "$uuid") || return 1
     row=$(jq -ce 'if length == 1 then .[0] else error("expected one task") end' <<<"$row") || return 1
     if [[ "$delegate" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
-        if [[ "$(jq -r '.status' <<<"$row")" == pending ]]; then
+        # Taskwarrior 3 exports a hidden task as pending with a future wait, so
+        # status alone cannot tell a suspended task from one still to hide. A
+        # repeat mod changed nothing yet cost __tw.sh 10 to 50 s per task per run.
+        if jq -e '.status == "pending" and ((((.tags // []) | index("opsbot_suspended")) == null) or ((.wait // "") == ""))' <<<"$row" >/dev/null; then
             "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" +opsbot_suspended wait:2099-01-01 || return 1
         fi
     elif jq -e '(.tags // []) | index("opsbot_suspended") != null' <<<"$row" >/dev/null; then

@@ -125,6 +125,24 @@ teardown() {
     [ ! -s "$TEST_DIR/tw_calls" ]
 }
 
+@test "ops bot delegation leaves an already suspended taskwarrior 3 task alone" {
+    # Taskwarrior 3 exports a hidden task as pending with a future wait. Each
+    # sync run re-modded all 17 such tasks on 12 Dec, 10 to 50 s apiece.
+    export LINEAR_SYNC_TW="$TEST_DIR/tw"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$TEST_DIR/tw_calls"\n' > "$LINEAR_SYNC_TW"
+    chmod +x "$LINEAR_SYNC_TW"
+    task() { cat "$TEST_DIR/row"; }
+    printf '%s\n' '[{"uuid":"u1","status":"pending","wait":"20981231T230000Z","tags":["opsbot_suspended"]}]' > "$TEST_DIR/row"
+    run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
+    [ "$status" -eq 0 ]
+    [ ! -s "$TEST_DIR/tw_calls" ]
+    # A suspended tag whose wait someone cleared is hidden again.
+    printf '%s\n' '[{"uuid":"u1","status":"pending","tags":["opsbot_suspended"]}]' > "$TEST_DIR/row"
+    run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
+    [ "$status" -eq 0 ]
+    grep -Fx 'mod u1 +opsbot_suspended wait:2099-01-01' "$TEST_DIR/tw_calls"
+}
+
 @test "ops bot delegated issue does not create a task" {
     task() { echo '[]'; }
     create_and_annotate_task() { echo created > "$TEST_DIR/created"; }
