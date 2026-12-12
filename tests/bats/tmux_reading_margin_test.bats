@@ -137,11 +137,15 @@ EOF
   fn="$(sed -n '/^screen_has_dialog() {/,/^}/p' "$script")"
   dialog=$' Bash command\n\n Hook PreToolUse:Bash requires confirmation for this command:\n rm outside /tmp and ~/.cache: /home/x (rm-gate on the toggle board)\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n'
   quoted="$dialog$(printf 'agent output line\n%.0s' $(seq 20))"
-  run bash -c "$fn; printf '%s' \"\$1\" | screen_has_dialog" _ "$dialog"
+  # Claude Code 2.1.341 lower-cased dialog key hints; this footer is live 2.1.346.
+  lower=$' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n'
+  run bash -c "$fn; screen_has_dialog \"\$1\"" _ "$dialog"
   [ "$status" -eq 0 ]
-  run bash -c "$fn; printf '%s' \"\$1\" | screen_has_dialog" _ "$quoted"
+  run bash -c "$fn; screen_has_dialog \"\$1\"" _ "$lower"
+  [ "$status" -eq 0 ]
+  run bash -c "$fn; screen_has_dialog \"\$1\"" _ "$quoted"
   [ "$status" -ne 0 ]
-  run bash -c "$fn; printf '%s' 'just a shell prompt' | screen_has_dialog"
+  run bash -c "$fn; screen_has_dialog 'just a shell prompt'"
   [ "$status" -ne 0 ]
 }
 
