@@ -11,10 +11,10 @@ on_project_start:
 
 windows:
   - agents:
-      # The intake graph of the Slack class on the left (Piotr, 7 Dec: "the visualizer should be on the left"), the reply jobs
-      # top right, the roster under them.
+      # The intake feed of the Slack class on the left (Piotr, 7 Dec: "the visualizer should be on the left"; `m` in the feed shows
+      # the rules map), the reply jobs top right, the roster under them.
       layout: main-vertical
       panes:
-        - intake rules map events-slack --follow
+        - intake feed events-slack
         - python3 ~/.claude/scripts/__reply_trace.py jobs --follow
         - python3 ~/.claude/scripts/__agents_roster.py --watch
