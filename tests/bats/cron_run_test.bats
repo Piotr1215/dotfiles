@@ -686,3 +686,74 @@ pause_lib() {
   [ "$status" -eq 0 ]
   grep -q 'run start: job (pid [0-9]*, systemd)' "$LOG"
 }
+
+# Lock groups: CRON_LOCK names a group whose members take turns (the
+# Taskwarrior writers clashed on the database lock about 40 times a week).
+# Members of one group must never overlap, and a job in another group must not
+# wait for them, or the lock turns into a second, slower scheduler.
+@test "lock group members never overlap and another group runs alongside" {
+  events="${WORK}/events"
+  job="$(job_script member.sh '#!/usr/bin/env bash' \
+    "echo \"start \$1\" >>\"${events}\"" 'sleep 1' "echo \"end \$1\" >>\"${events}\"")"
+
+  CRON_LOCK=tw "$CRON_RUN" tw-a -- "$job" a &
+  a=$!
+  CRON_LOCK=tw "$CRON_RUN" tw-b -- "$job" b &
+  b=$!
+  CRON_LOCK=nas "$CRON_RUN" nas-c -- "$job" c &
+  c=$!
+  wait "$a" "$b" "$c"
+
+  [ "$(wc -l <"$events")" -eq 6 ]
+  tw=$(grep -E ' (a|b)$' "$events" | awk '{print $1}' | paste -sd' ')
+  [ "$tw" = "start end start end" ]
+  first_tw_end=$(grep -nE '^end (a|b)$' "$events" | head -1 | cut -d: -f1)
+  c_start=$(grep -n '^start c$' "$events" | cut -d: -f1)
+  [ "$c_start" -lt "$first_tw_end" ]
+  [ "$(jq -r .state "${CRON_STATE_DIR}/tw-a.json")" = no-hit ]
+  [ "$(jq -r .state "${CRON_STATE_DIR}/tw-b.json")" = no-hit ]
+}
+
+# A member that cannot get the lock within CRON_LOCK_WAIT is a clean skip. It
+# keeps the last real run in its state file, so a starved job still shows as
+# late, and under __cron_every.sh it exits 75 so the stamp does not advance.
+@test "a busy lock group skips cleanly and keeps the last state" {
+  mkdir -p "$CRON_STATE_DIR"
+  echo '{"job":"tw-a","ts":1,"state":"no-hit"}' >"${CRON_STATE_DIR}/tw-a.json"
+  flock -o "${CRON_STATE_DIR}/lock-tw" sleep 10 &
+  holder=$!
+  for _ in $(seq 50); do flock -n "${CRON_STATE_DIR}/lock-tw" true || break; sleep 0.1; done
+  job="$(job_script ran.sh '#!/usr/bin/env bash' "touch \"${WORK}/ran\"")"
+
+  CRON_LOCK=tw CRON_LOCK_WAIT=1 run "$CRON_RUN" tw-a -- "$job"
+  [ "$status" -eq 0 ]
+  CRON_LOCK=tw CRON_LOCK_WAIT=1 CRON_EVERY_STAMP=tw-a run "$CRON_RUN" tw-a -- "$job"
+  kill "$holder"
+
+  [ "$status" -eq 75 ]
+  [ ! -e "${WORK}/ran" ]
+  [ "$(jq -r .ts "${CRON_STATE_DIR}/tw-a.json")" = 1 ]
+  grep -q 'lock group tw still busy after 1s' "${CRON_STATE_DIR}/tw-a.log"
+}
+
+@test "a worker a job leaves behind does not keep its lock group" {
+  job="$(job_script spawner.sh '#!/usr/bin/env bash' \
+    "sleep 10 >/dev/null 2>&1 & echo \$! >\"${WORK}/worker\"")"
+
+  CRON_LOCK=tw run "$CRON_RUN" tw-a -- "$job"
+  worker=$(cat "${WORK}/worker")
+  free=0
+  flock -n "${CRON_STATE_DIR}/lock-tw" true && free=1
+  kill "$worker" 2>/dev/null || true
+
+  [ "$status" -eq 0 ]
+  [ "$free" -eq 1 ]
+}
+
+@test "a malformed lock group is refused as an error" {
+  job="$(job_script ran.sh '#!/usr/bin/env bash' "touch \"${WORK}/ran\"")"
+  CRON_LOCK='Tw Writers' run "$CRON_RUN" job -- "$job"
+  [ "$status" -eq 64 ]
+  [ ! -e "${WORK}/ran" ]
+  [ "$(state_of)" = error ]
+}

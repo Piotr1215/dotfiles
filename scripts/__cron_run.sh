@@ -276,6 +276,42 @@ if unmet=$(needs_unmet); then
     exit 75
 fi
 
+# Lock groups (sysadmin, 12 Dec 2026): CRON_LOCK on the crontab line names a
+# group whose members never run at the same time. The Taskwarrior writers
+# clashed on the database lock about 40 times a week, and the NAS backups
+# overlapped. Cron still runs every other job alongside them. The wrapper holds
+# ${STATE_DIR}/lock-<group> on fd 8 for the whole run and waits up to
+# CRON_LOCK_WAIT seconds (default 120) for it. A lock still busy after the wait
+# is a clean skip, like an ingest pause: the state file keeps the last real
+# run, so a job starved by its group still shows as late, and under
+# __cron_every.sh it exits 75 so the stamp does not advance. The job itself
+# runs with fd 8 closed, so a worker it leaves behind cannot keep the group
+# locked.
+if [ -n "${CRON_LOCK:-}" ]; then
+    case "$CRON_LOCK" in
+        *[!a-z0-9-]*)
+            wlog ERROR "=== refused: ${job}: CRON_LOCK '${CRON_LOCK}' is not a group name ([a-z0-9-])"
+            jq -n --arg job "$job" --argjson ts "$(date +%s)" --arg msg "CRON_LOCK '${CRON_LOCK}' is not a group name" \
+                --arg lp "$log_file" '{job: $job, ts: $ts, state: "error", exit_code: 64,
+                duration_s: 0, message: $msg, log_path: $lp}' >"${status_file}.tmp"
+            mv "${status_file}.tmp" "$status_file"
+            exit 64
+            ;;
+    esac
+    lock_wait="${CRON_LOCK_WAIT:-120}"
+    case "$lock_wait" in ''|*[!0-9]*) lock_wait=120 ;; esac
+    lock_file="${STATE_DIR}/lock-${CRON_LOCK}"
+    exec 8<>"$lock_file"
+    if ! flock -n 8; then
+        wlog INFO "waiting up to ${lock_wait}s for lock group ${CRON_LOCK}, held by $(head -c 200 "$lock_file" 2>/dev/null || echo unknown)"
+        if ! flock -w "$lock_wait" 8; then
+            wlog INFO "=== skipped: ${job} (pid $$, ${caller}): lock group ${CRON_LOCK} still busy after ${lock_wait}s"
+            exit "$pause_skip_code"
+        fi
+    fi
+    printf '%s pid %s since %s\n' "$job" "$$" "$(date '+%Y-%m-%d %H:%M:%S')" >"$lock_file"
+fi
+
 wlog INFO "=== run start: ${job} (pid $$, ${caller})"
 
 # Render the argv so it can be pasted back into a shell verbatim. Plain "$*"
@@ -392,7 +428,7 @@ before=$(wc -l <"$log_file")
 
 export PYTHONUNBUFFERED=1
 set +e
-"$@" 2>&1 | sed -u -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^/    /' >>"$log_file"
+"$@" 2>&1 8>&- | sed -u -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^/    /' 8>&- >>"$log_file"
 code=${PIPESTATUS[0]}
 set -e
 
