@@ -147,18 +147,17 @@ class Selection:
         return True
 
     def divide(self):
-        if self.target is not None:
-            for index in range(self.target, 0, -1):
-                self._swap(index, index - 1)
-            self.divider = 1
-            self.target = None
-            return
-        if self.divider is not None:
+        highlighted = self.highlighted_index()
+        if highlighted is None:
+            raise ValueError("Select a window before pressing |.")
+        if self.divider is not None and (self.target is None or self.target == 0):
             self.divider = None
             return
-        if not self.choices or len(self.choices) == 4:
-            raise ValueError("Put | between the left and right window keys.")
-        self.divider = len(self.choices)
+        for index in range(highlighted, 0, -1):
+            self._swap(index, index - 1)
+        self.divider = 1
+        if len(self.choices) > 1:
+            self.target = 0
 
     def remove(self, index):
         choice = self.choices.pop(index)

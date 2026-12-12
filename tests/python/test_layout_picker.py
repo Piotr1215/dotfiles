@@ -171,7 +171,7 @@ def test_bar_moves_selected_tile_left_and_stacks_others_in_order():
     assert selection.move_target(rectangles, 1, -1)
     assert selection.move_target(rectangles, 0, 1) and selection.target == 1
     selection.divide()
-    assert selection.target is None
+    assert selection.target == 0
     assert [choice.window for choice in selection.choices] == [CHROME_1, ALACRITTY, LIBREWOLF]
     assert frames(AREA, [choice.window for choice in selection.choices], selection.divider) == (
         (0, 30, 400, 900), (400, 30, 800, 450), (400, 480, 800, 450),

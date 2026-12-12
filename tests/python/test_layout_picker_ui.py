@@ -51,12 +51,13 @@ def test_keys():
     placed(2, 1)
     assert press("z", control)
     placed(1, 2)
-    assert press("bar") and press("l") and press("s")
+    assert press("c", control)
+    assert press("a") and press("bar") and press("c") and press("l") and press("s")
     placed(1, 2, 3, 4)
-    assert [tile.get_children()[1].get_text() for tile in picker.preview.get_children()] == ["1", "4", "2", "3"]
+    assert [tile.get_children()[1].get_text() for tile in picker.preview.get_children()] == ["1", "2", "3", "4"]
     assert not press("9")
     assert press("2", control)
-    placed(1, 2, 4)
+    placed(1, 3, 4)
     assert press("z", control)
     placed(1, 2, 3, 4)
     assert press("c", control)
@@ -73,7 +74,13 @@ def test_keys():
     placed(2, 5, 3)
     close_key = sys.argv[1]
     focus = 3
-    if close_key == "Escape":
+    if close_key == "Return":
+        assert press("bar")
+        placed(3, 2, 5)
+        assert picker.selection.target == 0
+        assert live.update.call_args.args[0][0] == (3, 0, 0, 400, 900)
+        assert press("bar") and picker.selection.divider is None
+    else:
         count = live.update.call_count
         assert press("Up") and picker.selection.target == 0
         assert press("Right") and picker.selection.target == 1
