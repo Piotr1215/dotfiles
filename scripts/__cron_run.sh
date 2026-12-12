@@ -188,12 +188,16 @@ run_taskwarrior_recurrence_primary() {
         flock -n 9 || exit 0
         recurrence_job=taskwarrior-recurrence
         recurrence_status="${STATE_DIR}/${recurrence_job}.json"
+        recurrence_ok="${TASKWARRIOR_RECURRENCE_OK:-${STATE_DIR}/.taskwarrior-recurrence.ok}"
         nudge_state="${CRON_ERROR_NUDGE_STATE:-$HOME/.claude/data/cron-error-nudged.json}"
         started=$(date +%s)
         code=0
         # shellcheck source=/dev/null
         source "${TASK_RETRY_LIB:-$HOME/.claude/scripts/__task_read_retry.sh}"
         output=$(task_retry_command "$task_bin" rc.context=none rc.recurrence=1 rc.verbose=nothing count 2>&1 >/dev/null) || code=$?
+        if [ "$code" -eq 0 ]; then
+            ok_tmp=$(mktemp "${recurrence_ok}.XXXXXX") && date +%s >"$ok_tmp" && mv "$ok_tmp" "$recurrence_ok"
+        fi
         if [ "$code" -ne 0 ]; then
             output="${output//$'\n'/; }"
             output="${output:-task exited non-zero}"
@@ -406,7 +410,27 @@ jq -n --arg job "$job" --argjson ts "$start_ts" --argjson pid "$$" \
     '{job: $job, ts: $ts, state: "running", pid: $pid, log_path: $lp, prev_duration_s: $prev}' >"$running_tmp"
 mv "$running_tmp" "$status_file"
 
-run_taskwarrior_recurrence_primary
+# Which runs expand recurrence (sysadmin, 12 Dec 2026). Before, every wrapped
+# run did, packet checks included, and those took the Taskwarrior lock 61 times
+# in a week. Now the taskwarrior lock group does it, inside its group lock:
+# __task_sync and intake-due run every 5 minutes. Any other job expands only
+# when the last successful expansion is older than 30 minutes, because speak
+# mode pauses every wrapped job except the reminders (SPEAK_KEEP_JOBS), and
+# without them daily recurring tasks would go missing for hours. The time of
+# the last success is its own stamp: the taskwarrior-recurrence status file is
+# not rewritten on a plain success, so an error stays until the watcher has
+# delivered it.
+recurrence_due() {
+    local ok_file last
+    [ "${CRON_LOCK:-}" = "${TASKWARRIOR_RECURRENCE_GROUP:-taskwarrior}" ] && return 0
+    ok_file="${TASKWARRIOR_RECURRENCE_OK:-${STATE_DIR}/.taskwarrior-recurrence.ok}"
+    last=$(cat "$ok_file" 2>/dev/null || echo 0)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    [ $(( $(date +%s) - last )) -ge "${TASKWARRIOR_RECURRENCE_STALE_S:-1800}" ]
+}
+if recurrence_due; then
+    run_taskwarrior_recurrence_primary
+fi
 
 count_file="${STATE_DIR}/${job}.count"
 rm -f "$count_file"

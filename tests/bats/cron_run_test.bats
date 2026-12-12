@@ -67,10 +67,11 @@ EOF
   [ "$(wc -l <"$TASK_CALLS")" -eq "$expected_calls" ]
   [ "$(state_of)" = no-hit ]
   jq -e '.job == "taskwarrior-recurrence" and .state == "error" and .exit_code == 7 and (.message | startswith("database is locked"))' "$CRON_STATE_DIR/taskwarrior-recurrence.json"
-  TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
+  # Later expansions come from the taskwarrior group, which expands every run.
+  CRON_LOCK=taskwarrior TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
   [ "$(jq -r .state "$CRON_STATE_DIR/taskwarrior-recurrence.json")" = error ]
   echo '["taskwarrior-recurrence"]' >"$CRON_ERROR_NUDGE_STATE"
-  TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
+  CRON_LOCK=taskwarrior TASKWARRIOR_BIN=/bin/true run "$CRON_RUN" job -- /bin/true
   [ "$(jq -r .state "$CRON_STATE_DIR/taskwarrior-recurrence.json")" = no-hit ]
 }
 
@@ -756,4 +757,56 @@ pause_lib() {
   [ "$status" -eq 64 ]
   [ ! -e "${WORK}/ran" ]
   [ "$(state_of)" = error ]
+}
+
+# Recurrence expansion moved into the taskwarrior lock group (sysadmin, 12 Dec):
+# packet checks took the Taskwarrior lock 61 times a week expanding it. Any
+# other job still expands once the last success is 30 minutes old, because
+# speak mode pauses every job but the reminders.
+recurrence_stub() {
+  export TASKWARRIOR_BIN="$BIN/task" TASK_CALLS="$WORK/task-calls"
+  printf '#!/usr/bin/env bash\necho call >>"$TASK_CALLS"\n%s\n' "${1:-exit 0}" >"$TASKWARRIOR_BIN"
+  chmod +x "$TASKWARRIOR_BIN"
+  : >"$TASK_CALLS"
+  mkdir -p "$CRON_STATE_DIR"
+}
+
+@test "a taskwarrior group job expands recurrence and stamps the success" {
+  recurrence_stub
+  date +%s >"${CRON_STATE_DIR}/.taskwarrior-recurrence.ok"
+  CRON_LOCK=taskwarrior run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 1 ]
+  [ "$(( $(date +%s) - $(cat "${CRON_STATE_DIR}/.taskwarrior-recurrence.ok") ))" -lt 60 ]
+}
+
+@test "a job outside the group skips recurrence while the last expansion is fresh" {
+  recurrence_stub
+  date +%s >"${CRON_STATE_DIR}/.taskwarrior-recurrence.ok"
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 0 ]
+  [ "$(state_of)" = no-hit ]
+}
+
+@test "a job outside the group expands recurrence once it is 30 minutes stale" {
+  recurrence_stub
+  echo $(( $(date +%s) - 1801 )) >"${CRON_STATE_DIR}/.taskwarrior-recurrence.ok"
+  run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TASK_CALLS")" -eq 1 ]
+  [ "$(( $(date +%s) - $(cat "${CRON_STATE_DIR}/.taskwarrior-recurrence.ok") ))" -lt 60 ]
+}
+
+@test "a locked recurrence in a group job still records its error without failing the job" {
+  recurrence_stub "echo 'database is locked' >&2; exit 7"
+  printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
+  chmod +x "$BIN/sleep"
+  export PATH="$BIN:$PATH"
+  CRON_LOCK=taskwarrior run "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  [ "$(state_of)" = no-hit ]
+  [ "$(jq -r .state "${CRON_STATE_DIR}/taskwarrior-recurrence.json")" = error ]
+  grep -q 'database is locked' <<<"$(jq -r .message "${CRON_STATE_DIR}/taskwarrior-recurrence.json")"
+  [ ! -e "${CRON_STATE_DIR}/.taskwarrior-recurrence.ok" ]
 }
