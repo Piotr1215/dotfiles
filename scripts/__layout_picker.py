@@ -239,6 +239,9 @@ class Picker(Gtk.Window):
         width, height = self.preview_size
         geometry = ()
         fit_error = None
+        highlighted = self.selection.target
+        if highlighted is None:
+            highlighted = count - 1
         if count:
             try:
                 geometry = frames(self.area, [choice.window for choice in choices], self.selection.divider)
@@ -251,7 +254,7 @@ class Picker(Gtk.Window):
                 left, top = (rx - x) * width // area_width, (ry - y) * height // area_height
                 right = (rx + rw - x) * width // area_width
                 bottom = (ry + rh - y) * height // area_height
-                tile = self.tile(choice, index == count - 1,
+                tile = self.tile(choice, index == highlighted,
                                  max(1, right - left - 6), max(1, bottom - top - 6))
                 self.preview.put(tile, left + 3, top + 3)
         else:
@@ -266,7 +269,9 @@ class Picker(Gtk.Window):
             style = chip.get_style_context()
             (style.add_class if key in selected else style.remove_class)("selected")
             (style.remove_class if key in groups else style.add_class)("closed")
-        self.help.set_text("| divides   ·   ^ pins next   ·   Tab swaps windows   ·   Enter / Esc keeps")
+        self.help.set_text(
+            "Shift+letter selects   ·   | divides   ·   ^ pins next   ·   Tab swaps   ·   Enter / Esc keeps"
+        )
         try:
             if count == 0 or (count == 1 and not self.last_placements):
                 self.apply_preview([])
@@ -279,7 +284,11 @@ class Picker(Gtk.Window):
             else:
                 windows = [choice.window for choice in choices]
                 self.apply_preview([(window.xid, *rect) for window, rect in zip(windows, geometry)])
-                self.message("")
+                if self.selection.target is None:
+                    self.message("")
+                else:
+                    key = choices[self.selection.target].key
+                    self.message(f"{APPS[key].name} selected   ·   App letter swaps   ·   | moves left")
         except (ValueError, RuntimeError) as error:
             self.message(str(error), error=True)
 
@@ -294,6 +303,12 @@ class Picker(Gtk.Window):
             self.last_placements = placements
 
     def select(self, key):
+        if self.selection.target is not None:
+            if self.selection.swap_target(key):
+                self.refresh()
+            else:
+                self.message(f"No other {APPS[key].name} tile to swap with.", error=True)
+            return
         pinned, self.pin_next = self.pin_next, False
         try:
             choice = self.selection.toggle(key, self.groups().get(key, ()), pinned=pinned)
@@ -376,13 +391,21 @@ class Picker(Gtk.Window):
                 if self.selection.divider == len(self.selection.choices):
                     self.message("Type the apps for the right side")
         elif key in ("asciicircum", "dead_circumflex"):
+            self.selection.target = None
             self.pin_next = not self.pin_next
             self.message("Pin the next window" if self.pin_next else "")
         elif key == "tab":
             if self.selection.cycle(self.groups()):
                 self.refresh()
         elif key in APPS:
-            self.select(key)
+            if event.state & Gdk.ModifierType.SHIFT_MASK:
+                self.pin_next = False
+                if self.selection.select_target(key):
+                    self.refresh()
+                else:
+                    self.message(f"No {APPS[key].name} tile to select.", error=True)
+            else:
+                self.select(key)
         else:
             return False
         return True

@@ -122,6 +122,59 @@ def test_tab_leaves_a_pending_split_in_typing_order():
     assert [choice.key for choice in selection.choices] == ["c", "s"]
 
 
+def test_shift_selects_the_tiled_chrome_even_if_another_window_is_open():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("s", [SLACK], pinned=True)
+    selection.toggle("l", [LIBREWOLF])
+    assert selection.select_target("c")
+    assert selection.target == 0
+    assert selection.swap_target("s")
+    assert selection.target is None
+    assert [(choice.window, choice.pinned) for choice in selection.choices] == [
+        (SLACK, False), (CHROME_1, True), (LIBREWOLF, False),
+    ]
+
+
+def test_repeating_shift_letter_selects_another_tiled_instance():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("s", [SLACK])
+    assert selection.select_target("c") and selection.target == 1
+    assert selection.select_target("c") and selection.target == 0
+    assert selection.swap_target("s")
+    assert [choice.window for choice in selection.choices] == [SLACK, CHROME_2, CHROME_1]
+
+
+def test_bar_moves_selected_tile_left_and_stacks_others_in_order():
+    selection = Selection()
+    selection.toggle("a", [ALACRITTY])
+    selection.toggle("c", [CHROME_1], pinned=True)
+    selection.toggle("l", [LIBREWOLF])
+    assert selection.select_target("c")
+    selection.divide()
+    assert selection.target is None
+    assert [(choice.window, choice.pinned) for choice in selection.choices] == [
+        (CHROME_1, False), (ALACRITTY, True), (LIBREWOLF, False),
+    ]
+    assert frames(AREA, [choice.window for choice in selection.choices], selection.divider) == (
+        (0, 30, 400, 900), (400, 30, 800, 450), (400, 480, 800, 450),
+    )
+
+
+def test_unknown_swap_target_changes_nothing_and_backspace_cancels_selection():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1])
+    selection.toggle("s", [SLACK])
+    assert selection.select_target("c")
+    assert not selection.swap_target("a")
+    assert selection.target == 0
+    assert selection.backspace() is None
+    assert selection.target is None
+    assert [choice.window for choice in selection.choices] == [CHROME_1, SLACK]
+
+
 def test_four_windows_go_clockwise_and_share_edges_on_odd_sized_monitor():
     assert frames((1920, 33, 1001, 1003), [CHROME_1, CHROME_2, ALACRITTY, LIBREWOLF]) == (
         (1920, 33, 500, 501), (2420, 33, 501, 501),

@@ -84,8 +84,40 @@ class Selection:
     def __init__(self):
         self.choices = []
         self.divider = None
+        self.target = None
+
+    def select_target(self, key):
+        matches = [index for index, choice in reversed(list(enumerate(self.choices)))
+                   if choice.key == key and choice.window is not None]
+        if not matches:
+            return False
+        index = matches.index(self.target) + 1 if self.target in matches else 0
+        self.target = matches[index % len(matches)]
+        return True
+
+    def _swap(self, left, right):
+        first, second = self.choices[left], self.choices[right]
+        first.key, second.key = second.key, first.key
+        first.window, second.window = second.window, first.window
+
+    def swap_target(self, key):
+        if self.target is None:
+            return False
+        for index in reversed(range(len(self.choices))):
+            choice = self.choices[index]
+            if index != self.target and choice.key == key and choice.window is not None:
+                self._swap(self.target, index)
+                self.target = None
+                return True
+        return False
 
     def divide(self):
+        if self.target is not None:
+            for index in range(self.target, 0, -1):
+                self._swap(index, index - 1)
+            self.divider = 1
+            self.target = None
+            return
         if not self.choices or len(self.choices) == 4:
             raise ValueError("Put | between the left and right window keys.")
         count = len(self.choices)
@@ -93,12 +125,18 @@ class Selection:
 
     def remove(self, index):
         choice = self.choices.pop(index)
+        if self.target == index:
+            self.target = None
+        elif self.target is not None and index < self.target:
+            self.target -= 1
         if self.divider is not None and index < self.divider:
             self.divider = self.divider - 1 or None
         return choice
 
     def backspace(self):
-        if self.divider == len(self.choices):
+        if self.target is not None:
+            self.target = None
+        elif self.divider == len(self.choices):
             self.divider = None
         elif self.choices:
             return self.remove(len(self.choices) - 1)
@@ -142,8 +180,7 @@ class Selection:
             left, right = self.choices
             if left.window is None or right.window is None:
                 return False
-            left.key, right.key = right.key, left.key
-            left.window, right.window = right.window, left.window
+            self._swap(0, 1)
             return True
 
         by_key = {}
