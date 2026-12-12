@@ -118,10 +118,12 @@ class Selection:
             self.divider = 1
             self.target = None
             return
+        if self.divider is not None:
+            self.divider = None
+            return
         if not self.choices or len(self.choices) == 4:
             raise ValueError("Put | between the left and right window keys.")
-        count = len(self.choices)
-        self.divider = None if self.divider == count else count
+        self.divider = len(self.choices)
 
     def remove(self, index):
         choice = self.choices.pop(index)

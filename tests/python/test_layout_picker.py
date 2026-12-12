@@ -83,6 +83,24 @@ def test_divider_stays_on_screen_boundary_as_right_column_grows():
     assert selection.divider is None
 
 
+@pytest.mark.parametrize("extra_windows", [[], [("s", SLACK)]])
+def test_second_bar_clears_an_active_divider_without_reordering_tiles(extra_windows):
+    selection = Selection()
+    selection.toggle("a", [ALACRITTY])
+    selection.toggle("c", [CHROME_1])
+    selection.divide()
+    selection.toggle("l", [LIBREWOLF])
+    for key, window in extra_windows:
+        selection.toggle(key, [window])
+    windows = [choice.window for choice in selection.choices]
+    assert frames(AREA, windows, selection.divider) != frames(AREA, windows)
+
+    selection.divide()
+
+    assert selection.divider is None
+    assert [choice.window for choice in selection.choices] == windows
+
+
 def test_tab_swaps_actual_chrome_windows_but_pin_stays_in_second_slot():
     selection = Selection()
     selection.toggle("a", [ALACRITTY])
