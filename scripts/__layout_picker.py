@@ -7,7 +7,15 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from __layout_picker_x11 import snapshot
+
+if __name__ == "__main__":
+    # Window discovery only reads X11 state and can finish during GTK startup.
+    startup = ThreadPoolExecutor(max_workers=1)
+    initial_inventory = startup.submit(snapshot)
 
 import gi
 
@@ -18,7 +26,6 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from __layout_picker_apps import APPS, app_key, launch_app
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
-from __layout_picker_x11 import snapshot
 
 
 CSS = b"""
@@ -450,7 +457,7 @@ class Picker(Gtk.Window):
             Gtk.main_quit()
 
 
-def main(area):
+def main(area, get_inventory=snapshot):
     if not Gtk.init_check()[0]:
         print("Could not open the display for Layout Picker.", file=sys.stderr)
         return 1
@@ -462,7 +469,7 @@ def main(area):
         except BlockingIOError:
             return 0
         try:
-            desktop, active_xid, windows = snapshot()
+            desktop, active_xid, windows = get_inventory()
             picker = Picker(area, desktop, active_xid, windows)
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
@@ -473,5 +480,22 @@ def main(area):
     return 0
 
 
+def read_work_area(args):
+    try:
+        value = Path(args[1]).read_text() if args[0] == "--area-file" else args[0]
+        x, y, width, height = map(int, value.split())
+    except (OSError, IndexError, ValueError):
+        raise RuntimeError("Could not determine the screen work area.") from None
+    if width <= 0 or height <= 0:
+        raise RuntimeError("Could not determine the screen work area.")
+    return x, y, width, height
+
+
 if __name__ == "__main__":
-    sys.exit(main(tuple(map(int, sys.argv[1].split()))))
+    with startup:
+        try:
+            area = read_work_area(sys.argv[1:])
+        except RuntimeError as error:
+            subprocess.run(["notify-send", "Layout Picker", str(error)], check=False)
+            sys.exit(1)
+        sys.exit(main(area, initial_inventory.result))
