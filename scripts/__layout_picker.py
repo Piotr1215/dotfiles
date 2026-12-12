@@ -7,19 +7,17 @@ import os
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from __layout_picker_apps import APPS, app_key, launch_app
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
-from __layout_picker_thumbnails import WindowThumbnails
 from __layout_picker_x11 import snapshot
 
 
@@ -29,6 +27,7 @@ CSS = b"""
 .picker .preview { background: #171a22; border-radius: 9px; }
 .picker .tile { background: #2e3544; border: 1px solid #505e75; border-radius: 7px; }
 .picker .tile.last { background: #35485a; border-color: #85d0e7; }
+.picker .slot { background: #232630; border-radius: 4px; padding: 2px 6px; }
 .picker .key { font-family: monospace; font-weight: bold; color: #a4dced; }
 .picker .app-name { font-weight: bold; font-size: 1.12em; }
 .picker .muted { color: #b6becd; }
@@ -68,14 +67,10 @@ class Picker(Gtk.Window):
         self.area, self.desktop = area, desktop
         self.active_xid = active_xid
         self.selection = Selection()
+        self.history = []
         self.live = LiveLayout(desktop)
         self.windows = windows
         self.pin_next = False
-        self.thumbnails = WindowThumbnails()
-        self.thumbnail_images = {}
-        self.thumbnail_source = 0
-        self.thumbnail_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="window-preview")
-        self.thumbnail_job = None
         self.pending = {}
         self.poll_source = 0
         self.last_placements = []
@@ -117,7 +112,7 @@ class Picker(Gtk.Window):
         for key, app in APPS.items():
             chip = Gtk.Button(can_focus=False)
             chip.get_style_context().add_class("app-key")
-            chip.connect("clicked", lambda _button, app_key=key: self.select(app_key))
+            chip.connect("clicked", lambda _button, app_key=key: self.select_chip(app_key))
             line = Gtk.Box(spacing=5)
             line.pack_start(label(key, "key"), False, False, 0)
             line.pack_start(label(app.name), False, False, 0)
@@ -142,7 +137,6 @@ class Picker(Gtk.Window):
         self.present()
         if self.grab_keyboard():
             self.grab_source = GLib.timeout_add(30, self.grab_keyboard)
-        self.thumbnail_source = GLib.timeout_add(500, self.update_thumbnails)
 
     def grab_keyboard(self):
         seat = self.get_display().get_default_seat()
@@ -175,13 +169,11 @@ class Picker(Gtk.Window):
                 groups.setdefault(key, []).append(window)
         return groups
 
-    def tile(self, choice, last, width, height):
+    def tile(self, choice, slot, last, width, height):
         tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         tile.set_size_request(width, height)
         image = icon(choice.key, 22)
         tile.pack_start(image, True, True, 0)
-        if choice.window:
-            self.thumbnail_images[choice.window.xid] = (image, max(1, width - 18), max(1, height - 52))
         name = APPS[choice.key].name
         heading = label(f"{'^' if choice.pinned else ''}{choice.key}  {name}", "app-name")
         tile.pack_start(heading, False, False, 0)
@@ -194,36 +186,15 @@ class Picker(Gtk.Window):
         style.add_class("tile")
         if last:
             style.add_class("last")
-        return tile
-
-    def update_thumbnails(self):
-        if self.thumbnail_job is not None:
-            if not self.thumbnail_job.done():
-                return GLib.SOURCE_CONTINUE
-            for xid, width, height, thumbnail in self.thumbnail_job.result():
-                if thumbnail is None or xid not in self.thumbnail_images:
-                    continue
-                image, current_width, current_height = self.thumbnail_images[xid]
-                if (width, height) == (current_width, current_height):
-                    image.set_from_pixbuf(thumbnail)
-            self.thumbnail_job = None
-        if self.thumbnail_images:
-            requests = [(xid, width, height) for xid, (_, width, height) in self.thumbnail_images.items()]
-            self.thumbnail_job = self.thumbnail_worker.submit(self.capture_thumbnails, requests)
-        return GLib.SOURCE_CONTINUE
-
-    def capture_thumbnails(self, requests):
-        self.thumbnails.invalidate()
-        results = []
-        for xid, width, height in requests:
-            thumbnail = self.thumbnails.get(xid, min(width, 420), min(height, 220))
-            if thumbnail is not None:
-                w, h = thumbnail.get_width(), thumbnail.get_height()
-                scale = min(width / w, height / h)
-                thumbnail = thumbnail.scale_simple(max(1, int(w * scale)), max(1, int(h * scale)),
-                                                   GdkPixbuf.InterpType.BILINEAR)
-            results.append((xid, width, height, thumbnail))
-        return results
+        numbered_tile = Gtk.Overlay()
+        numbered_tile.add(tile)
+        badge = label(str(slot), "slot")
+        badge.set_halign(Gtk.Align.START)
+        badge.set_valign(Gtk.Align.START)
+        badge.set_margin_start(7)
+        badge.set_margin_top(7)
+        numbered_tile.add_overlay(badge)
+        return numbered_tile
 
     def message(self, message, error=False):
         style = self.status.get_style_context()
@@ -235,7 +206,6 @@ class Picker(Gtk.Window):
         count = len(choices)
         for child in self.preview.get_children():
             self.preview.remove(child)
-        self.thumbnail_images.clear()
         width, height = self.preview_size
         geometry = ()
         fit_error = None
@@ -248,13 +218,14 @@ class Picker(Gtk.Window):
             except ValueError as error:
                 fit_error = str(error)
             visual = geometry or frames(self.area, [None] * count, self.selection.divider)
+            slots = {index: slot for slot, index in enumerate(self.selection.clockwise_indices(), 1)}
             x, y, area_width, area_height = self.area
             for index, (choice, rect) in enumerate(zip(choices, visual)):
                 rx, ry, rw, rh = rect
                 left, top = (rx - x) * width // area_width, (ry - y) * height // area_height
                 right = (rx + rw - x) * width // area_width
                 bottom = (ry + rh - y) * height // area_height
-                tile = self.tile(choice, index == highlighted,
+                tile = self.tile(choice, slots[index], index == highlighted,
                                  max(1, right - left - 6), max(1, bottom - top - 6))
                 self.preview.put(tile, left + 3, top + 3)
         else:
@@ -270,12 +241,13 @@ class Picker(Gtk.Window):
             (style.add_class if key in selected else style.remove_class)("selected")
             (style.remove_class if key in groups else style.add_class)("closed")
         self.help.set_text(
-            "Shift+letter selects   ·   | divides   ·   ^ pins next   ·   Tab swaps   ·   Enter / Esc keeps"
+            "Shift+letter selects   ·   | divides   ·   ^ pins next   ·   Tab swaps   ·   Enter / Esc keeps\n"
+            "Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
         )
         try:
-            if count == 0 or (count == 1 and not self.last_placements):
+            if count == 0:
                 self.apply_preview([])
-                self.message("Add another window" if count else "")
+                self.message("")
             elif any(choice.window is None for choice in choices):
                 names = ", ".join(APPS[choice.key].name for choice in choices if choice.window is None)
                 self.message(f"Opening {names}…")
@@ -301,6 +273,18 @@ class Picker(Gtk.Window):
                 # to this popup. Return visual focus to it after the batch.
                 self.present()
             self.last_placements = placements
+
+    def checkpoint(self):
+        return self.selection.checkpoint(), self.pin_next
+
+    def remember(self, before):
+        if before != self.checkpoint():
+            self.history.append(before)
+
+    def select_chip(self, key):
+        before = self.checkpoint()
+        self.select(key)
+        self.remember(before)
 
     def select(self, key):
         if self.selection.target is not None:
@@ -365,16 +349,52 @@ class Picker(Gtk.Window):
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
+    def on_control(self, key):
+        if key == "z":
+            if not self.history:
+                return True
+            previous, self.pin_next = self.history.pop()
+            self.selection.restore(previous)
+            self.selection.resolve(self.groups())
+        elif key == "c":
+            before = self.checkpoint()
+            self.selection = Selection()
+            self.pin_next = False
+            self.remember(before)
+        elif (digit := key.removeprefix("kp_")) in ("1", "2", "3", "4"):
+            slot = int(digit) - 1
+            indices = self.selection.clockwise_indices()
+            if slot >= len(indices):
+                return True
+            before = self.checkpoint()
+            self.selection.remove(indices[slot])
+            self.remember(before)
+        else:
+            return False
+        deadline = time.monotonic() + LAUNCH_TIMEOUT
+        self.pending = {choice.key: self.pending.get(choice.key, deadline)
+                        for choice in self.selection.choices if choice.window is None}
+        if self.pending and not self.poll_source:
+            self.poll_source = GLib.timeout_add(200, self.poll_launches)
+        elif not self.pending and self.poll_source:
+            GLib.source_remove(self.poll_source)
+            self.poll_source = 0
+        self.refresh()
+        return True
+
     def on_key(self, _widget, event):
-        if event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK |
-                          Gdk.ModifierType.SUPER_MASK):
+        if event.state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK):
             return False
         key = (Gdk.keyval_name(event.keyval) or "").lower()
+        if event.state & Gdk.ModifierType.CONTROL_MASK:
+            return self.on_control(key)
+        before = self.checkpoint()
         if key in ("return", "kp_enter", "escape"):
             self.kept = True
             self.keep_time = event.time
             self.hide()
             self.destroy()
+            return True
         elif key == "backspace":
             if self.pin_next:
                 self.pin_next = False
@@ -408,6 +428,7 @@ class Picker(Gtk.Window):
                 self.select(key)
         else:
             return False
+        self.remember(before)
         return True
 
     def on_destroy(self, _widget):
@@ -415,10 +436,6 @@ class Picker(Gtk.Window):
             GLib.source_remove(self.poll_source)
         if self.grab_source:
             GLib.source_remove(self.grab_source)
-        if self.thumbnail_source:
-            GLib.source_remove(self.thumbnail_source)
-        self.thumbnail_worker.submit(self.thumbnails.close)
-        self.thumbnail_worker.shutdown(wait=False)
         if self.keyboard_seat is not None:
             self.keyboard_seat.ungrab()
             self.keyboard_seat = None

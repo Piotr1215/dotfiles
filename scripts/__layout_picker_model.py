@@ -1,6 +1,6 @@
 """Window selection and geometry for the letter-driven layout picker."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from __layout_picker_x11 import Window
 
@@ -85,6 +85,19 @@ class Selection:
         self.choices = []
         self.divider = None
         self.target = None
+
+    def checkpoint(self):
+        return tuple(replace(choice) for choice in self.choices), self.divider, self.target
+
+    def restore(self, checkpoint):
+        choices, self.divider, self.target = checkpoint
+        self.choices = [replace(choice) for choice in choices]
+
+    def clockwise_indices(self):
+        count = len(self.choices)
+        if self.divider is not None and 0 < self.divider < count:
+            return (0, *range(self.divider, count), *range(self.divider - 1, 0, -1))
+        return tuple(range(count))
 
     def select_target(self, key):
         matches = [index for index, choice in reversed(list(enumerate(self.choices)))
