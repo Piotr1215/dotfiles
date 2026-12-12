@@ -86,6 +86,7 @@ class Picker(Gtk.Window):
         self.last_placements = []
         self.kept = False
         self.keep_time = 0
+        self.keep_after_launch = False
         self.chips = {}
         self.window_counts = {}
         self.keyboard_seat = None
@@ -256,7 +257,7 @@ class Picker(Gtk.Window):
             (style.remove_class if key in groups else style.add_class)("closed")
         self.help.set_text(
             "Arrows / Ctrl+HJKL selects   ·   Number swaps   ·   | divides   ·   Tab swaps   ·   Enter / Esc keeps\n"
-            "Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
+            "Shift+letter replaces   ·   Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
         )
         try:
             if count == 0:
@@ -297,6 +298,25 @@ class Picker(Gtk.Window):
         self.select(key)
         self.remember(before)
 
+    def wait_for_app(self, key):
+        launch_app(key)
+        self.pending[key] = time.monotonic() + LAUNCH_TIMEOUT
+        if not self.poll_source:
+            self.poll_source = GLib.timeout_add(200, self.poll_launches)
+
+    def replace_window(self, key):
+        before = self.selection.checkpoint()
+        try:
+            choice = self.selection.replace_highlighted(key, self.groups().get(key, ()))
+            if choice.window is None:
+                self.wait_for_app(key)
+        except (ValueError, RuntimeError) as error:
+            self.selection.restore(before)
+            self.message(str(error), error=True)
+            return
+        self.sync_launches()
+        self.refresh()
+
     def select(self, key):
         try:
             choice = self.selection.toggle(key, self.groups().get(key, ()))
@@ -310,14 +330,11 @@ class Picker(Gtk.Window):
             return
         if choice.window is None:
             try:
-                launch_app(key)
+                self.wait_for_app(key)
             except RuntimeError as error:
                 self.selection.remove(len(self.selection.choices) - 1)
                 self.message(str(error), error=True)
                 return
-            self.pending[key] = time.monotonic() + LAUNCH_TIMEOUT
-            if not self.poll_source:
-                self.poll_source = GLib.timeout_add(200, self.poll_launches)
         self.refresh()
         if choice.window is None:
             self.message(f"Opening {APPS[key].name}…")
@@ -336,10 +353,11 @@ class Picker(Gtk.Window):
             expired = [key for key, deadline in self.pending.items()
                        if key in waiting and time.monotonic() >= deadline]
             if expired:
+                available = {window.xid for window in self.windows}
                 for index in reversed(range(len(self.selection.choices))):
                     choice = self.selection.choices[index]
                     if choice.key in expired and choice.window is None:
-                        self.selection.remove(index)
+                        self.selection.cancel_pending(index, available)
             finished = waiting != set(self.pending) or bool(expired)
             self.pending = {key: deadline for key, deadline in self.pending.items()
                             if key in waiting and key not in expired}
@@ -347,10 +365,13 @@ class Picker(Gtk.Window):
             self.present()
             self.refresh()
         if expired:
+            self.keep_after_launch = False
             self.message("No window opened for " + ", ".join(APPS[key].name for key in expired),
                          error=True)
         if not self.pending:
             self.poll_source = 0
+            if self.keep_after_launch:
+                self.keep_layout()
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
@@ -373,6 +394,12 @@ class Picker(Gtk.Window):
             self.remember(before)
         else:
             return False
+        self.keep_after_launch = False
+        self.sync_launches()
+        self.refresh()
+        return True
+
+    def sync_launches(self):
         deadline = time.monotonic() + LAUNCH_TIMEOUT
         self.pending = {choice.key: self.pending.get(choice.key, deadline)
                         for choice in self.selection.choices if choice.window is None}
@@ -381,8 +408,11 @@ class Picker(Gtk.Window):
         elif not self.pending and self.poll_source:
             GLib.source_remove(self.poll_source)
             self.poll_source = 0
-        self.refresh()
-        return True
+
+    def keep_layout(self):
+        self.kept = True
+        self.hide()
+        self.destroy()
 
     def on_key(self, _widget, event):
         if event.state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK):
@@ -401,10 +431,11 @@ class Picker(Gtk.Window):
             return self.on_control(key)
         before = self.selection.checkpoint()
         if key in ("return", "kp_enter", "escape"):
-            self.kept = True
             self.keep_time = event.time
-            self.hide()
-            self.destroy()
+            if any(choice.previous for choice in self.selection.choices):
+                self.keep_after_launch = True
+            else:
+                self.keep_layout()
             return True
         elif key == "backspace":
             if (removed := self.selection.backspace()) and removed.window is None:
@@ -427,10 +458,12 @@ class Picker(Gtk.Window):
                 self.refresh()
         elif key in APPS:
             if event.state & Gdk.ModifierType.SHIFT_MASK:
-                return False
-            self.select(key)
+                self.replace_window(key)
+            else:
+                self.select(key)
         else:
             return False
+        self.keep_after_launch = False
         self.remember(before)
         return True
 

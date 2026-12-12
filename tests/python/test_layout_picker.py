@@ -190,6 +190,19 @@ def test_unknown_swap_target_changes_nothing_and_backspace_cancels_selection():
     assert [choice.window for choice in selection.choices] == [CHROME_1, SLACK]
 
 
+def test_missing_replacement_reserves_the_slot_and_can_restore_it():
+    selection = Selection()
+    selection.toggle("a", [ALACRITTY])
+    selection.toggle("c", [CHROME_1])
+    selection.move_target(frames(AREA, [ALACRITTY, CHROME_1]), 0, -1)
+    replacement = selection.replace_highlighted("s", [])
+    assert selection.choices[0] is replacement
+    assert replacement.previous == ("a", ALACRITTY)
+    assert selection.next_window([ALACRITTY]) is None
+    selection.cancel_pending(0, {ALACRITTY.xid, CHROME_1.xid})
+    assert [choice.window for choice in selection.choices] == [ALACRITTY, CHROME_1]
+
+
 def test_four_windows_go_clockwise_and_share_edges_on_odd_sized_monitor():
     assert frames((1920, 33, 1001, 1003), [CHROME_1, CHROME_2, ALACRITTY, LIBREWOLF]) == (
         (1920, 33, 500, 501), (2420, 33, 501, 501),

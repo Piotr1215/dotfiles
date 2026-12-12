@@ -77,6 +77,7 @@ def frames(work_area, windows, divider=None):
 class Choice:
     key: str
     window: Window | None = None
+    previous: tuple[str, Window] | None = None
 
 
 class Selection:
@@ -133,9 +134,7 @@ class Selection:
         return changed
 
     def _swap(self, left, right):
-        first, second = self.choices[left], self.choices[right]
-        first.key, second.key = second.key, first.key
-        first.window, second.window = second.window, first.window
+        self.choices[left], self.choices[right] = self.choices[right], self.choices[left]
 
     def swap_target(self, number):
         source = self.highlighted_index()
@@ -180,7 +179,29 @@ class Selection:
 
     def next_window(self, windows):
         taken = {choice.window.xid for choice in self.choices if choice.window}
+        taken.update(choice.previous[1].xid for choice in self.choices if choice.previous)
         return next((win for win in sorted(windows, key=lambda win: win.xid) if win.xid not in taken), None)
+
+    def replace_highlighted(self, key, windows):
+        index = self.highlighted_index()
+        if index is None:
+            raise ValueError("Select a tile to replace first.")
+        window = self.next_window(windows)
+        if window is None and (windows or any(choice.key == key for choice in self.choices)):
+            raise ValueError("No unused window for that key.")
+        current = self.choices[index]
+        previous = (current.key, current.window) if current.window else current.previous
+        choice = Choice(key, window, previous if window is None else None)
+        self.choices[index] = choice
+        self.target = index
+        return choice
+
+    def cancel_pending(self, index, available):
+        previous = self.choices[index].previous
+        if previous is not None and previous[1].xid in available:
+            self.choices[index] = Choice(*previous)
+        else:
+            self.remove(index)
 
     def toggle(self, key, windows):
         """Return the added choice, or None when the key removes a choice."""
@@ -204,6 +225,8 @@ class Selection:
         for choice in self.choices:
             if choice.window is None:
                 choice.window = self.next_window(window_groups.get(choice.key, ()))
+                if choice.window is not None:
+                    choice.previous = None
 
     def cycle(self, window_groups):
         """Swap a pair or rotate a repeated app."""

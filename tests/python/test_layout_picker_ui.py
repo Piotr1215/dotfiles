@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("close_key", ["Return", "Escape"])
+@pytest.mark.parametrize("close_key", ["Return", "Escape", "Replace"])
 def test_single_app_and_layout_editing_keys(close_key):
     xvfb_run = shutil.which("xvfb-run")
     if not xvfb_run:
@@ -34,6 +34,7 @@ picker = ui.Picker((0, 0, 1200, 900), 0, 1, windows)
 picker.grab_keyboard = Mock(return_value=False)
 picker.place_popup()
 control = ui.Gdk.ModifierType.CONTROL_MASK
+shift = ui.Gdk.ModifierType.SHIFT_MASK
 
 def press(key, state=0):
     return picker.on_key(picker, SimpleNamespace(keyval=ui.Gdk.keyval_from_name(key), state=state, time=0))
@@ -69,6 +70,11 @@ def test_keys():
     assert press("k", control) and picker.selection.target == 2
     assert press("1")
     placed(3, 2, 1, 4)
+    assert press("C", shift)
+    placed(5, 2, 1, 4)
+    assert picker.selection.target == 0
+    assert press("z", control)
+    placed(3, 2, 1, 4)
     assert press("c", control)
     assert press("c") and press("c") and press("h", control) and press("l")
     placed(2, 5, 3)
@@ -80,7 +86,7 @@ def test_keys():
         assert picker.selection.target == 0
         assert live.update.call_args.args[0][0] == (3, 0, 0, 400, 900)
         assert press("bar") and picker.selection.divider is None
-    else:
+    elif close_key == "Escape":
         count = live.update.call_count
         assert press("Up") and picker.selection.target == 0
         assert press("Right") and picker.selection.target == 1
@@ -91,7 +97,21 @@ def test_keys():
         assert press("1")
         placed(5, 2, 3)
         focus = 5
-    assert press(close_key)
+    if close_key == "Replace":
+        assert press("Up") and picker.selection.target == 0
+        ui.launch_app = Mock()
+        assert press("D", shift)
+        placed(2, 5, 3)
+        ui.launch_app.assert_called_once_with("d")
+        assert press("Return") and picker.get_visible()
+        codex = Window(7, "Codex", "Codex")
+        ui.snapshot = lambda: (0, 1, [*windows, codex])
+        ui.GLib.source_remove(picker.poll_source)
+        picker.poll_launches()
+        placed(7, 5, 3)
+        focus = 7
+    else:
+        assert press(close_key)
     live.finish.assert_called_once_with(keep=True, focus=focus, timestamp=0)
 
 errors = []
