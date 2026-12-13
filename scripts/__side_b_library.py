@@ -49,12 +49,6 @@ def music_dir() -> Path:
     return Path(os.environ.get("MUSIC_DIR", Path.home() / "music"))
 
 
-def mode_file() -> Path:
-    if "TMUX_READING_MARGIN_TIMEOFF_FILE" in os.environ:
-        return Path(os.environ["TMUX_READING_MARGIN_TIMEOFF_FILE"])
-    return Path(os.environ.get("TIMEOFF_MODE_FILE", "/tmp/timeoff_mode"))
-
-
 def probe_duration(path: Path) -> float | None:
     try:
         result = subprocess.run(
@@ -65,11 +59,6 @@ def probe_duration(path: Path) -> float | None:
         return float(result.stdout.strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-
-
-def home_mode() -> bool:
-    flag = mode_file()
-    return flag.is_file() and os.access(flag, os.R_OK)
 
 
 def load_tracks() -> list[Track]:

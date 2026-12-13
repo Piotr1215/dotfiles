@@ -15,6 +15,10 @@ import uuid
 from pathlib import Path
 
 
+def socket_directory():
+    return Path(os.environ.get("PLAY_TRACK_SOCKET_DIR") or Path.home() / ".mpv_sockets")
+
+
 # Send one mpv JSON command. An event can arrive before the command reply.
 def request(endpoint, *command):
     try:
@@ -193,7 +197,7 @@ def record_listen(track):
 # Accept a selection only from the same directory the picker lists.
 def main():
     state_dir = Path(os.environ.get("PLAY_TRACK_STATE_DIR") or "/tmp")
-    socket_dir = Path.home() / ".mpv_sockets"
+    socket_dir = socket_directory()
     if sys.argv[1:] == ["--conceal"]:
         try:
             if (state_dir / "current_music_session.txt").is_file():

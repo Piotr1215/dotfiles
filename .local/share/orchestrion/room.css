@@ -722,7 +722,129 @@ dialog::backdrop {
   grid-template-columns: max-content 1fr;
   gap: 12px;
 }
-#keys dd { margin: 0; }
+#keys dd {
+  margin: 0;
+}
+
+body {
+  height: 100dvh;
+}
+.searchbtn {
+  margin-left: auto;
+}
+.shortcutsbtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+.shortcutsbtn:hover {
+  background: #35423e;
+}
+#shortcutGroups h3 {
+  margin: 20px 0 7px;
+  color: var(--brass);
+  font-size: 15px;
+}
+#keys .drawer {
+  max-height: 80vh;
+  overflow-y: auto;
+}
+#layout {
+  display: grid;
+  grid-template-columns: minmax(270px, 26%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+#room {
+  min-width: 0;
+  overflow-y: auto;
+}
+#library {
+  min-width: 0;
+  min-height: 0;
+  background: linear-gradient(160deg, #212d29, #172121 60%);
+  border-right: 1px solid #6c654e;
+}
+#library .drawer {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(14px, 2.2vw, 28px);
+  height: 100%;
+  min-height: 0;
+}
+#library .drawerhead h2 {
+  font-size: clamp(27px, 3vw, 38px);
+}
+#library .field {
+  flex: none;
+}
+#library #rows {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+#library .commands {
+  align-items: center;
+  flex: none;
+}
+#library #playNow {
+  margin: 3px 0 0;
+  width: 100%;
+}
+#library .commands span {
+  font-size: 11px;
+}
+#room .scene {
+  min-height: 310px;
+  height: auto;
+}
+#room .record {
+  width: min(57%, 660px);
+  left: clamp(24px, 4vw, 82px);
+}
+#room .record h1 {
+  font-size: clamp(49px, 5.9vw, 100px);
+}
+#room .archive {
+  padding-inline: clamp(24px, 4vw, 82px);
+  gap: clamp(12px, 2vw, 38px);
+}
+#room .engraving {
+  width: clamp(68px, 7vw, 124px);
+}
+@media (max-width: 820px) {
+  body {
+    height: auto;
+  }
+  #layout {
+    display: flex;
+    flex-direction: column;
+  }
+  #room {
+    order: -1;
+    overflow: visible;
+  }
+  #room .scene {
+    min-height: 355px;
+  }
+  #room .record {
+    width: auto;
+  }
+  #library {
+    border-right: 0;
+    border-top: 1px solid #6c654e;
+  }
+  #library .drawer {
+    min-height: 290px;
+  }
+  #library #rows {
+    max-height: 300px;
+  }
+}
 .drawer {
   position: relative;
 }

@@ -5,9 +5,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-from __side_b_library import clean_title, daily_pick, home_mode, load_tracks, music_state_dir, probe_duration, toggle_favourite
+from __side_b_library import clean_title, daily_pick, load_tracks, music_state_dir, probe_duration, toggle_favourite
 import __side_b_playback as mpv
 
 QUEUE_SCRIPT = Path(__file__).with_name("__orchestrion_queue.lua")
@@ -30,7 +31,7 @@ class Music:
             return None
         if not re.fullmatch(r"[A-Za-z0-9_-]+", session):
             return None
-        endpoint = Path.home() / ".mpv_sockets" / f"{session}.sock"
+        endpoint = mpv.socket_directory() / f"{session}.sock"
         return endpoint if endpoint.is_socket() else None
 
     def playback(self):
@@ -65,9 +66,9 @@ class Music:
             return False
         endpoint = self.endpoint()
         current = (mpv.request(endpoint, "get_property", "path") or {}).get("data") if endpoint else None
-        if current == str(track.path):
+        if isinstance(current, str) and Path(current).resolve() == track.path:
             return True
-        result = subprocess.run([mpv.__file__, str(track.path)], capture_output=True)
+        result = subprocess.run([sys.executable, mpv.__file__, str(track.path)], capture_output=True)
         return result.returncode == 0
 
     def toggle(self):
@@ -86,7 +87,7 @@ class Music:
     def enqueue(self, key):
         track = self.tracks.get(key)
         endpoint = self.endpoint()
-        if not (track and endpoint and home_mode()):
+        if not (track and endpoint):
             return False
         # A player started by the existing picker can load this helper in place.
         if not mpv.request(endpoint, "script-message-to", QUEUE_SCRIPT.stem, "enqueue", str(track.path)):
@@ -113,8 +114,6 @@ class Music:
         return {"id": key, "duration": self.durations[key][1]}
 
     def discover(self):
-        if not home_mode():
-            return None
         endpoint = self.endpoint()
         current = (mpv.request(endpoint, "get_property", "path") or {}).get("data") if endpoint else None
         history_file = music_state_dir() / "history.json"
@@ -127,7 +126,7 @@ class Music:
         if not isinstance(history, dict) or not isinstance(history.get("played", {}), dict):
             return None
         candidate = daily_pick(list(self.tracks.values()), Path(current).resolve() if current else None)
-        if not candidate or str(candidate.path) == current:
+        if not candidate or str(candidate.path) == current or not candidate.path.is_file():
             return None
         last_played = history.get("played", {}).get(str(candidate.path))
         return {"id": track_id(candidate.path), "lastPlayed": last_played}

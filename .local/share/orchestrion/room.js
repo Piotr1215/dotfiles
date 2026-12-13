@@ -9,15 +9,12 @@ let selected = 0;
 let hasLibrary = false;
 let playState = null;
 let archivePick = null;
-let desktopHome = false;
-let privateView = false;
 let detailsOpen = false;
 let detailTrack = null;
-let transientSearch = false;
 let detailTimer = null;
 
-const send = (action, value, stay = false) => {
-  window.webkit.messageHandlers.music.postMessage({ action, value, stay });
+const send = (action, value) => {
+  window.webkit.messageHandlers.music.postMessage({ action, value });
 };
 
 function timeText(seconds) {
@@ -41,7 +38,10 @@ function renderTransport() {
       ? "Now playing"
       : "Paused"
     : "Ready";
-  el("room").classList.toggle("running", playing && Number.isFinite(playState?.position));
+  el("room").classList.toggle(
+    "running",
+    playing && Number.isFinite(playState?.position),
+  );
   el("toggle").disabled = !playState;
   el("toggle").setAttribute("aria-label", playing ? "Pause" : "Resume");
   el("playIcon").setAttribute(
@@ -101,17 +101,6 @@ function showCylinder() {
   cylinder.top = y + 524 * scale + "px";
   cylinder.width = 373 * scale + "px";
   cylinder.height = 85 * scale + "px";
-}
-
-function mode(work) {
-  privateView = work;
-  el("room").hidden = work;
-  el("private").hidden = !work;
-  el("footState").hidden = work;
-  el("work").setAttribute("aria-pressed", String(work));
-  el("home").setAttribute("aria-pressed", String(!work));
-  el("home").disabled = !desktopHome;
-  if (!work) showCylinder();
 }
 
 function wordScore(queryWord, title) {
@@ -190,7 +179,8 @@ function renderRows(recompute = true) {
     name.className = "track-name";
     const time = document.createElement("span");
     time.className = "track-time";
-    if (track.id === playState?.id) time.textContent = playState.paused ? "Paused" : "Playing";
+    if (track.id === playState?.id)
+      time.textContent = playState.paused ? "Paused" : "Playing";
     row.append(star, name, time);
     row.onmousedown = (event) => event.preventDefault();
     row.onclick = () => {
@@ -198,7 +188,7 @@ function renderRows(recompute = true) {
       renderRows(false);
       query.focus();
     };
-    row.ondblclick = () => choose(track, false);
+    row.ondblclick = () => choose(track);
     rows.append(row);
   });
   const chosen = el("track-" + results[selected].id);
@@ -210,20 +200,22 @@ function renderRows(recompute = true) {
 function selectedTrack() {
   const track = results[selected];
   if (!track) return;
-  el("playLabel").textContent = track.id === playState?.id ? "Return to room" : "Play now";
+  el("playLabel").textContent =
+    track.id === playState?.id ? "Current recording" : "Play now";
   clearTimeout(detailTimer);
   detailTimer = setTimeout(() => {
-    if (library.open) send("detail", track.id);
+    if (el("layout").hidden === false) send("detail", track.id);
   }, 140);
 }
 
-function openSearch(initial = "") {
-  if (!library.open) {
-    library.showModal();
+function openSearch(initial) {
+  if (typeof initial === "string") {
     query.value = initial;
     selected = 0;
   }
   query.focus();
+  query.scrollIntoView({ block: "nearest" });
+  query.setSelectionRange(query.value.length, query.value.length);
   renderRows();
 }
 
@@ -234,11 +226,12 @@ function closeSearch() {
     query.focus();
     return;
   }
-  if (library.open) library.close();
+  if (query.value) openSearch("");
+  else el("searchBtn").focus();
 }
 
-function choose(track, stay) {
-  if (track) send("play", track.id, stay);
+function choose(track) {
+  if (track) send("play", track.id);
 }
 
 function details(track) {
@@ -254,29 +247,15 @@ function details(track) {
 }
 
 window.orchestrionUpdate = (state) => {
-  if (state.conceal) {
-    query.value = "";
-    selected = 0;
-    rows.replaceChildren();
-    query.removeAttribute("aria-activedescendant");
-    detailsOpen = false;
-    el("detail").hidden = true;
-    el("detailTitle").textContent = "";
-    el("filename").textContent = "";
-    if (library.open) library.close();
-    return;
-  }
-  if ("home" in state) {
-    desktopHome = state.home;
-    mode(!desktopHome);
-  }
   if (state.opening) {
-    transientSearch = Boolean(state.search);
+    el("layout").hidden = false;
+    el("room").hidden = false;
+    library.hidden = false;
+    el("footState").hidden = false;
+    showCylinder();
     detailsOpen = false;
     el("detail").hidden = true;
-    if (library.open) library.close();
-    if (state.search || (desktopHome && state.typeahead))
-      openSearch(state.typeahead || "");
+    if (state.search || state.typeahead) openSearch(state.typeahead || "");
     else el("searchBtn").focus();
   }
   if ("library" in state) {
@@ -285,12 +264,16 @@ window.orchestrionUpdate = (state) => {
     hasLibrary = true;
     renderTransport();
     renderArchive();
-    if (library.open) renderRows();
+    renderRows();
   }
   if ("playback" in state) {
+    const changed =
+      playState?.id !== state.playback?.id ||
+      playState?.paused !== state.playback?.paused;
     playState = state.playback;
     renderTransport();
     renderArchive();
+    if (changed) renderRows();
   }
   if ("suggestion" in state) {
     archivePick = state.suggestion;
@@ -298,10 +281,8 @@ window.orchestrionUpdate = (state) => {
   }
   if ("chosen" in state) {
     if (state.chosen) {
-      if (state.stay) transientSearch = false;
-      closeSearch();
-    }
-    else {
+      el("error").textContent = "";
+    } else {
       el("error").textContent =
         "Could not play this recording. Try another track.";
       announce.textContent = el("error").textContent;
@@ -312,9 +293,10 @@ window.orchestrionUpdate = (state) => {
       ? timeText(state.detail.duration)
       : "Duration unknown";
   }
-  if (state.detail && library.open) {
+  if (state.detail) {
     const slot = el("track-" + state.detail.id)?.querySelector(".track-time");
-    if (slot && state.detail.duration && !slot.textContent) slot.textContent = timeText(state.detail.duration);
+    if (slot && state.detail.duration && !slot.textContent)
+      slot.textContent = timeText(state.detail.duration);
   }
   if ("transportError" in state)
     el("notice").textContent = state.transportError;
@@ -323,31 +305,15 @@ window.orchestrionUpdate = (state) => {
 el("toggle").onclick = () => send("toggle");
 el("queueBtn").onclick = () => {
   if (playState?.queued) send("cancel-queue");
-  else if (archivePick)
-    send(playState ? "enqueue" : "play", archivePick.id, true);
+  else if (archivePick) send(playState ? "enqueue" : "play", archivePick.id);
 };
-el("home").onclick = () => {
-  send("private-view", false);
-  mode(false);
-};
-el("work").onclick = () => {
-  send("private-view", true);
-  mode(true);
-};
-el("searchBtn").onclick = el("privateOpen").onclick = () => openSearch();
-el("playNow").onclick = () => choose(results[selected], false);
+el("searchBtn").onclick = () => openSearch();
+el("playNow").onclick = () => choose(results[selected]);
 el("close").onclick = el("detailBack").onclick = closeSearch;
 query.oninput = () => {
   el("error").textContent = "";
   selected = 0;
   renderRows();
-};
-library.onclose = () => {
-  if ((privateView || transientSearch) && !library.open) send("hide");
-};
-library.oncancel = (event) => {
-  event.preventDefault();
-  closeSearch();
 };
 
 const scrub = el("scrub");
@@ -363,66 +329,159 @@ scrub.onchange = () => {
   delete scrub.dataset.editing;
 };
 
+function browse(direction) {
+  selected = Math.max(0, Math.min(results.length - 1, selected + direction));
+  renderRows(false);
+  query.focus();
+}
+
+const help = el("keys");
+function toggleHelp() {
+  if (help.open) help.close();
+  else help.showModal();
+}
+el("shortcutsBtn").onclick = toggleHelp;
+
+const inRoom = (event) =>
+  event.target !== query && event.target !== scrub && !detailsOpen;
+const inLibrary = () => !detailsOpen;
+const shortcuts = [
+  [
+    "Library",
+    [
+      [["/"], "Focus search", () => openSearch(), inRoom],
+      [
+        ["ArrowUp"],
+        "Select the previous recording",
+        () => browse(-1),
+        (event) => inLibrary() && event.target !== scrub,
+      ],
+      [
+        ["ArrowDown"],
+        "Select the next recording",
+        () => browse(1),
+        (event) => inLibrary() && event.target !== scrub,
+      ],
+      [
+        ["Enter"],
+        "Play the selected recording",
+        () => choose(results[selected]),
+        (event) => event.target === query && inLibrary(),
+      ],
+      [
+        ["Ctrl+o"],
+        "Show the selected recording’s details",
+        () => details(results[selected]),
+        inLibrary,
+      ],
+      [
+        ["Ctrl+f"],
+        "Star or unstar the selection",
+        () => {
+          if (results[selected]) send("favourite", results[selected].id);
+        },
+        inLibrary,
+      ],
+    ],
+  ],
+  [
+    "Playback",
+    [
+      [
+        ["Space"],
+        "Pause or resume while the search field is out of focus",
+        () => {
+          if (playState) send("toggle");
+        },
+        inRoom,
+      ],
+      [
+        ["q"],
+        "Queue or cancel the archive pick",
+        () => el("queueBtn").click(),
+        inRoom,
+      ],
+      [["Ctrl+Alt+Shift+T"], "Pause or resume from any app"],
+    ],
+  ],
+  [
+    "Window",
+    [
+      [["Ctrl+Alt+O"], "Open Orchestrion from any app"],
+      [
+        ["?", "F1"],
+        "Show or close this list",
+        toggleHelp,
+        (event) => event.key === "F1" || event.target !== query,
+      ],
+      [
+        ["Escape"],
+        "Go back one level",
+        (event) => {
+          if (detailsOpen || event.target === query) closeSearch();
+          else send("hide");
+        },
+      ],
+      [
+        ["Ctrl+q"],
+        "Quit Orchestrion while mpv keeps playing",
+        () => send("quit"),
+      ],
+    ],
+  ],
+];
+
+const keyLabels = { ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc" };
+for (const [group, entries] of shortcuts) {
+  const heading = document.createElement("h3");
+  heading.textContent = group;
+  const list = document.createElement("dl");
+  for (const [keys, description] of entries) {
+    const term = document.createElement("dt");
+    for (const key of keys) {
+      const chip = document.createElement("kbd");
+      chip.textContent =
+        keyLabels[key] ||
+        key.replace(
+          /^Ctrl\+([a-z])$/,
+          (_, letter) => "Ctrl+" + letter.toUpperCase(),
+        );
+      term.append(chip, " ");
+    }
+    const definition = document.createElement("dd");
+    definition.textContent = description;
+    list.append(term, definition);
+  }
+  el("shortcutGroups").append(heading, list);
+}
+
 document.addEventListener("keydown", (event) => {
-  if (el("keys").open) return;
-  if (library.open && !detailsOpen && event.target === query) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  if (event.isComposing || event.altKey || event.metaKey) return;
+  if (help.open) {
+    if (event.key === "?" || event.key === "F1") {
       event.preventDefault();
-      selected = Math.max(
-        0,
-        Math.min(
-          results.length - 1,
-          selected + (event.key === "ArrowDown" ? 1 : -1),
-        ),
-      );
-      renderRows(false);
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      choose(results[selected], event.shiftKey);
-    } else if (event.ctrlKey && event.key.toLowerCase() === "o") {
-      event.preventDefault();
-      details(results[selected]);
-    } else if (
-      event.ctrlKey &&
-      event.key.toLowerCase() === "f" &&
-      results[selected]
-    ) {
-      event.preventDefault();
-      send("favourite", results[selected].id);
+      toggleHelp();
     }
-  } else if (!library.open) {
-    if (event.key === "Escape") send("hide");
-    else if (event.key === "?" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    return;
+  }
+  const key = event.ctrlKey
+    ? "Ctrl+" + event.key.toLowerCase()
+    : event.key === " "
+      ? "Space"
+      : event.key;
+  for (const [, entries] of shortcuts) {
+    const match = entries.find(
+      ([keys, , action, enabled]) =>
+        action && keys.includes(key) && (!enabled || enabled(event)),
+    );
+    if (match) {
       event.preventDefault();
-      el("keys").showModal();
+      match[2](event);
+      return;
     }
-    else if (
-      event.key === "/" &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.metaKey
-    ) {
-      event.preventDefault();
-      openSearch();
-    } else if (event.code === "Space" && event.target !== scrub && playState && !privateView) {
-      event.preventDefault();
-      send("toggle");
-    } else if (
-      event.key.toLowerCase() === "q" &&
-      !privateView &&
-      !el("queueBtn").disabled
-    ) {
-      event.preventDefault();
-      el("queueBtn").click();
-    } else if (
-      event.key.length === 1 &&
-      !privateView &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.metaKey
-    ) {
-      event.preventDefault();
-      openSearch(event.key);
-    }
+  }
+  if (inRoom(event) && key.length === 1 && !event.ctrlKey) {
+    event.preventDefault();
+    openSearch(event.key);
   }
 });

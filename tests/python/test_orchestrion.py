@@ -1,4 +1,5 @@
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,44 @@ class OrchestrionTest(unittest.TestCase):
                 return result
             time.sleep(.025)
         self.fail("mpv did not reach the expected state")
+
+    @unittest.skipUnless(shutil.which("tmux"), "tmux required")
+    def test_selecting_a_different_recording_starts_the_playback_helper(self):
+        with tempfile.TemporaryDirectory(prefix="orc-") as root:
+            directory = Path(root)
+            directory.joinpath("bin").mkdir()
+            tmux_path = shutil.which("tmux")
+            server = [tmux_path, "-S", str(directory / "t.sock")]
+            commands = {
+                "mpv": [shutil.which("mpv"), "--no-config", "--ao=null"],
+                "tmux": server,
+            }
+            for name, command in commands.items():
+                wrapper = directory / "bin" / name
+                wrapper.write_text(f'#!/bin/sh\nexec {shlex.join(command)} "$@"\n')
+                wrapper.chmod(0o700)
+            for name in ("First", "Second"):
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2",
+                    str(directory / f"{name}.mp3"),
+                ], check=True)
+            try:
+                env = {
+                    "PATH": f"{directory / 'bin'}:{os.environ['PATH']}",
+                    "MUSIC_DIR": root,
+                    "PLAY_TRACK_STATE_DIR": root,
+                    "PLAY_TRACK_SOCKET_DIR": str(directory / "s"),
+                    "XDG_STATE_HOME": root,
+                }
+                with patch.dict(os.environ, env):
+                    music = Music()
+                    tracks = {track["title"]: track["id"] for track in music.library()}
+                    self.assertTrue(music.choose(tracks["First"]))
+                    self.wait_for(lambda: (music.playback() or {}).get("id") == tracks["First"])
+                    self.assertTrue(music.choose(tracks["Second"]))
+                    self.wait_for(lambda: (music.playback() or {}).get("id") == tracks["Second"])
+            finally:
+                subprocess.run([*server, "kill-server"], capture_output=True, check=False)
 
     def test_existing_mpv_queue_pause_seek_and_cancellation(self):
         with tempfile.TemporaryDirectory(prefix="orchestrion-test-") as root:

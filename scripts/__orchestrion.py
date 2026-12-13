@@ -13,7 +13,6 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit
 
-from __side_b_library import home_mode
 from __orchestrion_player import Music
 
 
@@ -26,11 +25,8 @@ class Orchestrion(Gtk.Application):
         self.music = Music()
         self.jobs = ThreadPoolExecutor(max_workers=1)
         self.window = None
-        self.had_focus = False
         self.ready = False
         self.polling = False
-        self.home = home_mode()
-        self.private_view = False
         self.typeahead = ""
 
     def do_command_line(self, command):
@@ -44,6 +40,10 @@ class Orchestrion(Gtk.Application):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", self.open_action)
             self.add_action(action)
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", lambda *_: self.quit())
+        self.add_action(quit_action)
+        self.set_accels_for_action("app.quit", ["<Control>q"])
 
     def open_action(self, action, _parameter):
         self.search_requested = action.get_name() == "search"
@@ -53,8 +53,6 @@ class Orchestrion(Gtk.Application):
         if self.window is None:
             self.window = Gtk.ApplicationWindow(application=self, title="Orchestrion")
             self.window.set_default_size(1200, 780)
-            self.window.connect("close-request", self.hide)
-            self.window.connect("notify::is-active", self.focus_changed)
             keys = Gtk.EventControllerKey()
             keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             keys.connect("key-pressed", self.before_ready)
@@ -72,15 +70,11 @@ class Orchestrion(Gtk.Application):
             self.view.connect("load-changed", self.on_load)
             self.window.set_child(self.view)
             self.view.load_uri(self.uri)
-            GLib.timeout_add(100, self.check_mode)
             GLib.timeout_add(450, self.check_playback)
-        self.had_focus = False
-        self.private_view = False
-        self.home = home_mode()
         self.window.present()
         self.view.grab_focus()
         if self.ready:
-            self.deliver({"home": self.home, "opening": True, "search": self.search_requested})
+            self.deliver({"opening": True, "search": self.search_requested})
             self.run_async(self.music.library, "library")
             self.check_playback()
 
@@ -96,17 +90,14 @@ class Orchestrion(Gtk.Application):
         if load_event != WebKit.LoadEvent.FINISHED:
             return
         self.ready = True
-        self.deliver({"home": self.home, "opening": True, "search": self.search_requested, "typeahead": self.typeahead})
+        self.deliver({"opening": True, "search": self.search_requested, "typeahead": self.typeahead})
         self.typeahead = ""
         self.run_async(self.music.library, "library")
         self.check_playback()
 
     def hide(self, *_):
         self.window.set_visible(False)
-        self.had_focus = False
         self.typeahead = ""
-        if self.private_view or not home_mode():
-            self.deliver({"conceal": True})
         return True
 
     def before_ready(self, _keys, keyval, _keycode, modifiers):
@@ -114,8 +105,6 @@ class Orchestrion(Gtk.Application):
             return False
         if keyval == Gdk.KEY_Escape:
             return self.hide()
-        if not (self.home or self.search_requested):
-            return False
         if keyval == Gdk.KEY_BackSpace:
             self.typeahead = self.typeahead[:-1]
             return True
@@ -124,21 +113,6 @@ class Orchestrion(Gtk.Application):
             self.typeahead += chr(value)
             return True
         return False
-
-    def focus_changed(self, window, _property):
-        if window.is_active():
-            self.had_focus = True
-        elif self.had_focus and (self.private_view or not home_mode()):
-            self.hide()
-
-    def check_mode(self):
-        current = home_mode()
-        if current != self.home:
-            self.home = current
-            if not current:
-                self.hide()
-            self.deliver({"home": current})
-        return GLib.SOURCE_CONTINUE
 
     def check_playback(self):
         if self.ready and self.window.get_visible() and not self.polling:
@@ -158,10 +132,10 @@ class Orchestrion(Gtk.Application):
         action, value = message.get("action"), message.get("value")
         if action == "hide":
             self.hide()
-        elif action == "private-view" and isinstance(value, bool):
-            self.private_view = value
+        elif action == "quit":
+            self.quit()
         elif action == "play" and isinstance(value, str):
-            self.run_async(lambda: self.music.choose(value), "chosen", bool(message.get("stay")))
+            self.run_async(lambda: self.music.choose(value), "chosen")
         elif action == "toggle":
             self.run_async(self.music.toggle, "transport")
         elif action == "seek":
@@ -170,18 +144,16 @@ class Orchestrion(Gtk.Application):
             self.run_async(lambda: self.music.favourite(value), "favourite")
         elif action == "detail" and isinstance(value, str):
             self.run_async(lambda: self.music.detail(value), "detail")
-        elif action == "discover" and home_mode():
-            self.run_async(self.music.discover, "suggestion")
         elif action == "enqueue" and isinstance(value, str):
             self.run_async(lambda: self.music.enqueue(value), "transport")
-        elif action == "cancel-queue" and home_mode():
+        elif action == "cancel-queue":
             self.run_async(self.music.cancel_queue, "transport")
 
-    def run_async(self, work, event, stay=False):
+    def run_async(self, work, event):
         future = self.jobs.submit(work)
-        future.add_done_callback(lambda result: GLib.idle_add(self.completed, event, stay, result))
+        future.add_done_callback(lambda result: GLib.idle_add(self.completed, event, result))
 
-    def completed(self, event, stay, result):
+    def completed(self, event, result):
         if event == "playback":
             self.polling = False
         try:
@@ -190,15 +162,13 @@ class Orchestrion(Gtk.Application):
             value = None
         if event == "favourite":
             self.run_async(self.music.library, "library")
-        if event == "library" and home_mode():
+        if event == "library":
             self.run_async(self.music.discover, "suggestion")
-        if event == "chosen" and value and not stay and (self.search_requested or not home_mode()):
-            self.hide()
         if event in ("transport", "chosen"):
             self.check_playback()
         if event == "transport":
             self.deliver({"transportError": "" if value else "mpv did not accept that action."})
-        self.deliver({event: value, "stay": stay} if event == "chosen" else {event: value})
+        self.deliver({event: value})
         return GLib.SOURCE_REMOVE
 
     def deliver(self, state):

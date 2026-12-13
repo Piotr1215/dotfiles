@@ -62,96 +62,135 @@
     <header
       ><div class="brand"
         ><svg aria-hidden="true"><use href="#arch" /></svg>Orchestrion</div
-      ><nav aria-label="Room mode"
-        ><button id="home" aria-pressed="true">Home</button
-        ><button id="work" aria-pressed="false">Work</button></nav
       ><button id="searchBtn" class="searchbtn"
         ><svg><use href="#lens" /></svg>Search library <kbd>/</kbd></button
+      ><button id="shortcutsBtn" type="button" class="shortcutsbtn"
+        >Shortcuts <kbd>?</kbd></button
       ></header
     >
-    <main id="room" hidden
-      ><section class="scene" aria-labelledby="title"
-        ><div class="photo"><div id="cylinder" aria-hidden="true"></div></div
-        ><div class="shade"></div><span class="corner c1"></span
-        ><span class="corner c2"></span><span class="corner c3"></span
-        ><span class="corner c4"></span>
-        <div class="record"
-          ><div class="state"
-            ><span class="line"></span
-            ><svg id="rotor" aria-hidden="true"><use href="#wheel" /></svg
-            ><span id="state">Ready</span></div
-          ><h1 id="title">The listening room</h1>
-          <div class="transport"
-            ><button
-              id="toggle"
-              aria-label="Resume"
-              title="Pause or resume (Space)"
-              disabled
-              ><svg viewBox="0 0 24 24" aria-hidden="true">
-                <path id="playIcon" d="M7 4v16l13-8z" /></svg></button
-            ><div class="timeline"
-              ><div class="time"
-                ><span
-                  ><span id="elapsed">—</span> <span class="divide">/</span>
-                  <span id="length">—</span></span
-                ></div
-              ><div class="scale" id="scale"
-                ><i></i
-                ><input
-                  id="scrub"
-                  aria-label="Seek through the recording"
-                  type="range"
-                  min="0"
-                  max="1"
-                  value="0"
-                  step="1"
-                  disabled /></div></div></div></div
-      ></section>
-      <section class="archive" aria-labelledby="pickTitle"
-        ><div class="engraving" aria-hidden="true"
-          ><svg viewBox="0 0 150 102">
-            <g fill="none" stroke="currentColor" stroke-width="1.1">
-              <path
-                d="m24 59 82-33q11 0 17 11c5 8 5 16 1 21L42 91z"
-                fill="#222b28"
-              />
-              <ellipse
-                cx="34"
-                cy="75"
-                rx="12"
-                ry="19"
-                transform="rotate(-27 34 75)"
-              />
-              <ellipse
-                cx="34"
-                cy="75"
-                rx="8"
-                ry="15"
-                transform="rotate(-27 34 75)"
-              />
-              <path
-                d="m17 83 16-7m81-47 10-4m-13 5 3-2m-5 1q14 6 18 23M21 60l80-32M32 57l74-29M40 89l83-33M39 86l83-34M40 83l83-34M28 64l79-32M31 67l79-32M35 72l79-32M38 77l79-32"
-                opacity=".8"
-              />
-              <path
-                d="m39 60 3-1m6 3 3-1m0-7 2-1m5 3 3-1m6 9 4-1m3-16 4-1m-28 25 4-2m33-21 4-2m-7 12 3-1m8-16 3-1m-30 9 3-1"
-                stroke-width="2.8"
-              />
-              <path d="m10 95 39 1 88-36m-8 9 9-4" opacity=".45" />
-            </g></svg
-        ></div>
-        <div class="pick"
-          ><div class="overline"><span class="line"></span>From the archive</div
-          ><h2 id="pickTitle">Opening the archive</h2><p id="reason"></p></div
-        ><button id="queueBtn" class="queuebtn" disabled
-          ><svg><use href="#turn" /></svg
-          ><span>Play after this pass</span></button
-        ></section
-      > </main
-    ><section id="private" hidden
-      ><svg aria-hidden="true"><use href="#arch" /></svg><h1>Library closed</h1
-      ><p>Open search to see your music in Work.</p
-      ><button id="privateOpen">Search library <kbd>/</kbd></button></section
+    <div id="layout" hidden>
+      <aside id="library" aria-labelledby="libTitle" hidden>
+        <div class="drawer">
+          <div class="drawerhead">
+            <h2 id="libTitle">The library</h2>
+            <button id="close" aria-label="Clear library search"
+              >Clear <kbd>Esc</kbd></button
+            >
+          </div>
+          <label class="field">
+            <svg aria-hidden="true"><use href="#lens" /></svg>
+            <input
+              id="query"
+              type="text"
+              role="combobox"
+              aria-controls="rows"
+              aria-expanded="true"
+              placeholder="Search recordings"
+              aria-label="Search recordings"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <div id="rows" role="listbox" aria-label="Recordings"></div>
+          <p id="error" role="status"></p>
+          <div class="commands">
+            <span><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
+            <span><kbd>Ctrl+O</kbd> Details</span>
+            <button id="playNow" class="queuebtn" disabled
+              ><span id="playLabel">Play now</span> <kbd>Enter</kbd></button
+            >
+          </div>
+          <article id="detail" hidden>
+            <div class="drawerhead">
+              <h2 id="detailTitle"></h2>
+              <button id="detailBack">Back <kbd>Esc</kbd></button>
+            </div>
+            <p id="filename"></p>
+            <p id="detailDuration"></p>
+          </article>
+        </div>
+      </aside>
+      <main id="room" hidden
+        ><section class="scene" aria-labelledby="title"
+          ><div class="photo"><div id="cylinder" aria-hidden="true"></div></div
+          ><div class="shade"></div><span class="corner c1"></span
+          ><span class="corner c2"></span><span class="corner c3"></span
+          ><span class="corner c4"></span>
+          <div class="record"
+            ><div class="state"
+              ><span class="line"></span
+              ><svg id="rotor" aria-hidden="true"><use href="#wheel" /></svg
+              ><span id="state">Ready</span></div
+            ><h1 id="title">The listening room</h1>
+            <div class="transport"
+              ><button
+                id="toggle"
+                aria-label="Resume"
+                title="Pause or resume (Space)"
+                disabled
+                ><svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path id="playIcon" d="M7 4v16l13-8z" /></svg></button
+              ><div class="timeline"
+                ><div class="time"
+                  ><span
+                    ><span id="elapsed">—</span> <span class="divide">/</span>
+                    <span id="length">—</span></span
+                  ></div
+                ><div class="scale" id="scale"
+                  ><i></i
+                  ><input
+                    id="scrub"
+                    aria-label="Seek through the recording"
+                    type="range"
+                    min="0"
+                    max="1"
+                    value="0"
+                    step="1"
+                    disabled /></div></div></div></div
+        ></section>
+        <section class="archive" aria-labelledby="pickTitle"
+          ><div class="engraving" aria-hidden="true"
+            ><svg viewBox="0 0 150 102">
+              <g fill="none" stroke="currentColor" stroke-width="1.1">
+                <path
+                  d="m24 59 82-33q11 0 17 11c5 8 5 16 1 21L42 91z"
+                  fill="#222b28"
+                />
+                <ellipse
+                  cx="34"
+                  cy="75"
+                  rx="12"
+                  ry="19"
+                  transform="rotate(-27 34 75)"
+                />
+                <ellipse
+                  cx="34"
+                  cy="75"
+                  rx="8"
+                  ry="15"
+                  transform="rotate(-27 34 75)"
+                />
+                <path
+                  d="m17 83 16-7m81-47 10-4m-13 5 3-2m-5 1q14 6 18 23M21 60l80-32M32 57l74-29M40 89l83-33M39 86l83-34M40 83l83-34M28 64l79-32M31 67l79-32M35 72l79-32M38 77l79-32"
+                  opacity=".8"
+                />
+                <path
+                  d="m39 60 3-1m6 3 3-1m0-7 2-1m5 3 3-1m6 9 4-1m3-16 4-1m-28 25 4-2m33-21 4-2m-7 12 3-1m8-16 3-1m-30 9 3-1"
+                  stroke-width="2.8"
+                />
+                <path d="m10 95 39 1 88-36m-8 9 9-4" opacity=".45" />
+              </g></svg
+          ></div>
+          <div class="pick"
+            ><div class="overline"
+              ><span class="line"></span>From the archive</div
+            ><h2 id="pickTitle">Opening the archive</h2><p id="reason"></p></div
+          ><button id="queueBtn" class="queuebtn" disabled
+            ><svg><use href="#turn" /></svg
+            ><span>Play after this pass</span></button
+          ></section
+        >
+      </main></div
     >
     <footer
       ><span id="footState" hidden
@@ -160,61 +199,15 @@
       ><span id="notice" role="status"></span
       ><span><kbd>Space</kbd> Pause or resume</span></footer
     >
-    <dialog id="library" aria-labelledby="libTitle">
-      <div class="drawer">
-        <div class="drawerhead">
-          <h2 id="libTitle">The library</h2>
-          <button id="close" aria-label="Close library"
-            >Close <kbd>Esc</kbd></button
-          >
-        </div>
-        <label class="field">
-          <svg aria-hidden="true"><use href="#lens" /></svg>
-          <input
-            id="query"
-            type="text"
-            role="combobox"
-            aria-controls="rows"
-            aria-expanded="true"
-            placeholder="Search recordings"
-            aria-label="Search recordings"
-            autocomplete="off"
-            spellcheck="false"
-          />
-        </label>
-        <div id="rows" role="listbox" aria-label="Recordings"></div>
-        <p id="error" role="status"></p>
-        <div class="commands">
-          <span>↑ ↓ Browse</span>
-          <span>Shift+Enter Play and stay</span>
-          <span>Ctrl+O Details</span>
-          <button id="playNow" class="queuebtn" disabled
-            ><span id="playLabel">Play now</span> <kbd>Enter</kbd></button
-          >
-        </div>
-        <article id="detail" hidden>
-          <div class="drawerhead">
-            <h2 id="detailTitle"></h2>
-            <button id="detailBack">Back <kbd>Esc</kbd></button>
-          </div>
-          <p id="filename"></p>
-          <p id="detailDuration"></p>
-        </article>
-      </div>
-    </dialog>
     <dialog id="keys" aria-labelledby="keysTitle">
       <div class="drawer">
         <div class="drawerhead">
           <h2 id="keysTitle">Keyboard shortcuts</h2>
-          <form method="dialog"><button>Close <kbd>Esc</kbd></button></form>
+          <form method="dialog"
+            ><button>Close <kbd>Esc</kbd></button></form
+          >
         </div>
-        <dl>
-          <dt><kbd>Ctrl+Alt+O</kbd></dt><dd>Search from anywhere</dd>
-          <dt><kbd>Ctrl+Alt+Shift+T</kbd></dt><dd>Pause or resume from anywhere</dd>
-          <dt><kbd>/</kbd></dt><dd>Search the library</dd>
-          <dt><kbd>Space</kbd></dt><dd>Pause or resume in the room</dd>
-          <dt><kbd>Q</kbd></dt><dd>Queue or cancel the archive pick</dd>
-        </dl>
+        <div id="shortcutGroups"></div>
       </div>
     </dialog>
     <div id="announce" class="sr" role="status"></div
