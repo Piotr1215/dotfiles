@@ -237,9 +237,18 @@ def codex(log):
         elif kind == "turn.started":
             log.add("request sent")
         elif kind == "item.completed" and item.get("type") in ("reasoning", "agent_message"):
-            log.add("thinking" if item["type"] == "reasoning" else "writing")
+            if item["type"] == "reasoning":
+                log.add("thinking")
+            elif item.get("phase") in ("commentary", "partial_answer"):
+                log.add("progress")
+            else:
+                log.add("writing")
             said = str(item.get("text") or "")
             log.stream(new_text(said) or said)
+        elif item.get("type") == "collab_tool_call" and item.get("tool") == "spawn_agent":
+            # Exec emits a start and completion pair for the same spawn.
+            if kind == "item.completed":
+                log.add("ERROR subagent did not start" if item.get("status") == "failed" else "subagent started")
         elif item.get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
             if item["type"] != "web_search" and kind == "item.started":
                 log.add(first(str(item.get("command") or "") or f"{item.get('server', item['type'])} {item.get('tool', '')} {shown(item.get('arguments') or item.get('changes'))}"))

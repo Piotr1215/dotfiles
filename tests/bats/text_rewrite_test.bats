@@ -1118,6 +1118,18 @@ done_ok='{"type":"result","is_error":false,"result":"not this","structured_outpu
 	grep -q 'ERROR reconnecting 1/5' "$SPY/events.log"; grep -q 'ERROR a warning' "$SPY/events.log"
 }
 
+@test "Codex preview distinguishes progress and final writing and shows one subagent start" {
+	events codex \
+		'{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"Checking"}}' \
+		'{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","status":"in_progress","prompt":"Private tool input"}}' \
+		'{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","status":"completed","prompt":"Private tool input"}}' \
+		'{"type":"item.completed","item":{"type":"agent_message","phase":"partial_answer","text":"Draft"}}' \
+		'{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"{\"text\":\"Final\"}"}}' \
+		'{"type":"turn.completed","usage":{}}'
+	[ "$(lines_of)" = $'progress\n  Checking\nsubagent started\nprogress\n  Draft\nwriting\n  Final\ndone, 0 tokens read, 0 written, 0 of them thinking' ]
+	[ ! -s "$SPY/reply" ]
+}
+
 @test "nothing the model writes can steer the terminal, and no line is wider than the strip" {
 	events claude '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}' \
 		"$D"'{"type":"text_delta","text":"a\u001b[31mb\u0007\u009bc\r\n'"$(printf 'é%.0s' {1..300})"'\n"}}}' "$done_ok"
