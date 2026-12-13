@@ -793,12 +793,12 @@ def check():
 def check_failed_placement():
     picker = make([chrome, tiled], saved_path=saved_path, on_close=lambda: None)
     assert press(picker, "c") and press(picker, "a")
-    # TileHelper refuses the last change: that arrangement is not recent.
+    # TileHelper refuses the swap: the pair still on screen is the recent one.
     live.update.side_effect = RuntimeError("A selected window closed or changed workspace.")
     assert press(picker, "Tab")
     live.update.side_effect = None
     assert press(picker, "Escape")
-    assert [layout.keys for layout in load(saved_path)] == ["caz"]
+    assert [layout.keys for layout in load(saved_path)] == ["ca", "caz"]
 
 run(check)
 run(check_failed_placement)
@@ -853,3 +853,79 @@ def check():
 run(check)
 """
     run_gtk(script, *map(str, area), str(saved))
+
+
+def test_a_split_that_does_not_fit_leaves_recall_and_recents_on_the_placed_grid():
+    script = PICKER_HARNESS + r"""
+from __layout_picker_saved import SavedLayout, load
+area = (0, 0, 1280, 688)
+windows = [Window(xid, app, "x", 1, 265) for xid, app in
+           ((1, "Chrome"), (2, "LibreWolf"), (3, "Alacritty"), (4, "Slack"))]
+folder = Path(tempfile.mkdtemp())
+saved_path, recall_path = folder / "layouts.json", folder / "recall.json"
+screen = {}
+def update(placements):
+    screen.update({xid: tuple(rect) for xid, *rect in placements})
+live.update.side_effect = update
+live.visible_layout = lambda xids: {xid: (100 + xid, SimpleNamespace(geometry=screen[xid])) for xid in xids}
+
+def keep_after_split(close_key, recalled=False):
+    picker = make(windows, area=area, saved_path=saved_path, recall_path=recall_path,
+                  on_close=lambda: None)
+    if recalled:
+        assert picker.recalled and [choice.key for choice in picker.selection.choices] == list("clas")
+    else:
+        assert press(picker, "c") and press(picker, "l") and press(picker, "a") and press(picker, "s")
+    grid = list(picker.last_placements)
+    assert press(picker, "Up") and press(picker, "Up")
+    assert press(picker, "bar")
+    assert "fit" in picker.status.get_text()
+    assert picker.last_placements == grid
+    # Naming refuses the arrangement that is not on the screen.
+    control = ui.Gdk.ModifierType.CONTROL_MASK
+    assert press(picker, "s", control) and not picker.naming
+    assert press(picker, close_key)
+    record = json.loads(recall_path.read_text())
+    assert record["divider"] is None
+    assert [row[2:] for row in record["windows"]] == [list(rect) for _, *rect in grid]
+    assert load(saved_path) == [SavedLayout("clas", None)]
+
+def check():
+    keep_after_split("Escape")
+    # Reopened on the recalled grid, the same split fails and Enter keeps the grid.
+    keep_after_split("Return", recalled=True)
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_bar_keys_stay_put_as_a_count_turns_into_the_launch_arrow():
+    script = PICKER_HARNESS + r"""
+chrome, terminal = Window(1, "Chrome", "Inbox"), Window(2, "Alacritty", "x")
+
+def settle():
+    # Layout runs on the frame clock, not only on pending events.
+    import time
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        ui.Gtk.main_iteration_do(False)
+        time.sleep(0.005)
+
+def positions(picker):
+    settle()
+    return [chip.translate_coordinates(picker, 0, 0) for chip in picker.chips.values()]
+
+def check():
+    picker = make([chrome], area=(0, 0, 1920, 1080))
+    assert press(picker, "c")
+    closed = positions(picker)
+    for windows in ([chrome, terminal], [chrome]):
+        ui.snapshot = lambda windows=windows: (0, 1, windows)
+        picker.rescan()
+        assert positions(picker) == closed
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)

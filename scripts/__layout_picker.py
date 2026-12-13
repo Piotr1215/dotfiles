@@ -265,6 +265,12 @@ def server_time(gdk_window):
         return 0
 
 
+def copied(selection):
+    copy = Selection()
+    copy.restore(selection.checkpoint())
+    return copy
+
+
 def count_text(count):
     return str(count) if count else LAUNCH_SYMBOL
 
@@ -362,6 +368,9 @@ class Picker(Gtk.Window):
         self.saved_path = saved_path
         self.saved = load(saved_path) if saved_path is not None else []
         self.recalled = False
+        # The layout last placed on the desktop, which recall and recents keep;
+        # an arrangement that does not fit never replaces it.
+        self.placed = Selection()
         # A recalled layout replaced by a letter whose app is still launching:
         # it comes back if that launch never opens a window.
         self.recall_fallback = None
@@ -399,6 +408,7 @@ class Picker(Gtk.Window):
             recalled = load_layout(recall_path, self.live, area, windows, active_xid)
             if recalled is not None:
                 self.selection, self.last_placements = recalled
+                self.placed = copied(self.selection)
                 self.recalled = True
 
         install_css(self.get_screen())
@@ -474,18 +484,20 @@ class Picker(Gtk.Window):
             first_line.pack_start(chip, False, False, 0)
             self.chips[key] = chip
         self.bar.pack_start(key_row, False, False, 0)
-        # A count and the launch arrow get the same width, so keys never shift.
-        probe = self.window_counts["a"]
-        probe.set_text("8")
-        number_width = natural_width(probe)
-        probe.set_text(LAUNCH_SYMBOL)
-        probe.get_style_context().add_class("closed")
-        count_width = max(number_width, natural_width(probe))
-        for count in self.window_counts.values():
-            count.set_size_request(count_width, -1)
         self.saved_row = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
         self.bar.pack_start(self.saved_row, False, False, 0)
         body.pack_start(self.bar, False, False, 0)
+        # A count and the launch arrow get the same width, so keys never shift.
+        # Measured here, inside the popup, where the picker's styles apply, on
+        # fresh labels: a class added to a label is not restyled until later.
+        probes = [label("8", "count"), label(LAUNCH_SYMBOL, "count", "closed")]
+        for probe in probes:
+            first_line.pack_start(probe, False, False, 0)
+        count_width = max(natural_width(probe) for probe in probes)
+        for probe in probes:
+            probe.destroy()
+        for count in self.window_counts.values():
+            count.set_size_request(count_width, -1)
         # On a narrow screen the bar takes two lines, in the same key order.
         if natural_width(key_row) > content_limit:
             chips = list(self.chips.values())
@@ -957,6 +969,7 @@ class Picker(Gtk.Window):
                 # to this popup. Return visual focus to it after the batch.
                 self.reclaim()
             self.last_placements = placements
+        self.placed = copied(self.selection)
 
     def remember(self, before):
         if before != self.selection.checkpoint():
@@ -1060,6 +1073,9 @@ class Picker(Gtk.Window):
         if not choices or any(choice.window is None for choice in choices):
             self.message("Place every window before naming the layout", error=True)
             return
+        if self.current_layout(self.placed) != self.current_layout():
+            self.message("Name a layout once it fits on the screen", error=True)
+            return
         if self.saved_path is None:
             return
         self.naming = True
@@ -1072,12 +1088,13 @@ class Picker(Gtk.Window):
         self.footer.set_visible_child_name("hints")
         self.set_focus(None)
         if title:
-            self.saved = name(self.saved_path, self.current_layout(), title)
+            self.saved = name(self.saved_path, self.current_layout(self.placed), title)
             self.message(f"Saved as {' '.join(title.split())}")
 
-    def current_layout(self):
-        choices = self.selection.choices
-        divider = self.selection.divider
+    def current_layout(self, selection=None):
+        selection = selection or self.selection
+        choices = selection.choices
+        divider = selection.divider
         return SavedLayout("".join(choice.key for choice in choices),
                            divider if divider is not None and 0 < divider < len(choices) else None)
 
@@ -1356,13 +1373,12 @@ class Picker(Gtk.Window):
                 self.settler.place(self.last_placements, focus=focus)
             else:
                 self.settler.stop()
+            # Recall and recents keep what was placed: a split that did not fit
+            # or a window that never took its tile leaves them as they were.
             if self.kept and self.recall_path is not None:
-                save_layout(self.recall_path, self.live, self.selection, self.last_placements)
-            # A layout counts as recent only if every window took its tile.
-            if (self.kept and self.saved_path is not None and self.selection.choices
-                    and selected == [choice.window.xid if choice.window else None
-                                     for choice in self.selection.choices]):
-                remember(self.saved_path, self.current_layout())
+                save_layout(self.recall_path, self.live, self.placed, self.last_placements)
+            if self.kept and self.saved_path is not None and self.placed.choices:
+                remember(self.saved_path, self.current_layout(self.placed))
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
         finally:
