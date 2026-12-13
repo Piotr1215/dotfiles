@@ -1,0 +1,6 @@
+{
+  "name": "Side B",
+  "description": "A quiet home-only mpv position instrument",
+  "uuid": "side-b@dotfiles",
+  "shell-version": ["46"]
+}

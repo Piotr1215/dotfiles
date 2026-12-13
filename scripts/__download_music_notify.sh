@@ -13,7 +13,6 @@ IFS=$'\n\t'
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 url="$1"
-label="${2:-audio}"
 
 download_script="$HOME/dev/dotfiles/scripts/__download_youtube.sh"
 
@@ -25,11 +24,11 @@ if [[ -z "$url" ]]; then
 	exit 1
 fi
 
-notify "Downloading: $label"
+notify "Downloading audio"
 
 if "$download_script" -mp3 "$url"; then
-	notify "Done: $label"
+	notify "Audio added to your library"
 else
-	notify-send -u critical -i dialog-error "Music download" "Failed: $label" 2>/dev/null || true
+	notify-send -u critical -i dialog-error "Music download" "Audio download failed" 2>/dev/null || true
 	exit 1
 fi

@@ -239,6 +239,30 @@ wait_for_command() {
   return 1
 }
 
+@test "mode sync replaces a live music margin and keeps the content focused" {
+  use_visualizer
+  tmux -L "$SOCKET_NAME" set-environment -g TMUX_READING_MARGIN_WEEKEND_COMMAND \
+    "printf 'GLASS-CANARY\\n'; exec sleep infinity"
+  toggle_margin
+  margin_id="$(tmux -L "$SOCKET_NAME" show-options -wqv @reading_margin_pane)"
+  wait_for_pane_count 3
+  [[ "$(tmux -L "$SOCKET_NAME" capture-pane -pt "$margin_id")" == *GLASS-CANARY* ]]
+
+  rm -f "$MODE_FILE"
+  tmux -L "$SOCKET_NAME" run-shell "$SCRIPT --sync-mode"
+  wait_for_command
+  wait_for_pane_count 2
+  [ "$(<"$COMMAND_LOG")" = work ]
+  [ "$(tmux -L "$SOCKET_NAME" display-message -p '#{pane_id}')" = "$PANE_ID" ]
+  [[ "$(tmux -L "$SOCKET_NAME" capture-pane -pt "$margin_id" -S -)" != *GLASS-CANARY* ]]
+
+  touch "$MODE_FILE"
+  tmux -L "$SOCKET_NAME" run-shell "$SCRIPT --sync-mode"
+  wait_for_pane_count 3
+  [ "$(tmux -L "$SOCKET_NAME" show-options -wqv @reading_margin_pane)" = "$margin_id" ]
+  [ "$(tmux -L "$SOCKET_NAME" display-message -p '#{pane_id}')" = "$PANE_ID" ]
+}
+
 @test "reading margin toggles a left column without taking focus" {
   toggle_margin
 
