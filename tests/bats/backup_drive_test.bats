@@ -330,6 +330,29 @@ STUB
   [ "$status" -eq 0 ]
 }
 
+@test "the drive job follows the nightly, and runs alone once the nightly is broken" {
+  export NIGHTLY_STAMP="$BATS_TEST_TMPDIR/nightly-stamp"
+  now=$(date +%s)
+  printf '%s\n' "$((now - 3600))" > "$NIGHTLY_STAMP"
+  printf '%s\n' "$((now - 1800))" > "$DRIVE_STATE_DIR/last-success"
+  run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 75 ]
+  [[ "$output" == *'waiting for it'* ]]
+  [ ! -e "$CALLS_DIR/restic" ]
+  printf '%s\n' "$((now - 600))" > "$NIGHTLY_STAMP"
+  run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 0 ]
+  rm -f "$CALLS_DIR/restic"
+  printf '%s\n' "$((now - 27 * 3600))" > "$NIGHTLY_STAMP"
+  printf '%s\n' "$((now - 19 * 3600))" > "$DRIVE_STATE_DIR/last-success"
+  run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 75 ]
+  printf '%s\n' "$((now - 21 * 3600))" > "$DRIVE_STATE_DIR/last-success"
+  run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -E '(^| )copy( |$)' "$CALLS_DIR/restic"
+}
+
 @test "a failure pages ntfy once a day for the same cause" {
   export FAKE_FINDMNT=''
   run bash "$DRIVE_SCRIPT"

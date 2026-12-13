@@ -157,6 +157,22 @@ if [[ "$nightly_pid" =~ ^[0-9]+$ ]] && kill -0 "$nightly_pid" 2>/dev/null; then
 	exit 75
 fi
 
+# The drive's restic copy should hold the newest nightly snapshot, so this job
+# follows each nightly instead of keeping its own 20 h clock. On 13 Dec it ran
+# at 09:03 and the nightly at 09:29, so the copy stayed a night behind and its
+# status row went stale. A nightly with no success for 26 h is broken; then the
+# media mirror falls back to once every 20 h rather than waiting on it.
+NIGHTLY_STAMP="${NIGHTLY_STAMP:-$HOME/.local/state/backup-last-success}"
+nightly_done=$(cat "$NIGHTLY_STAMP" 2>/dev/null || true)
+drive_done=$(cat "$DRIVE_STATE_DIR/last-success" 2>/dev/null || true)
+if [[ "$nightly_done" =~ ^[0-9]+$ && "$drive_done" =~ ^[0-9]+$ ]] && ((nightly_done <= drive_done)); then
+	now=$(date +%s)
+	if ((now - nightly_done < 26 * 3600 || now - drive_done < 20 * 3600)); then
+		log INFO "No nightly NAS backup since the last drive run; waiting for it"
+		exit 75
+	fi
+fi
+
 log INFO "Checking drive mount: $DRIVE_MOUNT"
 if [[ "$(findmnt -n -o UUID,FSTYPE --mountpoint "$DRIVE_MOUNT" 2>/dev/null || true)" != "$DRIVE_UUID btrfs" ]]; then
 	log ERROR "drive not mounted at $DRIVE_MOUNT with the expected UUID $DRIVE_UUID"
