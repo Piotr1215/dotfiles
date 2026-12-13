@@ -154,6 +154,21 @@ nav button[aria-pressed="true"] {
   background-size: cover;
   background-position: center 42%;
 }
+.artwork-preview {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  max-width: calc(100% - 48px);
+  padding: 6px 11px;
+  border: 1px solid #dfc6998c;
+  border-radius: 3px;
+  background: #101b1be8;
+  color: #f4dbab;
+  font: 13px/1.5 var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .shade {
   background:
     linear-gradient(

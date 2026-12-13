@@ -4,11 +4,14 @@ const query = el("query");
 const rows = el("rows");
 const announce = el("announce");
 const photo = document.querySelector(".photo");
+const artworkPreview = el("artworkPreview");
 const tracks = new Map();
 let artwork = {};
 let requestedArtwork;
+let displayedArtwork;
 let results = [];
 let selected = 0;
+let previewSelection = false;
 let hasLibrary = false;
 let playState = null;
 let archivePick = null;
@@ -91,9 +94,15 @@ function renderArchive() {
 }
 
 function renderArtwork() {
-  const scene = artwork[playState?.id];
+  const track = previewSelection ? results[selected] : null;
+  const preview = track?.id !== playState?.id && artwork[track?.id];
+  const scene = preview || artwork[playState?.id];
+  artworkPreview.hidden = !preview || displayedArtwork !== scene;
+  if (!artworkPreview.hidden)
+    artworkPreview.textContent = `Artwork preview · ${track.title}`;
   if (scene === requestedArtwork) return;
   requestedArtwork = scene;
+  displayedArtwork = undefined;
   photo.style.removeProperty("background-image");
   photo.style.removeProperty("background-position");
   el("cylinder").hidden = false;
@@ -105,6 +114,8 @@ function renderArtwork() {
     photo.style.backgroundImage = `url("${scene.image}")`;
     photo.style.backgroundPosition = scene.position;
     el("cylinder").hidden = true;
+    displayedArtwork = scene;
+    renderArtwork();
   };
   image.src = scene.image;
 }
@@ -180,6 +191,7 @@ function renderRows(recompute = true) {
       : "Reading library…";
     rows.append(note);
     query.removeAttribute("aria-activedescendant");
+    renderArtwork();
     return;
   }
   results.forEach((track, index) => {
@@ -206,6 +218,7 @@ function renderRows(recompute = true) {
     row.onmousedown = (event) => event.preventDefault();
     row.onclick = () => {
       selected = index;
+      previewSelection = true;
       renderRows(false);
       query.focus();
     };
@@ -221,6 +234,7 @@ function renderRows(recompute = true) {
 function selectedTrack() {
   const track = results[selected];
   if (!track) return;
+  renderArtwork();
   el("playLabel").textContent =
     track.id === playState?.id ? "Current recording" : "Play now";
   clearTimeout(detailTimer);
@@ -233,6 +247,7 @@ function openSearch(initial) {
   if (typeof initial === "string") {
     query.value = initial;
     selected = 0;
+    previewSelection = Boolean(initial.trim());
   }
   query.focus();
   query.scrollIntoView({ block: "nearest" });
@@ -248,7 +263,11 @@ function closeSearch() {
     return;
   }
   if (query.value) openSearch("");
-  else el("searchBtn").focus();
+  else {
+    previewSelection = false;
+    renderArtwork();
+    el("searchBtn").focus();
+  }
 }
 
 function choose(track) {
@@ -281,7 +300,11 @@ window.orchestrionUpdate = (state) => {
     detailsOpen = false;
     el("detail").hidden = true;
     if (state.search || state.typeahead) openSearch(state.typeahead || "");
-    else el("searchBtn").focus();
+    else {
+      previewSelection = false;
+      renderArtwork();
+      el("searchBtn").focus();
+    }
   }
   if ("library" in state) {
     tracks.clear();
@@ -292,10 +315,13 @@ window.orchestrionUpdate = (state) => {
     renderRows();
   }
   if ("playback" in state) {
+    const newTrack = playState?.id !== state.playback?.id;
     const changed =
-      playState?.id !== state.playback?.id ||
+      newTrack ||
       playState?.paused !== state.playback?.paused;
     playState = state.playback;
+    if (newTrack && playState?.id === results[selected]?.id)
+      previewSelection = false;
     renderArtwork();
     renderTransport();
     renderArchive();
@@ -339,6 +365,7 @@ el("close").onclick = el("detailBack").onclick = closeSearch;
 query.oninput = () => {
   el("error").textContent = "";
   selected = 0;
+  previewSelection = Boolean(query.value.trim());
   renderRows();
 };
 
@@ -357,6 +384,7 @@ scrub.onchange = () => {
 
 function browse(direction) {
   selected = Math.max(0, Math.min(results.length - 1, selected + direction));
+  previewSelection = true;
   renderRows(false);
   query.focus();
 }
