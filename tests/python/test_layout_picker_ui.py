@@ -110,14 +110,19 @@ def test_keys():
         assert press("D", shift)
         placed(2, 5, 3)
         ui.launch_app.assert_called_once_with("d")
-        assert press("Return") and picker.get_visible()
+        # Return closes the popup at once; Codex is placed when it shows up.
+        assert press("Return") and not picker.get_visible() and picker.background
+        live.finish.assert_not_called()
         codex = Window(7, "Codex", "Codex")
         ui.snapshot = lambda: (0, 1, [*windows, codex])
         ui.GLib.source_remove(picker.poll_source)
         picker.poll_launches()
         placed(7, 5, 3)
         assert set(picker.settler.fresh) == {7}
-        focus = 7
+        assert not picker.get_visible()
+        kept = live.finish.call_args.kwargs
+        assert kept["keep"] and kept["focus"] == 7 and kept["timestamp"] > 0
+        return
     else:
         assert press(close_key)
     live.finish.assert_called_once_with(keep=True, focus=focus, timestamp=0)
@@ -187,7 +192,7 @@ def placed(*xids):
 
 def test_flow():
     # Empty: the app grid fills the preview; saved layouts take the bar slot.
-    assert picker.bar.get_visible_child_name() == "layouts"
+    assert picker.saved_row.get_visible() and not picker.key_row.get_visible()
     grid = texts(picker.preview)
     assert "Alacritty" in grid and "Zoom" in grid and ui.LAUNCH_SYMBOL in grid and "1" in grid
     assert "a │ c c" in texts(picker.saved_row)
@@ -204,7 +209,7 @@ def test_flow():
     assert press("1")
     ui.launch_app.assert_called_once_with("c")
     assert [choice.key for choice in picker.selection.choices] == ["a", "c", "c"]
-    assert picker.bar.get_visible_child_name() == "apps"
+    assert picker.key_row.get_visible() and not picker.saved_row.get_visible()
     assert strip() == "a │ c c"
     chrome = Window(5, "Chrome", "Mail - Google Chrome")
     ui.snapshot = lambda: (0, 1, [*windows, chrome])
@@ -228,7 +233,7 @@ def test_flow():
                for identity, (_, _, target) in picker.animation.items())
 
     # Ctrl+number on an empty picker forgets a saved layout.
-    assert press("c", control) and picker.bar.get_visible_child_name() == "layouts"
+    assert press("c", control) and picker.saved_row.get_visible() and not picker.key_row.get_visible()
     assert press("1", control) and load(saved_path) == []
     assert "Layouts you keep" in " ".join(texts(picker.saved_row))
 
@@ -402,4 +407,266 @@ sys.path.insert(0, "scripts")
 import __layout_picker as ui
 assert ui.drifted({geometry!r}, (0, 1080, 3840, 1080)) is {expected!r}
 """
+    run_gtk(script)
+
+
+PICKER_HARNESS = r"""import json
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+sys.path.insert(0, "scripts")
+import __layout_picker as ui
+from __layout_picker_x11 import Window
+
+live = Mock()
+ui.LiveLayout = Mock(return_value=live)
+ui.launch_app = Mock()
+shift = ui.Gdk.ModifierType.SHIFT_MASK
+
+def make(windows, area=(0, 0, 1200, 900), **options):
+    picker = ui.Picker(area, 0, windows[0].xid, windows, **options)
+    picker.grab_keyboard = Mock(return_value=False)
+    picker.place_popup()
+    return picker
+
+def press(picker, key, state=0):
+    return picker.on_key(picker, SimpleNamespace(keyval=ui.Gdk.keyval_from_name(key), state=state, time=0))
+
+def placed(*xids):
+    assert tuple(placement[0] for placement in live.update.call_args.args[0]) == xids
+
+def texts(widget):
+    if isinstance(widget, ui.Gtk.Label):
+        return [widget.get_text()]
+    if isinstance(widget, ui.Gtk.Container):
+        return [text for child in widget.get_children() for text in texts(child)]
+    return []
+
+errors = []
+
+def run(check):
+    def step():
+        try:
+            check()
+        except Exception as error:
+            errors.append(error)
+        finally:
+            ui.Gtk.main_quit()
+        return ui.GLib.SOURCE_REMOVE
+    ui.GLib.idle_add(step)
+    ui.Gtk.main()
+    if errors:
+        raise errors[0]
+"""
+
+
+def test_esc_while_an_app_launches_closes_now_and_places_it_later():
+    script = PICKER_HARNESS + r"""
+windows = [Window(1, "Chrome", "Inbox")]
+
+def check():
+    picker = make(windows, on_close=lambda: None)
+    assert press(picker, "c") and press(picker, "z")
+    placed(1)
+    # Esc frees the keyboard and hides the popup; Zoom is still on its way.
+    seat = Mock()
+    picker.keyboard_seat = seat
+    assert press(picker, "Escape") and not picker.get_visible() and picker.background
+    seat.ungrab.assert_called_once()
+    live.finish.assert_not_called()
+    # Opening the picker again brings the same layout back, still waiting.
+    ui.snapshot = lambda: (0, 1, windows)
+    assert picker.resume((0, 0, 1200, 900)) and picker.get_visible() and not picker.background
+    assert "Opening…" in texts(picker.preview)
+    assert press(picker, "Escape") and not picker.get_visible()
+    # Zoom shows up: both windows take their tiles and the layout is kept.
+    zoom = Window(2, "Zoom", "Design call")
+    ui.snapshot = lambda: (0, 1, [*windows, zoom])
+    ui.GLib.source_remove(picker.poll_source)
+    picker.poll_launches()
+    placed(1, 2)
+    assert live.finish.call_args.kwargs["focus"] == 2 and picker.kept
+
+def check_other_screen():
+    live.reset_mock()
+    picker = make(windows, on_close=lambda: None)
+    assert press(picker, "c") and press(picker, "z") and press(picker, "Escape")
+    # The picker opens on another screen: keep what is placed, stop waiting.
+    assert not picker.resume((1200, 0, 1200, 900))
+    assert picker.kept and [choice.key for choice in picker.selection.choices] == ["c"]
+    live.finish.assert_called_once()
+
+run(check)
+run(check_other_screen)
+"""
+    run_gtk(script)
+
+
+def test_a_failed_launch_keeps_the_recalled_layout_editable():
+    script = PICKER_HARNESS + r"""
+windows = [Window(1, "LibreWolf", "GTK docs - LibreWolf"), Window(2, "Zoom", "Design call"),
+           Window(3, "Alacritty", "dotfiles")]
+
+def check():
+    picker = make(windows)
+    picker.selection = ui.Selection.from_keys("lz", 1, picker.groups())
+    picker.selection.target = 1
+    picker.recalled = True
+    picker.refresh()
+    ui.launch_app = Mock(side_effect=RuntimeError("Reply Desk is not installed."))
+    assert press(picker, "r")
+    assert [choice.key for choice in picker.selection.choices] == ["l", "z"]
+    assert picker.recalled and picker.selection.target == 1
+    assert "Start over" in texts(picker.hints) and texts(picker.keep_hint) == ["Esc", "Keep layout"]
+    assert press(picker, "A", shift)
+    placed(1, 3)
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_counts_and_tiles_follow_windows_closing():
+    script = PICKER_HARNESS + r"""
+windows = [Window(1, "Alacritty", "one"), Window(2, "Alacritty", "two"), Window(3, "Alacritty", "three"),
+           Window(4, "Chrome", "Inbox")]
+
+def check():
+    picker = make(windows)
+    assert picker.window_counts["a"].get_text() == "3"
+    assert press(picker, "a") and press(picker, "c")
+    placed(1, 4)
+    # The placed terminal exits: its tile takes the next free terminal.
+    ui.snapshot = lambda: (0, 1, [windows[1], windows[2], windows[3]])
+    picker.on_windows_changed()
+    assert picker.rescan_source
+    ui.GLib.source_remove(picker.rescan_source)
+    picker.rescan()
+    assert picker.window_counts["a"].get_text() == "2"
+    placed(2, 4)
+    # Chrome closes with no other window: its tile goes away.
+    ui.snapshot = lambda: (0, 1, [windows[1], windows[2]])
+    picker.rescan()
+    assert picker.window_counts["c"].get_text() == ui.LAUNCH_SYMBOL
+    placed(2)
+    picker.destroy()
+    live.unwatch.assert_called_once()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_help_toggles_with_shift_and_the_outline_follows_a_swap():
+    script = PICKER_HARNESS + r"""
+windows = [Window(1, "Chrome", "Inbox"), Window(2, "LibreWolf", "Docs")]
+
+def check():
+    picker = make(windows)
+    assert press(picker, "c") and press(picker, "l")
+    # Shift pressed on its own between two ? presses leaves the list toggling.
+    assert press(picker, "question", shift) and picker.help_panel.get_visible()
+    assert texts(picker.keep_hint) == ["Esc", "Back to layout"]
+    assert press(picker, "Shift_L", shift) is False and picker.help_panel.get_visible()
+    assert press(picker, "question", shift) and not picker.help_panel.get_visible()
+    assert texts(picker.keep_hint) == ["Esc", "Keep layout"]
+    # The outline frames LibreWolf on the right, then follows it to the left.
+    picker.outline.flash = Mock(side_effect=lambda *args: setattr(picker.outline, "source", 1))
+    assert press(picker, "Right")
+    assert picker.outline.flash.call_args.args[0] == picker.tile_frames[1]
+    assert press(picker, "1") and picker.selection.target == 0
+    assert picker.outline.flash.call_args.args[0] == picker.tile_frames[0]
+    picker.outline.source = 0
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+@pytest.mark.parametrize("area", [(0, 0, 1024, 640), (0, 0, 1366, 768), (0, 0, 1920, 1080)])
+def test_popup_fits_the_screen_with_nine_saved_layouts(area):
+    script = PICKER_HARNESS + r"""
+area = tuple(map(int, sys.argv[1:5]))
+saved_path = Path(tempfile.mkdtemp()) / "layouts.json"
+names = ["Morning triage and follow up", "Documentation and terminal", "Code review and issue tracker",
+         "Research and writing", "Inbox and calendar", "Docs with coding assistant",
+         "Pairing with two shells", "Release verification", "Workshop rehearsal"]
+saved_path.write_text(json.dumps([{"keys": "acl", "divider": 1, "name": name} for name in names]))
+windows = [Window(1, "Alacritty", "decoder@serval: ~/dev/platform/production-eu/payments/kubernetes | zsh"),
+           Window(2, "Alacritty", "decoder@serval: ~/dev/platform/production-us/payments/kubernetes | zsh"),
+           Window(3, "Chrome", "Inbox")]
+
+def width():
+    return picker.get_preferred_width()[1]
+
+def check():
+    global picker
+    picker = make(windows, area=area, saved_path=saved_path)
+    room = area[2] - 2 * ui.SCREEN_MARGIN
+    assert width() <= room, (width(), room)
+    assert texts(picker.saved_row).count("a │ c l") == 9
+    # The longest hints wrap between Esc and ? instead of widening the popup.
+    assert press(picker, "a") and press(picker, "a") and press(picker, "c")
+    assert press(picker, "Left") and press(picker, "Up")
+    assert width() <= room, (width(), room)
+    lines = picker.hints.get_children()
+    assert all(line.get_preferred_width()[1] <= picker.hint_room for line in lines)
+    # Two terminals in different paths keep the part that tells them apart.
+    shown = " ".join(texts(picker.preview))
+    assert "production-eu" in shown and "production-us" in shown
+    # The shortcut list fits over the preview and the bar.
+    picker.show_help(True)
+    stage = picker.help_panel.get_parent()
+    assert picker.help_panel.get_preferred_width()[1] <= stage.get_preferred_width()[1]
+    assert picker.help_panel.get_preferred_height()[1] <= stage.get_preferred_height()[1]
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script, *map(str, area))
+
+
+def test_session_resumes_a_waiting_layout_and_lets_a_settle_finish():
+    script = r'''import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+sys.path.insert(0, "scripts")
+import __layout_picker as ui
+
+session = ui.PickerSession(None)
+session.version = session.source_version()
+session.open = Mock()
+invocation = Mock()
+area = (0, 0, 1200, 900)
+# A layout still waiting for a window comes back instead of a new picker.
+session.picker = Mock(background=True, resume=Mock(return_value=True))
+session.open_on_bus(None, None, None, None, None, ui.GLib.Variant("(iiii)", area), invocation)
+session.picker.resume.assert_called_once_with(area)
+session.open.assert_not_called()
+assert invocation.return_value.call_args.args[0].unpack() == (True,)
+# On another screen the old wait ends and a new picker opens.
+def end_wait(_area):
+    session.picker = None
+    return False
+session.picker = Mock(background=True, resume=Mock(side_effect=end_wait))
+session.open_on_bus(None, None, None, None, None, ui.GLib.Variant("(iiii)", area), invocation)
+session.open.assert_called_once_with(area)
+
+# Without the bus, closing waits for a settle in progress before quitting.
+ui.Gtk.main_quit = Mock()
+ui.GLib.timeout_add = Mock()
+session.picker = SimpleNamespace(settler=SimpleNamespace(source=7))
+session.on_close()
+ui.Gtk.main_quit.assert_not_called()
+assert ui.GLib.timeout_add.call_args.args[0] == int(ui.SETTLE_SECONDS * 1000) + ui.SETTLE_MS
+session.picker = SimpleNamespace(settler=SimpleNamespace(source=0))
+session.on_close()
+ui.Gtk.main_quit.assert_called_once()
+'''
     run_gtk(script)

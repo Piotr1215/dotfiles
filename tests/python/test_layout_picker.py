@@ -217,3 +217,16 @@ def test_minimum_size_shifts_boundary_without_swapping_windows():
     )
     with pytest.raises(ValueError, match="fit"):
         frames((0, 30, 1920, 600), [codex, CHROME_1, ALACRITTY])
+
+
+def test_closed_window_hands_its_tile_to_the_next_one_or_drops_it():
+    selection = Selection()
+    selection.toggle("c", [CHROME_1, CHROME_2])
+    selection.toggle("a", [ALACRITTY])
+    renamed = Window(2, "Chrome", "Renamed")
+    assert selection.sync_windows([renamed, ALACRITTY], {"c": [renamed], "a": [ALACRITTY]})
+    assert [choice.window for choice in selection.choices] == [renamed, ALACRITTY]
+    assert selection.choices[0].window.title == "Renamed"
+    assert selection.sync_windows([renamed], {"c": [renamed]})
+    assert [choice.key for choice in selection.choices] == ["c"]
+    assert not selection.sync_windows([renamed], {"c": [renamed]})

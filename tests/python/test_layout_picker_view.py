@@ -6,7 +6,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from __layout_picker_apps import APPS
 from __layout_picker_model import Selection, frames
-from __layout_picker_view import context_hints, divider_hint, strip_text, window_detail
+from __layout_picker_view import (context_hints, distinct_details, divider_hint, strip_text,
+                                  window_detail)
 from __layout_picker_x11 import Window
 
 AREA = (0, 0, 1200, 900)
@@ -95,3 +96,20 @@ def test_from_keys_takes_open_windows_and_leaves_the_rest_to_launch():
     assert [choice.window and choice.window.xid for choice in selection.choices] == [1, 2, None]
     assert selection.divider == 1
     assert Selection.from_keys("ac", 2, {}).divider is None
+
+
+def test_distinct_details_lead_with_the_segment_that_differs():
+    eu = "decoder@serval: ~/dev/platform/production-eu/payments/overlays/staging | zsh"
+    us = eu.replace("-eu/", "-us/")
+    assert distinct_details([eu, us], [30, 30]) == [
+        ("…/production-eu/payments/overlays/staging | zsh", True),
+        ("…/production-us/payments/overlays/staging | zsh", True)]
+    # Room enough, identical titles, or a difference at the start: unchanged.
+    assert distinct_details([eu, us], [200, 200]) == [(eu, False), (us, False)]
+    assert distinct_details([eu, eu], [30, 30]) == [(eu, False), (eu, False)]
+    assert distinct_details(["dotfiles", "claude"], [3, 3]) == [("dotfiles", False), ("claude", False)]
+
+
+def test_four_tiles_offer_replace_instead_of_add():
+    hints = dict(context_hints(4, False, None, None, False))
+    assert hints.get("Shift+letter") == "Replace" and "Letter" not in hints

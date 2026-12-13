@@ -90,6 +90,15 @@ class LiveLayout:
         window = self._window(xid)
         return tuple(window.get_geometry()) if window is not None else None
 
+    def watch(self, callback):
+        """Call back when a window opens or closes; returns what unwatch takes."""
+        return [self.screen.connect(signal, lambda *_: callback())
+                for signal in ("window-opened", "window-closed")]
+
+    def unwatch(self, handlers):
+        for handler in handlers:
+            self.screen.disconnect(handler)
+
     def adopt(self, states):
         self.original = {xid: state for xid, (_, state) in states.items()}
         self.current = set(states)

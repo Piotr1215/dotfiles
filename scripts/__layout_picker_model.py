@@ -239,6 +239,27 @@ class Selection:
                 if choice.window is not None:
                     choice.previous = None
 
+    def sync_windows(self, windows, window_groups):
+        """Follow the desktop: fresh titles, and a closed window's tile takes the
+        app's next free window or goes away. Returns True when a tile changed."""
+        current = {window.xid: window for window in windows}
+        changed = False
+        for index in reversed(range(len(self.choices))):
+            choice = self.choices[index]
+            if choice.previous and choice.previous[1].xid not in current:
+                choice.previous = None
+            if choice.window is None:
+                continue
+            if choice.window.xid in current:
+                choice.window = current[choice.window.xid]
+                continue
+            changed = True
+            choice.window = None
+            choice.window = self.next_window(window_groups.get(choice.key, ()))
+            if choice.window is None:
+                self.remove(index)
+        return changed
+
     def cycle(self, window_groups):
         """Swap a pair or rotate a repeated app."""
         if not self.choices:

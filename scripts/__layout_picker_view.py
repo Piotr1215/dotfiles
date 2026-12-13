@@ -1,5 +1,7 @@
 """Text the layout picker shows: tile labels, the layout strip and key hints."""
 
+import re
+
 # Firefox-based browsers separate the page from their name with an em dash.
 SEPARATORS = (" - ", " \N{EM DASH} ", " \N{EN DASH} ", " | ")
 
@@ -32,6 +34,34 @@ def window_detail(app_name, aliases, title):
             text = tail.strip()
             break
     return "" if not text or text.casefold() in names else text
+
+
+_SEPARATOR = re.compile(r"[/\\\s|:]+")
+_TOKENS = re.compile(r"[/\\\s|:]+|[^/\\\s|:]+")
+
+
+def distinct_details(details, rooms):
+    """Lead each too-long detail with the part that differs from its siblings.
+
+    Two terminals in ~/dev/platform/production-eu/... and .../production-us/...
+    would ellipsize to the same text, so drop the shared start up to the path
+    segment that differs: "…/production-eu/payments/…". Returns (text, trimmed)
+    pairs; a trimmed text should be cut at its end, not its middle.
+    """
+    unique = [_TOKENS.findall(text) for text in dict.fromkeys(filter(None, details))]
+    shared = 0
+    if len(unique) > 1:
+        while all(len(tokens) > shared for tokens in unique) and len({tokens[shared] for tokens in unique}) == 1:
+            shared += 1
+    result = []
+    for text, room in zip(details, rooms):
+        tokens = _TOKENS.findall(text)
+        if not shared or len(text) <= room or shared >= len(tokens):
+            result.append((text, False))
+            continue
+        lead = "…/" if _SEPARATOR.fullmatch(tokens[shared - 1]) and "/" in tokens[shared - 1] else "…"
+        result.append((lead + "".join(tokens[shared:]).lstrip(), True))
+    return result
 
 
 def _groups(indices, rects, axis):
@@ -106,7 +136,7 @@ def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=
         if recalled:
             hints.insert(0, ("Letter", "Start over"))
     else:
-        hints = [("Letter", "Add a window")]
+        hints = [("Letter", "Add a window") if count < 4 else ("Shift+letter", "Replace")]
         if count == 2:
             hints.append(("Tab", "Swap windows"))
         elif repeated:
@@ -121,7 +151,8 @@ def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=
 
 
 SHORTCUTS = (
-    ("Letter", "Add or launch that app; again removes it"),
+    ("Letter", "Add that app, or launch it when it is closed"),
+    ("Letter again", "Add its next window; with none left, remove it"),
     ("Shift+letter", "Replace the selected tile"),
     ("Arrows, Ctrl+H J K L", "Select a tile"),
     ("Number", "Swap the selected tile with that tile"),
