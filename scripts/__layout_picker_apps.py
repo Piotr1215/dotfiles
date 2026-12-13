@@ -1,9 +1,12 @@
 """Application keys and launchers for the live layout picker."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 import os
+import re
 import shutil
+from string import ascii_lowercase
 import subprocess
 
 
@@ -14,12 +17,14 @@ class App:
     aliases: tuple[str, ...]
     icon: str | None = None
     command: tuple[str, ...] = ()
+    opens_new_window: bool = False
 
 
 # Register an app here with a letter, window-class aliases, and its desktop
 # entry or an argv tuple. The picker builds its key row from this map.
 APPS = {
-    "a": App("Alacritty", "Alacritty.desktop", ("alacritty",), "Alacritty", ("alacritty",)),
+    "a": App("Alacritty", "Alacritty.desktop", ("alacritty",), "Alacritty", ("alacritty",),
+             opens_new_window=True),
     "c": App("Chrome", "google-chrome.desktop",
              ("google-chrome", "google-chrome-stable", "google-chrome.Google-chrome"),
              "google-chrome"),
@@ -52,9 +57,78 @@ def app_key(window):
     return None
 
 
+def is_app_key(key):
+    """Keys in saved layouts identify an app independently of its hotkey."""
+    return isinstance(key, str) and (
+        key in APPS or re.fullmatch(r"desktop:[\w.+-]+\.desktop", key) is not None
+        or key.startswith("wm:") and len(key) > 3
+    )
+
+
+@lru_cache(maxsize=1)
+def desktop_ids_by_class():
+    try:
+        from gi.repository import Gio
+    except ImportError:
+        return {}
+    entries = [app for app in Gio.AppInfo.get_all() if isinstance(app, Gio.DesktopAppInfo)
+               and app.get_id() and app.should_show()]
+    ids = {app.get_id().removesuffix(".desktop").casefold(): app.get_id() for app in entries}
+    for app in entries:
+        if wm_class := app.get_startup_wm_class():
+            ids.setdefault(wm_class.casefold(), app.get_id())
+    return ids
+
+
+def window_app_key(window):
+    if key := app_key(window):
+        return key
+    wm_class = (window.wm_class or window.app).strip().casefold()
+    if desktop_id := desktop_ids_by_class().get(wm_class):
+        return f"desktop:{desktop_id}"
+    return f"wm:{wm_class or 'window'}"
+
+
+@lru_cache(maxsize=256)
+def app_definition(key):
+    if key in APPS:
+        return APPS[key]
+    if not is_app_key(key):
+        return None
+    kind, identity = key.split(":", 1)
+    if kind == "desktop":
+        if entry := desktop_app(identity):
+            aliases = tuple(filter(None, (entry.get_startup_wm_class(), identity.removesuffix(".desktop"))))
+            return App(entry.get_display_name(), identity, aliases)
+    name = identity.removesuffix(".desktop").replace("-", " ").replace("_", " ").title()
+    return App(name, identity if kind == "desktop" else None, (identity,))
+
+
+class ApplicationKeys:
+    """Keep live apps on the same letters until their last window goes away."""
+
+    def __init__(self):
+        self.letters = {key: key for key in APPS}
+
+    def update(self, groups):
+        extras = sorted(set(groups) - APPS.keys())
+        self.letters = {key: letter for key, letter in self.letters.items() if key in APPS or key in groups}
+        occupied = set(self.letters.values())
+        for key in extras:
+            if self.letters.get(key):
+                continue
+            name = app_definition(key).name
+            initials = "".join(word[0] for word in name.split())
+            choices = (initials + name).casefold() + ascii_lowercase
+            letter = next((letter for letter in choices if letter in ascii_lowercase and letter not in occupied),
+                          None)
+            self.letters[key] = letter
+            occupied.add(letter)
+
+
 def launch_app(key):
     """Request launch through the desktop entry or a known executable."""
-    definition = APPS.get(key)
+    definition = app_definition(key)
     if definition is None:
         raise RuntimeError(f"No application is assigned to {key!r}.")
 

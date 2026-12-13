@@ -134,7 +134,7 @@ def number_range(count):
     return "1" if count == 1 else f"1-{count}"
 
 
-def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=False,
+def context_hints(count, selected, divider, target, can_undo, saved=0,
                   repeated=False, center=False):
     """Shortcuts that act on the current state, as (key, label) pairs."""
     if count == 0:
@@ -144,8 +144,8 @@ def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=
     elif selected:
         hints = [("Number", "Swap with tile"), ("Shift+letter", "Replace"),
                  ("Ctrl+number", "Remove")]
-        if recalled:
-            hints.insert(0, ("Letter", "Start over"))
+        if count < 4:
+            hints.insert(0, ("Letter", "Add a window"))
     else:
         hints = [("Letter", "Add a window") if count < 4 else ("Shift+letter", "Replace")]
         if count == 2:
@@ -171,16 +171,15 @@ def every_hint_set():
         for selected in (False, True):
             for divider in (None, 1):
                 for target in (None, 0, 1):
-                    for recalled in (False, True):
-                        for repeated in (False, True):
-                            for center in (False, True):
-                                yield context_hints(count, selected, divider, target, True, 9,
-                                                    recalled, repeated, center)
+                    for repeated in (False, True):
+                        for center in (False, True):
+                            yield context_hints(count, selected, divider, target, True, 9,
+                                                repeated, center)
 
 
 SHORTCUTS = (
     ("Letter", "Add that app, or launch it when it is closed"),
-    ("Letter again", "Add its next window; with none left, remove it"),
+    ("Letter again", "Add next window (a can open another terminal)"),
     ("Shift+letter", "Replace the selected tile"),
     ("Arrows, Ctrl+H J K L", "Select a tile"),
     ("Number", "Swap the selected tile with that tile"),

@@ -86,7 +86,7 @@ def test_context_hints_follow_the_state():
     assert selected["Ctrl+number"] == "Remove"
     assert selected["Ctrl+Z"] == "Undo"
     assert "Arrows" not in selected
-    assert keys(3, True, None, 1, False, recalled=True)["Letter"] == "Start over"
+    assert keys(3, True, None, 1, False)["Letter"] == "Add a window"
     assert "Ctrl+Z" not in keys(1, False, None, None, False)
 
 

@@ -1,11 +1,11 @@
-"""Recent and named layouts, stored as app keys so they outlive window ids."""
+"""Recent and named layouts, stored by app identity so they outlive window ids."""
 
 import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from __layout_picker_apps import APPS
+from __layout_picker_apps import is_app_key
 
 LIMIT = 9
 RECENT = 5
@@ -13,7 +13,7 @@ RECENT = 5
 
 @dataclass(frozen=True)
 class SavedLayout:
-    keys: str
+    keys: str | tuple[str, ...]
     divider: int | None = None
     name: str = ""
     center: bool = False
@@ -28,7 +28,7 @@ def default_path():
 
 
 def valid(layout):
-    return (1 <= len(layout.keys) <= 4 and all(key in APPS for key in layout.keys)
+    return (1 <= len(layout.keys) <= 4 and all(is_app_key(key) for key in layout.keys)
             and layout.center in (False, True)
             and not (layout.center and (layout.divider is not None or len(layout.keys) < 2))
             and (layout.divider is None
@@ -47,7 +47,12 @@ def load(path):
     for row in rows:
         # One bad row costs only itself, not every saved layout.
         try:
-            layout = SavedLayout(str(row["keys"]), row.get("divider"), str(row.get("name", "")),
+            keys = row["keys"]
+            if isinstance(keys, list):
+                keys = tuple(keys)
+            if not isinstance(keys, (str, tuple)):
+                continue
+            layout = SavedLayout(keys, row.get("divider"), str(row.get("name", "")),
                                  row.get("center", False))
         except (TypeError, KeyError, AttributeError):
             continue

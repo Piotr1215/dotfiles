@@ -67,3 +67,28 @@ def test_missing_launcher_reports_application(monkeypatch):
     monkeypatch.setattr(apps, "desktop_app", lambda desktop_id: None)
     with pytest.raises(RuntimeError, match="Chrome is not installed"):
         apps.launch_app("c")
+
+
+def test_new_apps_keep_their_letters_when_other_windows_open_or_close(monkeypatch):
+    monkeypatch.setattr(apps, "desktop_ids_by_class", lambda: {})
+    editor = apps.window_app_key(window("Writer", "writer"))
+    other = apps.window_app_key(window("Workbench", "workbench"))
+    catalog = apps.ApplicationKeys()
+    catalog.update({editor: [1]})
+    assert catalog.letters[editor] == "w"
+    catalog.update({other: [2], editor: [1, 3]})
+    assert catalog.letters[editor] == "w"
+    assert catalog.letters[other] not in {*apps.APPS, "w", None}
+    letter = catalog.letters[other]
+    catalog.update({other: [2]})
+    assert editor not in catalog.letters
+    assert catalog.letters[other] == letter
+    assert all(catalog.letters[key] == key for key in apps.APPS)
+
+
+def test_every_open_app_stays_available_when_letters_run_out():
+    catalog = apps.ApplicationKeys()
+    catalog.update({f"wm:viewer-{number}": [number] for number in range(30)})
+    letters = [letter for letter in catalog.letters.values() if letter is not None]
+    assert len(letters) == len(set(letters)) == 26
+    assert len(catalog.letters) == len(apps.APPS) + 30

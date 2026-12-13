@@ -2,7 +2,7 @@
 
 import json
 
-from __layout_picker_apps import app_key
+from __layout_picker_apps import window_app_key
 from __layout_picker_model import Choice, Selection, frames
 
 
@@ -23,9 +23,7 @@ def load_layout(path, live, area, windows, active_xid):
             return None
         if center not in (False, True):
             return None
-        choices = [Choice(app_key(known[xid]), known[xid]) for xid in xids]
-        if any(choice.key is None for choice in choices):
-            return None
+        choices = [Choice(window_app_key(known[xid]), known[xid]) for xid in xids]
         geometry = frames(area, [choice.window for choice in choices], divider, center)
         states = live.visible_layout(xids)
         if describe(states) != saved["windows"]:

@@ -288,6 +288,86 @@ if errors:
     run_gtk(script)
 
 
+def test_unregistered_windows_get_a_key_and_saved_layouts_use_the_app_identity():
+    script = r"""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+data = TemporaryDirectory()
+os.environ["XDG_DATA_HOME"] = data.name
+app_dir = Path(data.name) / "applications"
+app_dir.mkdir()
+(app_dir / "org.example.Sheet.desktop").write_text(
+    "[Desktop Entry]\nType=Application\nName=Office Sheet\nExec=/bin/true\nStartupWMClass=test-sheet\n")
+""" + PICKER_HARNESS + r"""
+from __layout_picker_apps import ApplicationKeys
+from __layout_picker_saved import load
+
+terminal = Window(1, "Alacritty", "dotfiles")
+sheets = [Window(2, "test-sheet", "First", wm_class="test-sheet"),
+          Window(3, "test-sheet", "Second", wm_class="test-sheet")]
+key = "desktop:org.example.Sheet.desktop"
+saved_path = Path(data.name) / "layouts.json"
+
+def check():
+    picker = make([terminal], saved_path=saved_path, on_close=lambda: None)
+    ui.snapshot = lambda: (0, 1, [terminal, *sheets])
+    picker.rescan()
+    letter = picker.app_keys.letters[key]
+    assert letter not in ui.APPS
+    assert "Office Sheet" in texts(picker.cards)
+    assert picker.window_counts[key].get_text() == "2"
+    assert press(picker, "a") and press(picker, letter) and press(picker, letter)
+    placed(1, 2, 3)
+    assert [choice.key for choice in picker.selection.choices] == ["a", key, key]
+    assert press(picker, "Escape")
+    assert load(saved_path)[0].keys == ("a", key, key)
+
+    assigned = ApplicationKeys()
+    assigned.update({"wm:office": [Window(4, "Office", "Unrelated")]})
+    picker = make([terminal, *sheets, Window(4, "Office", "Unrelated")],
+                  saved_path=saved_path, app_keys=assigned)
+    assert picker.app_keys.letters[key] != letter
+    assert press(picker, "1")
+    placed(1, 2, 3)
+    ui.launch_app.assert_not_called()
+    ui.snapshot = lambda: (0, 1, [terminal])
+    picker.rescan()
+    placed(1)
+    assert key not in picker.chips and key not in picker.app_keys.letters
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_excess_running_apps_are_clickable_within_a_small_popup():
+    script = PICKER_HARNESS + r"""
+area = (0, 0, 1024, 640)
+windows = [Window(1, "Alacritty", "dotfiles")]
+windows += [Window(number, "extra-wide-viewer-application-" + str(number), "Notes")
+            for number in range(2, 32)]
+
+def check():
+    picker = make(windows, area=area)
+    preferred = picker.get_preferred_size()[1]
+    assert preferred.width <= area[2] - 2 * ui.SCREEN_MARGIN
+    assert preferred.height <= area[3] - 2 * ui.SCREEN_MARGIN
+    assert len(picker.cards.get_children()) == 39
+    key = next(key for key, letter in picker.app_keys.letters.items() if letter is None)
+    index = tuple(picker.app_keys.letters).index(key)
+    picker.cards.get_children()[index].get_child().clicked()
+    assert picker.selection.choices[0].key == key
+    assert picker.get_preferred_width()[1] <= area[2] - 2 * ui.SCREEN_MARGIN
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
 def test_keeping_a_layout_records_it_as_recent():
     script = r'''import sys
 import tempfile
@@ -527,7 +607,7 @@ def check():
     assert press(picker, "r")
     assert [choice.key for choice in picker.selection.choices] == ["l", "z"]
     assert picker.recalled and picker.selection.target == 1
-    assert "Start over" in texts(picker.hints) and texts(picker.keep_hint) == ["Esc", "Keep layout"]
+    assert "Add a window" in texts(picker.hints) and texts(picker.keep_hint) == ["Esc", "Keep layout"]
     assert press(picker, "A", shift)
     placed(1, 3)
     picker.destroy()
@@ -738,7 +818,7 @@ assert ui.Picker.call_args.kwargs["settler"] is settler
     run_gtk(script)
 
 
-def test_a_launch_that_never_opens_gives_the_recalled_layout_back():
+def test_a_launch_that_never_opens_leaves_the_recalled_tiles_in_place():
     script = PICKER_HARNESS + r"""
 import time
 windows = [Window(1, "LibreWolf", "GTK docs - LibreWolf"), Window(2, "Chrome", "Inbox"),
@@ -751,26 +831,65 @@ def check():
     picker.last_placements = [(1, 0, 0, 600, 900), (2, 600, 0, 600, 900)]
     picker.recalled = True
     picker.refresh()
-    # z launches, but its window never comes: after the timeout the pair is back.
-    assert press(picker, "z") and [choice.key for choice in picker.selection.choices] == ["z"]
+    assert press(picker, "z") and [choice.key for choice in picker.selection.choices] == ["l", "c", "z"]
     ui.snapshot = lambda: (0, 1, windows)
     ui.GLib.source_remove(picker.poll_source)
     picker.pending["z"] = time.monotonic() - 1
     picker.poll_launches()
     assert [choice.key for choice in picker.selection.choices] == ["l", "c"]
-    assert picker.recalled and picker.selection.target == 1
+    assert picker.selection.divider == 1 and picker.selection.target == 1
     assert "No window opened for Zoom" in picker.status.get_text()
     assert press(picker, "A", shift)
     placed(1, 3)
-    # Any other edit commits to the new layout: no fallback after that.
-    picker.recalled = True
-    assert press(picker, "z") and picker.recall_fallback is not None
-    assert press(picker, "c") and picker.recall_fallback is None
     picker.destroy()
 
 run(check)
 """
     run_gtk(script)
+
+
+@pytest.mark.parametrize("terminal_open", ["yes", "no"])
+def test_reopen_and_append_an_alacritty_below_the_pair(terminal_open):
+    script = PICKER_HARNESS + r"""
+import tempfile
+from pathlib import Path
+terminal = Window(1, "Alacritty", "dotfiles")
+browser = Window(2, "LibreWolf", "Video")
+extra = Window(3, "Alacritty", "notes")
+already_open = sys.argv[1] == "yes"
+windows = [terminal, browser] + ([extra] if already_open else [])
+screen = {}
+live.update.side_effect = lambda positions: screen.update({xid: tuple(rect) for xid, *rect in positions})
+live.visible_layout = lambda xids: {xid: (100 + xid, SimpleNamespace(geometry=screen[xid])) for xid in xids}
+
+def check(path):
+    picker = make(windows, recall_path=path, on_close=lambda: None)
+    assert press(picker, "a") and press(picker, "l")
+    placed(1, 2)
+    assert press(picker, "Escape")
+    picker = make(windows, recall_path=path)
+    assert picker.recalled
+    ui.launch_app = Mock()
+    assert press(picker, "a")
+    if already_open:
+        ui.launch_app.assert_not_called()
+    else:
+        ui.launch_app.assert_called_once_with("a")
+        assert [choice.key for choice in picker.selection.choices] == ["a", "l", "a"]
+        ui.snapshot = lambda: (0, 2, [*windows, extra])
+        ui.GLib.source_remove(picker.poll_source)
+        picker.poll_launches()
+    assert live.update.call_args.args[0] == [
+        (1, 0, 0, 600, 450), (2, 600, 0, 600, 450), (3, 0, 450, 1200, 450),
+    ]
+    assert press(picker, "z", ui.Gdk.ModifierType.CONTROL_MASK)
+    placed(1, 2)
+    picker.destroy()
+
+with tempfile.TemporaryDirectory() as folder:
+    run(lambda: check(Path(folder) / "recall.json"))
+"""
+    run_gtk(script, terminal_open)
 
 
 def test_a_window_closing_while_another_launches_keeps_counts_and_recents_true():

@@ -277,6 +277,21 @@ class Selection:
         else:
             self.remove(index)
 
+    def append(self, key, windows, *, can_open_another=False):
+        """Add a tile without dropping any of the current selection."""
+        if len(self.choices) == 4:
+            raise ValueError("Four windows selected. Backspace removes the last.")
+        window = self.next_window(windows)
+        if window is None:
+            same = [choice for choice in self.choices if choice.key == key]
+            if any(choice.window is None for choice in same):
+                raise ValueError("Still waiting for this app to open.")
+            if (windows or same) and not can_open_another:
+                raise ValueError("No unused window for that key.")
+        choice = Choice(key, window)
+        self.choices.append(choice)
+        return choice
+
     def toggle(self, key, windows):
         """Return the added choice, or None when the key removes a choice."""
         window = self.next_window(windows)
