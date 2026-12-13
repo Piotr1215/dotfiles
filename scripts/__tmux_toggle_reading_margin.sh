@@ -70,6 +70,11 @@ case "${1:-}" in
   sync=true
   ;;
 --sync-mode)
+  mode_file="${TMUX_READING_MARGIN_TIMEOFF_FILE:-${TIMEOFF_MODE_FILE:-/tmp/timeoff_mode}}"
+  if [[ ! -f "$mode_file" || ! -r "$mode_file" ]]; then
+    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+    "$script_dir/__play_track.sh" __conceal
+  fi
   while IFS= read -r window_id; do
     "$0" --sync-mode-window "$window_id"
   done < <(tmux list-windows -a -F '#{window_id} #{@reading_margin_pane}' 2>/dev/null \
@@ -377,9 +382,29 @@ start_margin_visualizer() {
   tmux select-pane -T 'cava  f/b colors  ↑↓ sensitivity  ←→ bars  q quit' -t "$visualizer_pane"
 }
 
+# End only the owned visualizer, then confirm tmux removed its pane.
+stop_margin_visualizer() {
+  local pane window command pid
+  pane="$(tmux show-options -wqv -t "$window_id" @reading_margin_visualizer_pane)"
+  [[ -n "$pane" ]] || return 0
+  window="$(tmux display-message -p -t "$pane" '#{window_id}' 2>/dev/null || true)"
+  [[ "$window" == "$window_id" ]] || return 0
+  command="$(tmux display-message -p -t "$pane" '#{pane_start_command}' 2>/dev/null || true)"
+  [[ "$command" == *__tmux_reading_margin_visualizer.sh* ]] || return 0
+  pid="$(tmux display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in {1..20}; do
+    [[ "$(tmux display-message -p -t "$pane" '#{pane_id}' 2>/dev/null || true)" != "$pane" ]] && break
+    sleep 0.015
+  done
+  tmux set-option -wu -t "$window_id" @reading_margin_visualizer_pane
+}
+
 if $sync_mode; then
   $margin_exists || exit 0
   read_margin_mode
+  if [[ "$margin_mode" == work ]]; then "$script_dir/__play_track.sh" __conceal; fi
   existing_mode="$(tmux show-options -wqv -t "$window_id" @reading_margin_mode)"
   if [[ -z "$existing_mode" ]]; then
     # Recognise margins opened before we recorded their mode.
@@ -390,6 +415,7 @@ if $sync_mode; then
     esac
   fi
   if [[ "$existing_mode" != "$margin_mode" ]]; then
+    if [[ "$margin_mode" == work ]]; then stop_margin_visualizer; fi
     tmux respawn-pane -k -t "$margin_pane" "$(margin_command)"
     tmux clear-history -t "$margin_pane"
     tmux set-option -w -t "$window_id" @reading_margin_mode "$margin_mode"

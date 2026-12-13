@@ -132,6 +132,43 @@ def select(track, state_dir, socket_dir):
     return "Playing."
 
 
+# Adopt the legacy live player in place while hiding its old title and socket name.
+def conceal_legacy(state_dir, socket_dir):
+    session_file = state_dir / "current_music_session.txt"
+    try:
+        old = session_file.read_text().strip()
+    except (OSError, UnicodeError):
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_-]+_[0-9a-f]{4}", old):
+        return
+    old_socket = socket_dir / f"{old}.sock"
+    media = request(old_socket, "get_property", "path")
+    if media is None or not isinstance(media.get("data"), str):
+        return
+    neutral = f"side-b-{uuid.uuid4().hex[:12]}"
+    new_socket = socket_dir / f"{neutral}.sock"
+    subprocess.run(["tmux", "rename-session", "-t", f"={old}", neutral], capture_output=True, check=True)
+    try:
+        # Renaming the directory entry preserves the bound Unix socket and PID.
+        old_socket.rename(new_socket)
+        write_state(state_dir / "current_music_path.txt", media["data"])
+        write_state(session_file, neutral)
+    except OSError:
+        if new_socket.is_socket():
+            new_socket.rename(old_socket)
+        subprocess.run(["tmux", "rename-session", "-t", f"={neutral}", old], capture_output=True, check=False)
+        raise
+    request(new_socket, "set_property", "options/force-media-title", "Music")
+    request(new_socket, "set_property", "options/terminal", False)
+    target = f"={neutral}:"
+    for arguments in (["rename-window", "-t", target, "Music"],
+                      ["select-pane", "-t", target, "-T", "Music"],
+                      ["send-keys", "-R", "-t", target],
+                      ["clear-history", "-t", target]):
+        subprocess.run(["tmux", *arguments], capture_output=True, check=True)
+    (state_dir / "current_music_session_display.txt").unlink(missing_ok=True)
+
+
 # Share the discovery index across the picker and the mpv listening hook.
 def record_listen(track):
     from __side_b import atomic_json, music_state_dir
@@ -155,6 +192,17 @@ def record_listen(track):
 
 # Accept a selection only from the same directory the picker lists.
 def main():
+    state_dir = Path(os.environ.get("PLAY_TRACK_STATE_DIR") or "/tmp")
+    socket_dir = Path.home() / ".mpv_sockets"
+    if sys.argv[1:] == ["--conceal"]:
+        try:
+            if (state_dir / "current_music_session.txt").is_file():
+                with (state_dir / f"side-b-{os.getuid()}.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    conceal_legacy(state_dir, socket_dir)
+        except (OSError, subprocess.SubprocessError):
+            return 1
+        return 0
     library = Path(os.environ.get("MUSIC_DIR") or Path.home() / "music").resolve()
     heard = len(sys.argv) > 1 and sys.argv[1] == "--heard"
     try:
@@ -164,8 +212,6 @@ def main():
     except (IndexError, OSError):
         print("File moved or removed. Choose another track.", file=sys.stderr)
         return 1
-    state_dir = Path(os.environ.get("PLAY_TRACK_STATE_DIR") or "/tmp")
-    socket_dir = Path.home() / ".mpv_sockets"
     try:
         if heard:
             record_listen(track)

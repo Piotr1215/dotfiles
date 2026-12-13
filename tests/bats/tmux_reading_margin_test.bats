@@ -263,6 +263,29 @@ wait_for_command() {
   [ "$(tmux -L "$SOCKET_NAME" display-message -p '#{pane_id}')" = "$PANE_ID" ]
 }
 
+@test "removing the mode file replaces the native picker without invoking ufp" {
+  touch "$MODE_FILE"
+  mkdir -p "$BATS_TEST_TMPDIR/music" "$BATS_TEST_TMPDIR/state" "$BATS_TEST_TMPDIR/runtime"
+  touch "$BATS_TEST_TMPDIR/music/GLASS-CANARY.mp3"
+  tmux -L "$SOCKET_NAME" set-environment -g MUSIC_DIR "$BATS_TEST_TMPDIR/music"
+  tmux -L "$SOCKET_NAME" set-environment -g PLAY_TRACK_STATE_DIR "$BATS_TEST_TMPDIR/state"
+  tmux -L "$SOCKET_NAME" set-environment -g XDG_STATE_HOME "$BATS_TEST_TMPDIR/state"
+  tmux -L "$SOCKET_NAME" set-environment -g XDG_RUNTIME_DIR "$BATS_TEST_TMPDIR/runtime"
+  tmux -L "$SOCKET_NAME" set-environment -gu TMUX_READING_MARGIN_WEEKEND_COMMAND
+  toggle_margin
+  margin_id="$(tmux -L "$SOCKET_NAME" show-options -wqv @reading_margin_pane)"
+  for _ in {1..30}; do
+    [[ "$(tmux -L "$SOCKET_NAME" capture-pane -pt "$margin_id")" == *GLASS-CANARY* ]] && break
+    sleep 0.05
+  done
+  [[ "$(tmux -L "$SOCKET_NAME" capture-pane -pt "$margin_id")" == *GLASS-CANARY* ]]
+  rm -f "$MODE_FILE"
+  wait_for_command
+  [ "$(<"$COMMAND_LOG")" = work ]
+  [ "$(tmux -L "$SOCKET_NAME" show-options -wqv @reading_margin_pane)" = "$margin_id" ]
+  [[ "$(tmux -L "$SOCKET_NAME" capture-pane -pt "$margin_id" -S -)" != *GLASS-CANARY* ]]
+}
+
 @test "reading margin toggles a left column without taking focus" {
   toggle_margin
 

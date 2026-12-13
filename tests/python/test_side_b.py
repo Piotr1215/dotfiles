@@ -70,6 +70,49 @@ class SideBTests(unittest.TestCase):
         self.assertEqual(picker.query_cursor, 3)
         self.assertFalse(picker.handle(27))
 
+    def test_stay_mode_keeps_the_track_that_was_just_started_selected(self):
+        picker = side_b.Picker(False, True)
+        with tempfile.TemporaryDirectory() as temp:
+            a, b = Path(temp) / "A.mp3", Path(temp) / "B.mp3"
+            a.touch(); b.touch()
+            picker.tracks = [side_b.Track(a, "A", 2, False), side_b.Track(b, "B", 1, False)]
+            picker.cursor = 1
+            picker.refresh = lambda: setattr(picker, "current", b)
+            with patch.object(side_b.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": "Playing.\n", "stderr": ""})()):
+                self.assertTrue(picker.activate())
+            self.assertEqual(picker.selected().path, b)
+            self.assertEqual(picker.current, b)
+            self.assertEqual(picker.message, "Playing.")
+
+    def test_tab_restores_library_identity_and_holds_daily_pick(self):
+        picker = side_b.Picker(False, True)
+        with tempfile.TemporaryDirectory() as temp:
+            a, b = Path(temp) / "Amber.mp3", Path(temp) / "Side.mp3"
+            a.touch(); b.touch()
+            amber = side_b.Track(a, "Amber", 2, True)
+            side = side_b.Track(b, "Side", 1, False)
+            picker.tracks = [amber, side]
+            picker.side_b = side
+            picker.cursor = 0
+            picker.handle(9)
+            self.assertTrue(picker.side_selected)
+            picker.side_b = amber  # Simulate the daily choice rolling over.
+            picker.handle(9)
+            self.assertFalse(picker.side_selected)
+            self.assertEqual(picker.selected().path, a)
+
+    def test_focus_hidden_requires_enter_and_wrap_uses_terminal_cells(self):
+        picker = side_b.Picker(False, True)
+        picker.focus_hidden = True
+        picker.handle("x")
+        self.assertEqual(picker.query, "")
+        self.assertTrue(picker.focus_hidden)
+        picker.handle(10)
+        self.assertFalse(picker.focus_hidden)
+        self.assertEqual(side_b.Picker.cell_width("界a"), 3)
+        lines = side_b.Picker.wrap_cells("界 abcd", 3)
+        self.assertTrue(all(side_b.Picker.cell_width(line) <= 3 for line in lines))
+
 
 if __name__ == "__main__":
     unittest.main()

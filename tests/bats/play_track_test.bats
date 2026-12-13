@@ -141,3 +141,69 @@ wait_for_playing() {
   done
   [ "$(<"$result")" = Playing. ]
 }
+
+@test "work focus loss closes a popup and conceals a persistent picker" {
+  start_picker --run
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" -l $'\e[O'
+  for _ in {1..30}; do
+    [[ "$(tmux -L "$SOCKET_NAME" display-message -p -t "$PICKER_PANE" '#{pane_dead}')" == 1 ]] && break
+    sleep 0.05
+  done
+  [ "$(tmux -L "$SOCKET_NAME" display-message -p -t "$PICKER_PANE" '#{pane_dead}')" = 1 ]
+
+  start_picker --run --stay
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" -l $'\e[O'
+  wait_for_screen 'Music hidden'
+  [[ "$(tmux -L "$SOCKET_NAME" capture-pane -pt "$PICKER_PANE")" != *"first song"* ]]
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" -l $'\e[I'
+  wait_for_screen 'Music hidden'
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" Enter
+  wait_for_screen 'first song'
+  [ ! -e "$PLAY_TRACK_STATE_DIR/current_music_session.txt" ]
+}
+
+@test "the second Enter in the margin stops the track chosen by search" {
+  cp "$MUSIC_DIR/first_song.mp3" "$MUSIC_DIR/zeta.mp3"
+  printf '%s\n' first_song.mp3 > "$MUSIC_DIR/.favourites"
+  start_picker --run --stay
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" C-s
+  wait_for_screen 'Favourites'
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" C-s z e t a
+  wait_for_screen '1/2'
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" Enter
+  wait_for_playing
+  wait_for_screen 'Enter stop'
+  [ "$(<"$PLAY_TRACK_STATE_DIR/current_music_path.txt")" = "$MUSIC_DIR/zeta.mp3" ]
+  tmux -L "$SOCKET_NAME" send-keys -t "$PICKER_PANE" Enter
+  wait_for_screen 'Stopped.'
+  [ ! -e "$PLAY_TRACK_STATE_DIR/current_music_session.txt" ]
+}
+
+@test "the home sleeve shows the selected track duration without playing it" {
+  touch "$TIMEOFF_MODE_FILE"
+  start_picker --run
+  wait_for_screen 'Selected track'
+  wait_for_screen '0:02'
+  [ ! -e "$PLAY_TRACK_STATE_DIR/current_music_session.txt" ]
+}
+
+@test "work mode neutralizes a playing legacy session without changing its PID" {
+  old=glass-canary_1234
+  mkdir -p "$HOME/.mpv_sockets"
+  tmux -L "$SOCKET_NAME" new-session -d -s "$old" -n GLASS-CANARY \
+    "printf 'GLASS-CANARY\\n'; exec mpv --loop-file=inf --no-video --input-ipc-server='$HOME/.mpv_sockets/$old.sock' '$MUSIC_DIR/first_song.mp3'"
+  printf '%s\n' "$old" > "$PLAY_TRACK_STATE_DIR/current_music_session.txt"
+  for _ in {1..50}; do
+    [[ -S "$HOME/.mpv_sockets/$old.sock" ]] && break
+    sleep 0.03
+  done
+  pid="$(tmux -L "$SOCKET_NAME" display-message -p -t "=$old:" '#{pane_pid}')"
+  mode_script="${BATS_TEST_DIRNAME}/../../scripts/__tmux_toggle_reading_margin.sh"
+  tmux -L "$SOCKET_NAME" run-shell "'$mode_script' --sync-mode"
+  new="$(<"$PLAY_TRACK_STATE_DIR/current_music_session.txt")"
+  [[ "$new" == side-b-* ]]
+  [ "$(tmux -L "$SOCKET_NAME" display-message -p -t "=$new:" '#{pane_pid}:#{window_name}:#{pane_title}')" = "$pid:Music:Music" ]
+  [ ! -e "$HOME/.mpv_sockets/$old.sock" ]
+  [ -S "$HOME/.mpv_sockets/$new.sock" ]
+  [[ "$(tmux -L "$SOCKET_NAME" capture-pane -p -S - -t "=$new:")" != *GLASS-CANARY* ]]
+}

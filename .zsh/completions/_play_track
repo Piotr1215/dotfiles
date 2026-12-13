@@ -1,0 +1,6 @@
+#compdef pt __play_track.sh
+
+_arguments \
+  '--run[Put the active track first]' \
+  '--stay[Keep the picker open after selecting]' \
+  '--help[Show usage]'

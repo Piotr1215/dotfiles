@@ -51,16 +51,24 @@ export default class SideBExtension extends Extension {
         this._modeFile = GLib.getenv('TIMEOFF_MODE_FILE') || '/tmp/timeoff_mode';
         this._stateDir = GLib.getenv('PLAY_TRACK_STATE_DIR') || '/tmp';
         this._session = '';
-        this._active = false;
+        this._homeMode = false;
+        this._hasPlayerState = false;
         this._requesting = false;
         this._generation = 0;
+        this._layout = null;
         this._desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._animationsEnabled = this._desktop.get_boolean('enable-animations');
+        this._motionId = this._desktop.connect('changed::enable-animations', () => {
+            this._animationsEnabled = this._desktop.get_boolean('enable-animations');
+            if (!this._animationsEnabled)
+                this._dial.setFraction(null);
+        });
         this._buildActor();
         this._watchMode();
         this._syncMode();
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
             this._syncMode();
-            if (this._active)
+            if (this._homeMode)
                 this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
@@ -73,6 +81,8 @@ export default class SideBExtension extends Extension {
             this._monitor.cancel();
             this._monitor = null;
         }
+        if (this._motionId)
+            this._desktop.disconnect(this._motionId);
         this._hide();
         this._indicator?.destroy();
         this._indicator = null;
@@ -83,6 +93,9 @@ export default class SideBExtension extends Extension {
         this._indicator = new PanelMenu.Button(0, 'Side B', true);
         this._indicator.reactive = false;
         this._indicator.can_focus = false;
+        this._indicator.y_align = Clutter.ActorAlign.CENTER;
+        this._indicator.height = 24;
+        this._indicator.set_style('padding: 0; -minimum-hpadding: 0px; -natural-hpadding: 0px;');
         this._box = new St.BoxLayout({
             style: 'spacing: 5px; padding: 0 5px; max-width: 192px; height: 24px;',
             reactive: false,
@@ -90,7 +103,7 @@ export default class SideBExtension extends Extension {
         });
         this._dial = new Dial();
         this._transport = new St.Label({
-            text: 'Ⅱ',
+            text: '',
             style: `color: ${BRASS}; font-size: 13px;`,
             reactive: false,
             can_focus: false,
@@ -111,6 +124,43 @@ export default class SideBExtension extends Extension {
         this._indicator.add_child(this._box);
         Main.panel.addToStatusArea('side-b', this._indicator, 1, 'right');
         this._indicator.hide();
+    }
+
+    _layoutForSpace() {
+        if (!this._indicator)
+            return;
+        const panel = Main.panel;
+        const monitor = Main.layoutManager.findMonitorForActor(panel);
+        const workArea = monitor && Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        const centerOffset = workArea ? 2 * (workArea.x - monitor.x) + workArea.width - monitor.width : 0;
+        const [, centerWidth] = panel._centerBox.get_preferred_width(-1);
+        const rightWidth = panel._rightBox.get_children()
+            .filter(child => child.visible && child !== this._indicator.container)
+            .reduce((width, child) => width + child.get_preferred_width(-1)[1], 0);
+        // Shell allocates each side independently of the centred clock.
+        const sideWidth = Math.floor((panel.get_width() - centerWidth + centerOffset) / 2);
+        const free = Math.max(0, sideWidth - rightWidth);
+        const next = free >= 120 ? 'full' : free >= 48 ? 'compact' : free >= 32 ? 'mark' : 'hidden';
+        if (next !== this._layout) {
+            this._layout = next;
+            this._dial.visible = next === 'full' || next === 'compact';
+            this._title.visible = next === 'full';
+            this._box.set_style(next === 'full'
+                ? 'spacing: 5px; padding: 0 5px; max-width: 192px; height: 24px;'
+                : next === 'compact'
+                    ? 'spacing: 2px; padding: 0 4px; max-width: 48px; height: 24px;'
+                    : 'spacing: 0; padding: 0; max-width: 16px; height: 24px;');
+        }
+        if (next === 'full') {
+            const [, markWidth] = this._transport.get_preferred_width(-1);
+            const titleWidth = Math.min(128, free - this._dial.width - markWidth - 20);
+            if (this._title.width !== titleWidth)
+                this._title.set_width(titleWidth);
+        }
+        if (!this._homeMode || !this._hasPlayerState || next === 'hidden')
+            this._indicator.hide();
+        else
+            this._indicator.show();
     }
 
     _watchMode() {
@@ -140,17 +190,22 @@ export default class SideBExtension extends Extension {
             this._hide();
             return;
         }
-        if (!this._active) {
-            this._active = true;
+        if (!this._homeMode) {
+            this._homeMode = true;
             this._refresh();
         }
     }
 
     _hide() {
-        this._active = false;
+        this._homeMode = false;
+        this._clearPlayer();
         this._generation++;
         this._requesting = false;
         this._session = '';
+    }
+
+    _clearPlayer() {
+        this._hasPlayerState = false;
         this._indicator.hide();
         this._title.set_text('');
         this._transport.set_text('');
@@ -158,18 +213,18 @@ export default class SideBExtension extends Extension {
     }
 
     _refresh() {
-        if (!this._active || this._requesting || !this._isHome())
+        if (!this._homeMode || this._requesting || !this._isHome())
             return;
         let session;
         try {
             session = new TextDecoder().decode(
                 GLib.file_get_contents(`${this._stateDir}/current_music_session.txt`)[1]).trim();
         } catch (_e) {
-            this._hide();
+            this._clearPlayer();
             return;
         }
         if (!/^[A-Za-z0-9_-]+$/.test(session)) {
-            this._hide();
+            this._clearPlayer();
             return;
         }
         this._session = session;
@@ -180,18 +235,21 @@ export default class SideBExtension extends Extension {
                 return;
             this._requesting = false;
             if (!state || !this._isHome()) {
-                this._hide();
+                this._clearPlayer();
                 return;
             }
+            this._hasPlayerState = true;
             this._session = session;
             this._title.set_text(GLib.path_get_basename(state.path).replace(/\.[^.]+$/, '').replaceAll('_', ' '));
             this._transport.set_text(state.pause ? 'Ⅱ' : '►');
-            this._dial.setFraction(state.duration > 0 ? Math.max(0, Math.min(1, state.position / state.duration)) : null);
-            this._dial.visible = state.duration > 0 && this._desktop.get_boolean('enable-animations');
-            this._indicator.show();
+            this._dial.setFraction(this._animationsEnabled && state.duration > 0
+                ? Math.max(0, Math.min(1, state.position / state.duration)) : null);
+            this._layoutForSpace();
         }).catch(() => {
-            if (generation === this._generation)
-                this._hide();
+            if (generation === this._generation) {
+                this._requesting = false;
+                this._clearPlayer();
+            }
         });
     }
 
