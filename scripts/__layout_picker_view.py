@@ -165,6 +165,19 @@ def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=
     return hints
 
 
+def every_hint_set():
+    """Each set of footer hints the picker can show, for sizing the footer."""
+    for count in range(5):
+        for selected in (False, True):
+            for divider in (None, 1):
+                for target in (None, 0, 1):
+                    for recalled in (False, True):
+                        for repeated in (False, True):
+                            for center in (False, True):
+                                yield context_hints(count, selected, divider, target, True, 9,
+                                                    recalled, repeated, center)
+
+
 SHORTCUTS = (
     ("Letter", "Add that app, or launch it when it is closed"),
     ("Letter again", "Add its next window; with none left, remove it"),

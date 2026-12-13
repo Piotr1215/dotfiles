@@ -33,7 +33,8 @@ from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
 from __layout_picker_recall import load_layout, save_layout
 from __layout_picker_saved import SavedLayout, default_path, forget, load, name, put_back, remember
-from __layout_picker_view import (SHORTCUTS, context_hints, distinct_details, strip_text,
+from __layout_picker_view import (SHORTCUTS, context_hints, distinct_details, every_hint_set,
+                                  strip_text,
                                   strip_tokens, window_detail)
 from __layout_picker_x11 import tile_xid
 
@@ -535,9 +536,12 @@ class Picker(Gtk.Window):
         self.keep_hint = Gtk.Box(spacing=6)
         hints_row.pack_start(self.keep_hint, False, False, 0)
         self.hints = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                             halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+                             halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
         hints_row.pack_start(self.hints, True, True, 0)
+        # When the hints take two lines, Esc and ? line up with the first.
+        self.keep_hint.set_valign(Gtk.Align.START)
         help_hint = hint("?", "All shortcuts", "fixed-hint")
+        help_hint.set_valign(Gtk.Align.START)
         hints_row.pack_end(help_hint, False, False, 0)
         self.footer.add_named(hints_row, "hints")
         name_row = Gtk.Box(spacing=10)
@@ -554,7 +558,25 @@ class Picker(Gtk.Window):
             self.keep_hint.pack_start(hint("Esc", text, "fixed-hint"), False, False, 0)
             keep_width = max(keep_width, natural_width(self.keep_hint))
         self.keep_hint.set_size_request(keep_width, -1)
-        self.hint_room = width + 2 - keep_width - natural_width(help_hint) - 2 * 16
+        # Where the screen allows, the popup is wide enough for the longest
+        # hints on one line; measured in place, where the picker's styles apply.
+        # A screen too narrow for that keeps its size and wraps the hints.
+        sizes = {}
+        for pairs in every_hint_set():
+            for pair in pairs:
+                if pair not in sizes:
+                    probe = hint(*pair)
+                    self.hints.pack_start(probe, False, False, 0)
+                    sizes[pair] = natural_width(probe)
+                    probe.destroy()
+        longest = max(sum(sizes[pair] for pair in pairs) + 16 * (len(pairs) - 1)
+                      for pairs in every_hint_set())
+        ends = keep_width + natural_width(help_hint) + 2 * 16 - 2
+        if width < longest + ends <= content_limit:
+            width = longest + ends
+            self.preview_size = (width, height)
+            self.preview.set_size_request(width, height)
+        self.hint_room = width - ends
         self.refresh()
 
     def shortcut_panel(self):

@@ -973,3 +973,37 @@ def check():
 run(check)
 """
     run_gtk(script)
+
+
+def test_footer_fits_one_line_on_a_wide_screen_and_lines_up_when_it_wraps():
+    script = PICKER_HARNESS + r"""
+import time
+from __layout_picker_view import every_hint_set
+windows = [Window(1, "LibreWolf", "LibreWolf"), Window(2, "Alacritty", "Alacritty")]
+
+def settle():
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        ui.Gtk.main_iteration_do(False)
+        time.sleep(0.005)
+
+def check():
+    wide = make(windows, area=(0, 0, 1920, 1080))
+    for pairs in every_hint_set():
+        wide.wrap_hints(pairs)
+        assert len(wide.hints.get_children()) == 1, pairs
+    wide.destroy()
+    narrow = make(windows, area=(0, 0, 1024, 640))
+    width = narrow.preview_size[0]
+    narrow.wrap_hints(max(every_hint_set(), key=len))
+    settle()
+    first = narrow.hints.get_children()[0]
+    assert len(narrow.hints.get_children()) == 2 and narrow.preview_size[0] == width
+    top = first.translate_coordinates(narrow, 0, 0)[1]
+    ends = [narrow.keep_hint.get_children()[0], narrow.hints.get_parent().get_children()[-1]]
+    assert [end.translate_coordinates(narrow, 0, 0)[1] for end in ends] == [top, top]
+    narrow.destroy()
+
+run(check)
+"""
+    run_gtk(script)
