@@ -2,12 +2,16 @@
 """Desktop host for the local Orchestrion scene."""
 
 import json
+import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gi
 
+# Keep Skia off NVIDIA EGL, where Orchestrion has crashed while painting.
+os.environ.setdefault("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("WebKit", "6.0")
@@ -16,11 +20,36 @@ from gi.repository import Gdk, Gio, GLib, Gtk, WebKit
 from __orchestrion_player import Music
 
 
+def load_artwork(surface):
+    """Read the packaged artwork and index safe local assets by playback ID."""
+    directory = surface.parent / "assets/track-art"
+    try:
+        tracks = json.loads((directory / "tracks.json").read_text(encoding="utf-8"))["tracks"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+    if not isinstance(tracks, list):
+        return {}
+    artwork = {}
+    for track in tracks:
+        if not isinstance(track, dict):
+            continue
+        key, image, position = (track.get(field) for field in ("trackId", "display", "backgroundPosition"))
+        if not all(isinstance(value, str) for value in (key, image, position)):
+            continue
+        if (re.fullmatch(r"[0-9a-f]{20}", key)
+                and re.fullmatch(r"display/[a-z0-9-]+\.webp", image)
+                and re.fullmatch(r"(?:100|[0-9]{1,2})% (?:100|[0-9]{1,2})%", position)
+                and (directory / image).is_file()):
+            artwork[key] = {"image": f"assets/track-art/{image}", "position": position}
+    return artwork
+
+
 class Orchestrion(Gtk.Application):
     def __init__(self, surface):
         super().__init__(application_id="io.dotfiles.Orchestrion", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.add_main_option("search", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open the library", None)
         self.search_requested = False
+        self.surface = surface
         self.uri = surface.as_uri()
         self.music = Music()
         self.jobs = ThreadPoolExecutor(max_workers=1)
@@ -90,7 +119,10 @@ class Orchestrion(Gtk.Application):
         if load_event != WebKit.LoadEvent.FINISHED:
             return
         self.ready = True
-        self.deliver({"opening": True, "search": self.search_requested, "typeahead": self.typeahead})
+        self.deliver({
+            "opening": True, "search": self.search_requested, "typeahead": self.typeahead,
+            "artwork": load_artwork(self.surface),
+        })
         self.typeahead = ""
         self.run_async(self.music.library, "library")
         self.check_playback()

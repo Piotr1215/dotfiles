@@ -3,7 +3,10 @@ const library = el("library");
 const query = el("query");
 const rows = el("rows");
 const announce = el("announce");
+const photo = document.querySelector(".photo");
 const tracks = new Map();
+let artwork = {};
+let requestedArtwork;
 let results = [];
 let selected = 0;
 let hasLibrary = false;
@@ -87,8 +90,26 @@ function renderArchive() {
   el("queueBtn").disabled = !(queued || candidate);
 }
 
+function renderArtwork() {
+  const scene = artwork[playState?.id];
+  if (scene === requestedArtwork) return;
+  requestedArtwork = scene;
+  photo.style.removeProperty("background-image");
+  photo.style.removeProperty("background-position");
+  el("cylinder").hidden = false;
+  if (!scene) return;
+
+  const image = new Image();
+  image.onload = () => {
+    if (scene !== requestedArtwork) return;
+    photo.style.backgroundImage = `url("${scene.image}")`;
+    photo.style.backgroundPosition = scene.position;
+    el("cylinder").hidden = true;
+  };
+  image.src = scene.image;
+}
+
 function showCylinder() {
-  const photo = document.querySelector(".photo");
   const width = photo.clientWidth;
   const height = photo.clientHeight;
   if (!width || !height) return;
@@ -247,6 +268,10 @@ function details(track) {
 }
 
 window.orchestrionUpdate = (state) => {
+  if ("artwork" in state) {
+    artwork = state.artwork;
+    renderArtwork();
+  }
   if (state.opening) {
     el("layout").hidden = false;
     el("room").hidden = false;
@@ -271,6 +296,7 @@ window.orchestrionUpdate = (state) => {
       playState?.id !== state.playback?.id ||
       playState?.paused !== state.playback?.paused;
     playState = state.playback;
+    renderArtwork();
     renderTransport();
     renderArchive();
     if (changed) renderRows();

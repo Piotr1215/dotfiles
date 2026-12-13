@@ -1,4 +1,5 @@
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -7,12 +8,50 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 from __orchestrion_player import Music
 from __side_b_playback import request
+
+
+def load_desktop_host(before_webkit=None):
+    """Import the desktop host without starting GTK or requiring a display."""
+    def require_version(namespace, _version):
+        if namespace == "WebKit" and before_webkit:
+            before_webkit()
+
+    repository = Mock()
+    repository.Gtk.Application = object
+    gi = Mock(repository=repository, require_version=require_version)
+    with patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}):
+        return runpy.run_path(str(Path(__file__).parents[2] / "scripts/__orchestrion.py"))
+
+
+class OrchestrionDesktopTest(unittest.TestCase):
+    def test_cpu_rendering_is_set_before_requesting_webkit(self):
+        render_mode = []
+        with patch.dict(os.environ):
+            os.environ.pop("WEBKIT_SKIA_ENABLE_CPU_RENDERING", None)
+            load_desktop_host(lambda: render_mode.append(os.environ.get("WEBKIT_SKIA_ENABLE_CPU_RENDERING")))
+        self.assertEqual(render_mode, ["1"])
+
+    def test_packaged_artwork_has_five_playback_ids_and_existing_webps(self):
+        scene = Path(__file__).parents[2] / ".local/share/orchestrion/room.html"
+        with patch.dict(os.environ):
+            load_artwork = load_desktop_host()["load_artwork"]
+        artwork = load_artwork(scene)
+        self.assertEqual(len(artwork), 5)
+        self.assertEqual(artwork["0b8ee360cee4f079ecd9"], {
+            "image": "assets/track-art/display/melancholia.webp", "position": "70% 48%",
+        })
+        for art in artwork.values():
+            with (scene.parent / art["image"]).open("rb") as image:
+                self.assertEqual(image.read(4), b"RIFF")
+                image.seek(8)
+                self.assertEqual(image.read(4), b"WEBP")
+        self.assertEqual(load_artwork(scene.parent / "missing" / "room.html"), {})
 
 
 @unittest.skipUnless(shutil.which("mpv") and shutil.which("ffmpeg"), "mpv and ffmpeg required")

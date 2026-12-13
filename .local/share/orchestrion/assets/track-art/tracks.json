@@ -1,0 +1,54 @@
+{
+  "selection": "Five tracks confirmed by Piotr. Display order is not a frequency ranking.",
+  "size": [
+    1536,
+    1024
+  ],
+  "tracks": [
+    {
+      "title": "Melancholia",
+      "trackId": "0b8ee360cee4f079ecd9",
+      "filename": "Melancholia.mp3",
+      "master": "masters/melancholia.png",
+      "display": "display/melancholia.webp",
+      "backgroundPosition": "70% 48%",
+      "alt": "A candle and a pair of gloves beside the piano at a snowbound railway hotel."
+    },
+    {
+      "title": "Procession",
+      "trackId": "f068739daef009e0fd66",
+      "filename": "Desiderii_Marginis_-_2012_-_Procession_Dark_Ambient_Full_Album.mp3",
+      "master": "masters/procession.png",
+      "display": "display/procession.webp",
+      "backgroundPosition": "66% 52%",
+      "alt": "Lanterns recede beneath a long stone arcade."
+    },
+    {
+      "title": "Lost Connection",
+      "trackId": "b05c7e49ac11f939669e",
+      "filename": "Lost_Connection_-_A_Dark_Dystopian_Ambient_Journey_-_Atmospheric_Sci_Fi_Dark_Ambient_Music.mp3",
+      "master": "masters/lost-connection.png",
+      "display": "display/lost-connection.webp",
+      "backgroundPosition": "75% 48%",
+      "alt": "An unplugged patch lead hangs beside a radio receiver overlooking broken aerial lines."
+    },
+    {
+      "title": "Silent Tower",
+      "trackId": "5f32b4fc245ef96655b9",
+      "filename": "Silent_Tower_Dystopian_Atmospheric_Dark_Ambient_Cyberpunk_Ambient_Journey_2026-07-18_21_33.mp3",
+      "master": "masters/silent-tower.png",
+      "display": "display/silent-tower.webp",
+      "backgroundPosition": "68% 0%",
+      "alt": "A lone tower watches over a frozen reservoir at dusk."
+    },
+    {
+      "title": "AFTERMATH Vol. 2",
+      "trackId": "acf3f9044f67132b6ed4",
+      "filename": "1_HOUR_Dark_Techno_Cyberpunk_Industrial_Bass_Mix_AFTERMATH_Vol.2_Copyright_Free.mp3",
+      "master": "masters/aftermath-vol-2.png",
+      "display": "display/aftermath-vol-2.webp",
+      "backgroundPosition": "64% 52%",
+      "alt": "A cold turbine hall with a single amber lamp above the giant flywheel."
+    }
+  ]
+}
