@@ -377,7 +377,6 @@ class Picker(Gtk.Window):
         self.recall_path = recall_path
         self.saved_path = saved_path
         self.saved = load(saved_path) if saved_path is not None else []
-        self.recalled = False
         # The layout last placed on the desktop, which recall and recents keep;
         # an arrangement that does not fit never replaces it.
         self.placed = Selection()
@@ -419,7 +418,6 @@ class Picker(Gtk.Window):
             if recalled is not None:
                 self.selection, self.last_placements = recalled
                 self.placed = copied(self.selection)
-                self.recalled = True
 
         install_css(self.get_screen())
         self.get_style_context().add_class("picker")
@@ -755,9 +753,11 @@ class Picker(Gtk.Window):
             line.set_max_width_chars(room)
             text.pack_start(line, False, False, 0)
         group.pack_start(text, False, False, 0)
-        tile.pack_start(group, True, True, 0)
         numbered_tile = Gtk.Overlay()
         numbered_tile.add(tile)
+        # Size from the tile frame. The label's preferred width must not
+        # enlarge the preview when a title is long or the font is large.
+        numbered_tile.add_overlay(group)
         badge = label(str(slot), "badge", *(("selected",) if selected else ()))
         badge.set_halign(Gtk.Align.START)
         badge.set_valign(Gtk.Align.START)
@@ -1086,19 +1086,14 @@ class Picker(Gtk.Window):
     def select(self, key):
         before = self.selection.checkpoint()
         windows = self.groups().get(key, ())
-        opens_new = app_definition(key).opens_new_window
         try:
-            if self.recalled or (opens_new and any(tile.key == key for tile in self.selection.choices)):
-                choice = self.selection.append(key, windows, can_open_another=opens_new)
-            else:
-                choice = self.selection.toggle(key, windows)
+            choice = self.selection.toggle(key, windows)
             if choice is not None and choice.window is None:
                 self.wait_for_app(key)
         except (ValueError, RuntimeError) as error:
             self.selection.restore(before)
             self.message(str(error), error=True)
             return
-        self.recalled = False
         if choice is None:
             self.sync_launches()
         if choice is None or choice.window is not None:
@@ -1112,7 +1107,6 @@ class Picker(Gtk.Window):
         layout = self.saved[index]
         before = self.selection.checkpoint()
         self.selection = Selection.from_keys(layout.keys, layout.divider, self.groups(), layout.center)
-        self.recalled = False
         failed = []
         for choice in list(self.selection.choices):
             if choice.window is None and choice.key not in failed:
@@ -1318,7 +1312,6 @@ class Picker(Gtk.Window):
             self.remember(before)
         else:
             return False
-        self.recalled = False
         self.sync_launches()
         self.refresh()
         return True
@@ -1427,8 +1420,6 @@ class Picker(Gtk.Window):
                 self.select(app_key)
         else:
             return False
-        if before != self.selection.checkpoint():
-            self.recalled = False
         self.remember(before)
         self.update_hints()
         return True

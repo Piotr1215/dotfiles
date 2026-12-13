@@ -179,7 +179,7 @@ def every_hint_set():
 
 SHORTCUTS = (
     ("Letter", "Add that app, or launch it when it is closed"),
-    ("Letter again", "Add next window (a can open another terminal)"),
+    ("Letter again", "Add its next window, or remove its tile"),
     ("Shift+letter", "Replace the selected tile"),
     ("Arrows, Ctrl+H J K L", "Select a tile"),
     ("Number", "Swap the selected tile with that tile"),

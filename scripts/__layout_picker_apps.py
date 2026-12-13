@@ -17,14 +17,12 @@ class App:
     aliases: tuple[str, ...]
     icon: str | None = None
     command: tuple[str, ...] = ()
-    opens_new_window: bool = False
 
 
 # Register an app here with a letter, window-class aliases, and its desktop
 # entry or an argv tuple. The picker builds its key row from this map.
 APPS = {
-    "a": App("Alacritty", "Alacritty.desktop", ("alacritty",), "Alacritty", ("alacritty",),
-             opens_new_window=True),
+    "a": App("Alacritty", "Alacritty.desktop", ("alacritty",), "Alacritty", ("alacritty",)),
     "c": App("Chrome", "google-chrome.desktop",
              ("google-chrome", "google-chrome-stable", "google-chrome.Google-chrome"),
              "google-chrome"),

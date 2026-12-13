@@ -10,14 +10,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run_gtk(script, *args):
+def run_gtk(script, *args, screen=None):
     """Run a picker script under Xvfb with the system PyGObject."""
     xvfb_run = shutil.which("xvfb-run")
     if not xvfb_run:
         pytest.skip("xvfb-run is unavailable")
     if subprocess.run(["/usr/bin/python3", "-c", "import gi"], capture_output=True).returncode:
         pytest.skip("system PyGObject is unavailable")
-    result = subprocess.run([xvfb_run, "-a", "/usr/bin/python3", "-c", script, *args], cwd=ROOT,
+    display = ["-s", f"-screen 0 {screen}"] if screen else []
+    result = subprocess.run([xvfb_run, "-a", *display, "/usr/bin/python3", "-c", script, *args], cwd=ROOT,
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
 
@@ -62,7 +63,7 @@ def test_keys():
     assert press("c", control)
     assert press("a") and press("bar") and press("c") and press("l") and press("s")
     placed(1, 2, 3, 4)
-    assert [tile.get_children()[1].get_text() for tile in picker.preview.get_children()] == ["1", "2", "3", "4"]
+    assert [tile.get_children()[-1].get_text() for tile in picker.preview.get_children()] == ["1", "2", "3", "4"]
     assert not press("9")
     assert press("2", control)
     placed(1, 3, 4)
@@ -408,6 +409,57 @@ run(check)
     run_gtk(script)
 
 
+def test_long_window_title_cannot_widen_the_preview():
+    script = PICKER_HARNESS + r"""
+import time
+
+css = ui.Gtk.CssProvider()
+css.load_from_data(b".picker .tile-primary { font-size: 23px; }")
+ui.Gtk.StyleContext.add_provider_for_screen(ui.Gdk.Screen.get_default(), css,
+                                            ui.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+title = "Review " + "Large lettering " * 25 + "- Google Chrome"
+windows = [Window(1, "Alacritty", "Alacritty"), Window(2, "Chrome", title),
+           Window(3, "LibreOffice Calc", "Budget", wm_class="libreoffice-calc")]
+
+def title_label(widget):
+    if isinstance(widget, ui.Gtk.Label) and widget.get_style_context().has_class("tile-primary"):
+        return widget
+    if isinstance(widget, ui.Gtk.Container):
+        for child in widget.get_children():
+            if found := title_label(child):
+                return found
+
+def check():
+    picker = make(windows, area=(0, 0, 3840, 2160))
+    assert press(picker, "a") and press(picker, "c")
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        ui.Gtk.main_iteration_do(False)
+        time.sleep(0.005)
+
+    left, right = picker.preview.get_children()
+    left_x, _ = left.translate_coordinates(picker.preview, 0, 0)
+    right_x, _ = right.translate_coordinates(picker.preview, 0, 0)
+    gap = picker.preview.get_allocated_width() - right_x - right.get_allocated_width()
+    assert gap == left_x == 4, (gap, left_x)
+    detail = title_label(right)
+    x, _ = detail.translate_coordinates(right, 0, 0)
+    assert 0 < x < x + detail.get_allocated_width() <= right.get_allocated_width()
+    assert detail.get_layout().is_ellipsized()
+
+    def background(tile):
+        x, y = tile.translate_coordinates(picker, 8, 90)
+        pixel = ui.Gdk.pixbuf_get_from_window(picker.get_window(), x, y, 1, 1)
+        return pixel.get_pixels()
+
+    assert background(left) != background(right)
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script, screen="3840x2160x24")
+
+
 def test_keeping_a_layout_records_it_as_recent():
     script = r'''import sys
 import tempfile
@@ -641,12 +693,11 @@ def check():
     picker = make(windows)
     picker.selection = ui.Selection.from_keys("lz", 1, picker.groups())
     picker.selection.target = 1
-    picker.recalled = True
     picker.refresh()
     ui.launch_app = Mock(side_effect=RuntimeError("Reply Desk is not installed."))
     assert press(picker, "r")
     assert [choice.key for choice in picker.selection.choices] == ["l", "z"]
-    assert picker.recalled and picker.selection.target == 1
+    assert picker.selection.target == 1
     assert "Add a window" in texts(picker.hints) and texts(picker.keep_hint) == ["Esc", "Keep layout"]
     assert press(picker, "A", shift)
     placed(1, 3)
@@ -869,7 +920,6 @@ def check():
     picker.selection = ui.Selection.from_keys("lc", 1, picker.groups())
     picker.selection.target = 1
     picker.last_placements = [(1, 0, 0, 600, 900), (2, 600, 0, 600, 900)]
-    picker.recalled = True
     picker.refresh()
     assert press(picker, "z") and [choice.key for choice in picker.selection.choices] == ["l", "c", "z"]
     ui.snapshot = lambda: (0, 1, windows)
@@ -889,7 +939,7 @@ run(check)
 
 
 @pytest.mark.parametrize("terminal_open", ["yes", "no"])
-def test_reopen_and_append_an_alacritty_below_the_pair(terminal_open):
+def test_reopen_and_toggle_alacritty_without_launching_another(terminal_open):
     script = PICKER_HARNESS + r"""
 import tempfile
 from pathlib import Path
@@ -908,20 +958,16 @@ def check(path):
     placed(1, 2)
     assert press(picker, "Escape")
     picker = make(windows, recall_path=path)
-    assert picker.recalled
+    assert [choice.window.xid for choice in picker.selection.choices] == [1, 2]
     ui.launch_app = Mock()
     assert press(picker, "a")
     if already_open:
-        ui.launch_app.assert_not_called()
+        assert live.update.call_args.args[0] == [
+            (1, 0, 0, 600, 450), (2, 600, 0, 600, 450), (3, 0, 450, 1200, 450),
+        ]
     else:
-        ui.launch_app.assert_called_once_with("a")
-        assert [choice.key for choice in picker.selection.choices] == ["a", "l", "a"]
-        ui.snapshot = lambda: (0, 2, [*windows, extra])
-        ui.GLib.source_remove(picker.poll_source)
-        picker.poll_launches()
-    assert live.update.call_args.args[0] == [
-        (1, 0, 0, 600, 450), (2, 600, 0, 600, 450), (3, 0, 450, 1200, 450),
-    ]
+        placed(2)
+    ui.launch_app.assert_not_called()
     assert press(picker, "z", ui.Gdk.ModifierType.CONTROL_MASK)
     placed(1, 2)
     picker.destroy()
@@ -1039,7 +1085,7 @@ def keep_after_split(close_key, recalled=False):
     picker = make(windows, area=area, saved_path=saved_path, recall_path=recall_path,
                   on_close=lambda: None)
     if recalled:
-        assert picker.recalled and [choice.key for choice in picker.selection.choices] == list("clas")
+        assert [choice.key for choice in picker.selection.choices] == list("clas")
     else:
         assert press(picker, "c") and press(picker, "l") and press(picker, "a") and press(picker, "s")
     grid = list(picker.last_placements)
