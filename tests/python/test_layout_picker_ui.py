@@ -116,6 +116,7 @@ def test_keys():
         ui.GLib.source_remove(picker.poll_source)
         picker.poll_launches()
         placed(7, 5, 3)
+        assert set(picker.settler.fresh) == {7}
         focus = 7
     else:
         assert press(close_key)
@@ -313,4 +314,92 @@ ui.Gtk.main()
 if errors:
     raise errors[0]
 '''
+    run_gtk(script)
+
+
+def test_settler_places_again_only_windows_that_moved_away():
+    script = r'''import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+sys.path.insert(0, "scripts")
+import __layout_picker as ui
+
+calls = []
+ui.tile_xid = lambda xid, *rect: calls.append((xid, *rect))
+geometry = {7: (1920, 0, 1920, 2160), 8: (0, 0, 1920, 1080)}
+after = Mock()
+settler = ui.Settler(SimpleNamespace(geometry=geometry.get))
+settler.watch({7, 9})
+ui.GLib.source_remove(settler.source)
+
+# Not placed yet: keep watching, touch nothing.
+assert settler.step() == ui.GLib.SOURCE_CONTINUE and calls == []
+
+# Launched into the bottom row, but the app reopened on the right half;
+# window 9 closed before it settled.
+settler.place([(7, 0, 1080, 3840, 1080), (8, 0, 0, 1920, 1080), (9, 1920, 0, 1920, 1080)],
+              focus=8, after=after)
+settler.step()
+assert calls == [(7, 0, 1080, 3840, 1080), (8, 0, 0, 1920, 1080)]
+after.assert_called_once()
+
+# In place apart from a client-side shadow: leave it alone.
+calls.clear()
+geometry[7] = (-24, 1060, 3888, 1128)
+settler.step()
+assert calls == []
+
+# The closed window was dropped; an expired watch ends the rest.
+assert set(settler.fresh) == {7}
+settler.fresh[7] = time.monotonic() - 1
+assert settler.step() == ui.GLib.SOURCE_REMOVE and settler.fresh == {} and settler.source == 0
+'''
+    run_gtk(script)
+
+
+def test_every_app_gets_a_distinct_icon_even_without_a_themed_one():
+    script = r'''import sys
+from unittest.mock import Mock
+
+sys.path.insert(0, "scripts")
+import __layout_picker as ui
+from __layout_picker_x11 import Window
+
+live = Mock()
+ui.LiveLayout = Mock(return_value=live)
+ui.icon_candidates = lambda key: (ui.Gio.ThemedIcon.new("no-such-icon-anywhere"),)
+picker = ui.Picker((0, 0, 1200, 900), 0, 1, [Window(1, "Alacritty", "x")])
+
+# A running window lends its own icon.
+live.icon.return_value = ui.GdkPixbuf.Pixbuf.new(ui.GdkPixbuf.Colorspace.RGB, True, 8, 64, 64)
+assert isinstance(picker.app_icon("a", 40), ui.Gtk.Image)
+live.icon.assert_called_with(1)
+
+# No window and no theme icon: a letter tile, each app in its own color.
+live.icon.return_value = None
+tiles = [picker.app_icon(key, 40) for key in ui.APPS]
+assert all(isinstance(tile, ui.Gtk.Label) for tile in tiles)
+assert [tile.get_text() for tile in tiles[:3]] == ["A", "C", "L"]
+hues = [next(c for c in tile.get_style_context().list_classes() if c.startswith("hue-")) for tile in tiles]
+assert hues[:ui.MONOGRAM_HUES] == [f"hue-{n}" for n in range(ui.MONOGRAM_HUES)]
+picker.destroy()
+'''
+    run_gtk(script)
+
+
+@pytest.mark.parametrize(("geometry", "expected"), [
+    ((0, 1080, 3840, 1080), False),
+    ((-24, 1060, 3888, 1128), False),
+    ((1920, 0, 1920, 2160), True),
+    ((0, 1080, 1920, 1080), True),
+    ((60, 1080, 3840, 1080), True),
+])
+def test_drift_ignores_shadows_but_not_moves(geometry, expected):
+    script = f"""import sys
+sys.path.insert(0, "scripts")
+import __layout_picker as ui
+assert ui.drifted({geometry!r}, (0, 1080, 3840, 1080)) is {expected!r}
+"""
     run_gtk(script)

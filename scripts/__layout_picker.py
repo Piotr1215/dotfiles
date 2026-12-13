@@ -23,15 +23,17 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
-from __layout_picker_apps import APPS, app_key, launch_app
+from __layout_picker_apps import APPS, app_key, desktop_app, launch_app
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
 from __layout_picker_recall import load_layout, save_layout
 from __layout_picker_saved import SavedLayout, default_path, forget, load, name, remember
 from __layout_picker_view import (SHORTCUTS, context_hints, strip_text, strip_tokens,
                                   window_detail)
+from __layout_picker_x11 import tile_xid
 
 
 CSS = b"""
@@ -72,6 +74,13 @@ CSS = b"""
 .picker .app-key:hover { border-color: #85d0e7; }
 .picker .app-key.closed .name { color: #8e97a9; }
 .picker .app-key.in-layout { background: #222936; box-shadow: inset 0 -2px 0 0 #4f93a8; }
+.picker .monogram { font-weight: bold; color: #10141b; border-radius: 10px; }
+.picker .monogram.hue-0 { background: #85d0e7; }
+.picker .monogram.hue-1 { background: #c3a6ff; }
+.picker .monogram.hue-2 { background: #ffb38a; }
+.picker .monogram.hue-3 { background: #9ee6a8; }
+.picker .monogram.hue-4 { background: #ff9fb2; }
+.picker .monogram.hue-5 { background: #f5d37a; }
 .picker .saved-layout { border-color: #2f3746; border-radius: 6px; padding: 3px 9px; }
 .picker .saved-layout:hover { border-color: #85d0e7; }
 
@@ -94,6 +103,9 @@ LAUNCH_TIMEOUT = 30
 ANIMATION_SECONDS = 0.12
 OUTLINE_MS = 450
 LAUNCH_SYMBOL = "↗"
+SETTLE_SECONDS = 2.5
+SETTLE_MS = 250
+MONOGRAM_HUES = 6
 TILE_DIRECTIONS = {"h": (0, -1), "j": (1, 1), "k": (1, -1), "l": (0, 1)}
 ARROW_KEYS = {"left": "h", "down": "j", "up": "k", "right": "l"}
 TILE_NUMBERS = ("1", "2", "3", "4")
@@ -130,14 +142,103 @@ def hint(key, text, *classes):
     return box
 
 
-def icon(key, size):
-    name = APPS[key].icon or "application-x-executable"
-    theme = Gtk.IconTheme.get_default()
-    if not theme.has_icon(name):
-        name = "application-x-executable"
-    widget = Gtk.Image.new_from_gicon(Gio.ThemedIcon.new(name), Gtk.IconSize.DIALOG)
-    widget.set_pixel_size(size)
-    return widget
+@lru_cache(maxsize=None)
+def icon_candidates(key):
+    """The app's configured icon, then its desktop entry's: Slack's Flatpak names com.slack.Slack."""
+    app = APPS[key]
+    icons = [Gio.ThemedIcon.new(app.icon)] if app.icon else []
+    entry = desktop_app(app.desktop_id) if app.desktop_id else None
+    if entry is not None and entry.get_icon() is not None:
+        icons.append(entry.get_icon())
+    return tuple(icons)
+
+
+def monogram(key, size):
+    """A colored letter tile, so an app without any icon still looks like itself."""
+    hue = list(APPS).index(key) % MONOGRAM_HUES
+    tile = label(APPS[key].name[:1].upper(), "monogram", f"hue-{hue}")
+    tile.set_size_request(size, size)
+    tile.set_halign(Gtk.Align.CENTER)
+    tile.set_valign(Gtk.Align.CENTER)
+    attributes = Pango.AttrList()
+    attributes.insert(Pango.attr_size_new_absolute(int(size * 0.5 * Pango.SCALE)))
+    tile.set_attributes(attributes)
+    return tile
+
+
+def drifted(geometry, target):
+    """True when a window sits somewhere else, not just inside its shadow."""
+    x, y, width, height = geometry
+    tx, ty, twidth, theight = target
+    shift = max(abs(2 * x + width - 2 * tx - twidth), abs(2 * y + height - 2 * ty - theight)) / 2
+    resize = max(abs(width - twidth) / max(1, twidth), abs(height - theight) / max(1, theight))
+    return shift > 48 or resize > 0.2
+
+
+class Settler:
+    """Place freshly launched windows again when they move right after appearing.
+
+    The picker sees a new window as soon as it is listed, before Mutter first
+    shows it; that first show, or the app sizing itself, can undo the tile.
+    Each new window gets a short watch, which outlives the picker when the
+    layout is kept.
+    """
+
+    def __init__(self, live):
+        self.live = live
+        self.fresh = {}
+        self.targets = {}
+        self.focus = None
+        self.after = None
+        self.source = 0
+
+    def watch(self, xids):
+        deadline = time.monotonic() + SETTLE_SECONDS
+        for xid in xids:
+            self.fresh[xid] = deadline
+        if self.fresh and not self.source:
+            self.source = GLib.timeout_add(SETTLE_MS, self.step)
+
+    def place(self, placements, focus=None, after=None):
+        self.targets = {xid: tuple(rect) for xid, *rect in placements}
+        self.focus, self.after = focus, after
+
+    def step(self):
+        now = time.monotonic()
+        self.fresh = {xid: deadline for xid, deadline in self.fresh.items() if deadline > now}
+        moved = False
+        for xid in list(self.fresh):
+            target = self.targets.get(xid)
+            if target is None:
+                continue
+            try:
+                geometry = self.live.geometry(xid)
+                if geometry is None:
+                    del self.fresh[xid]
+                elif drifted(geometry, target):
+                    tile_xid(xid, *target)
+                    moved = True
+            except RuntimeError:
+                self.fresh.pop(xid, None)
+        if moved:
+            # TileHelper activates what it places; hand focus back.
+            if self.focus in self.targets:
+                try:
+                    tile_xid(self.focus, *self.targets[self.focus])
+                except RuntimeError:
+                    pass
+            if self.after is not None:
+                self.after()
+        if self.fresh:
+            return GLib.SOURCE_CONTINUE
+        self.source = 0
+        return GLib.SOURCE_REMOVE
+
+    def stop(self):
+        if self.source:
+            GLib.source_remove(self.source)
+            self.source = 0
+        self.fresh.clear()
 
 
 def count_text(count):
@@ -255,6 +356,7 @@ class Picker(Gtk.Window):
         self.placed_size = None
         self.naming = False
         self.outline = Outline()
+        self.settler = Settler(self.live)
         if recall_path is not None:
             recalled = load_layout(recall_path, self.live, area, windows, active_xid)
             if recalled is not None:
@@ -428,6 +530,25 @@ class Picker(Gtk.Window):
                 groups.setdefault(key, []).append(window)
         return groups
 
+    def app_icon(self, key, size):
+        """Theme or desktop-entry icon, else the running window's own, else a letter tile."""
+        theme = Gtk.IconTheme.get_default()
+        for gicon in icon_candidates(key):
+            if theme.lookup_by_gicon(gicon, size, 0) is not None:
+                image = Gtk.Image.new_from_gicon(gicon, Gtk.IconSize.DIALOG)
+                image.set_pixel_size(size)
+                return image
+        for window in self.groups().get(key, ()):
+            try:
+                pixbuf = self.live.icon(window.xid)
+            except RuntimeError:
+                pixbuf = None
+            if isinstance(pixbuf, GdkPixbuf.Pixbuf):
+                pixels = size * self.scale
+                scaled = pixbuf.scale_simple(pixels, pixels, GdkPixbuf.InterpType.BILINEAR)
+                return Gtk.Image.new_from_surface(Gdk.cairo_surface_create_from_pixbuf(scaled, self.scale, None))
+        return monogram(key, size)
+
     def tile(self, choice, slot, selected, width, height):
         """One placed window: icon, app name and the title part that tells it apart."""
         app = APPS[choice.key]
@@ -447,7 +568,7 @@ class Picker(Gtk.Window):
         group.set_margin_end(14)
         compact = height < 76 or width < 150
         if not compact:
-            group.pack_start(icon(choice.key, 36 if height >= 120 else 24), False, False, 0)
+            group.pack_start(self.app_icon(choice.key, 36 if height >= 120 else 24), False, False, 0)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
         room = max(6, (width - (28 if compact else 76)) // 9)
         name = label(app.name, "tile-secondary" if detail else "tile-primary")
@@ -495,7 +616,7 @@ class Picker(Gtk.Window):
             card.connect("clicked", lambda _button, app_key=key: self.select_chip(app_key))
             body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             if not compact:
-                body.pack_start(icon(key, 40), False, False, 0)
+                body.pack_start(self.app_icon(key, 40), False, False, 0)
             line = Gtk.Box(spacing=7, halign=Gtk.Align.CENTER)
             line.pack_start(keycap(key), False, False, 0)
             line.pack_start(label(app.name, "name"), False, False, 0)
@@ -677,6 +798,7 @@ class Picker(Gtk.Window):
         if placements != self.last_placements:
             try:
                 self.live.update(placements)
+                self.settler.place(placements, after=self.present)
             finally:
                 # TileHelper raises each target, but key events still belong
                 # to this popup. Return visual focus to it after the batch.
@@ -805,7 +927,10 @@ class Picker(Gtk.Window):
             desktop, _, windows = snapshot()
             if desktop == self.desktop:
                 self.windows = windows
+                known = {choice.window.xid for choice in self.selection.choices if choice.window}
                 self.selection.resolve(self.groups())
+                self.settler.watch({choice.window.xid for choice in self.selection.choices
+                                    if choice.window} - known)
         except RuntimeError:
             pass
         finally:
@@ -972,6 +1097,10 @@ class Picker(Gtk.Window):
                 if window and window.xid in selected:
                     focus = window.xid
             self.live.finish(keep=self.kept, focus=focus, timestamp=self.keep_time)
+            if self.kept:
+                self.settler.place(self.last_placements, focus=focus)
+            else:
+                self.settler.stop()
             if self.kept and self.recall_path is not None:
                 save_layout(self.recall_path, self.live, self.selection, self.last_placements)
             if (self.kept and self.saved_path is not None and self.selection.choices

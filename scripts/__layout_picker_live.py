@@ -1,5 +1,6 @@
 """Preview through Mutter's TileHelper and restore displaced windows with Wnck."""
 
+import warnings
 from dataclasses import dataclass
 
 import gi
@@ -9,6 +10,12 @@ try:
     from gi.repository import Wnck
 except ValueError:
     Wnck = None
+else:
+    # Window icons stand in for apps the theme has no icon for, such as a
+    # cargo-installed Alacritty; Wnck's default 32 px blurs in a 40 px card.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        Wnck.set_default_icon_size(64)
 
 from __layout_picker_x11 import tile_xid
 
@@ -64,6 +71,24 @@ class LiveLayout:
                 return {}
             states[xid] = (window.get_pid(), self._save(window))
         return states
+
+    def _window(self, xid):
+        window = Wnck.Window.get(xid)
+        if window is None:
+            self.screen.force_update()
+            window = Wnck.Window.get(xid)
+        return window
+
+    def icon(self, xid):
+        """The window's own icon, or None when Wnck only has a fallback."""
+        window = self._window(xid)
+        if window is None or window.get_icon_is_fallback():
+            return None
+        return window.get_icon()
+
+    def geometry(self, xid):
+        window = self._window(xid)
+        return tuple(window.get_geometry()) if window is not None else None
 
     def adopt(self, states):
         self.original = {xid: state for xid, (_, state) in states.items()}
