@@ -165,6 +165,6 @@ SHORTCUTS = (
     ("Ctrl+S", "Name this layout"),
     ("1-9", "Open a saved layout, when no tiles are placed"),
     ("Ctrl+1-9", "Forget a saved layout, when no tiles are placed"),
-    ("Esc, Enter", "Keep the layout and close"),
+    ("Esc, Enter", "Keep and close from the layout"),
     ("?", "Show or hide this list"),
 )

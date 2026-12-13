@@ -670,3 +670,186 @@ session.on_close()
 ui.Gtk.main_quit.assert_called_once()
 '''
     run_gtk(script)
+
+
+def test_a_newer_layout_takes_over_the_settle_of_a_fresh_window():
+    script = PICKER_HARNESS + r"""
+calls = []
+ui.tile_xid = lambda xid, *rect: calls.append((xid, *rect))
+chrome, zoom = Window(1, "Chrome", "Inbox"), Window(2, "Zoom", "Design call")
+
+def check():
+    first = make([chrome], on_close=lambda: None)
+    assert press(first, "c") and press(first, "z") and press(first, "Escape")
+    ui.snapshot = lambda: (0, 1, [chrome, zoom])
+    ui.GLib.source_remove(first.poll_source)
+    first.poll_launches()
+    placed(1, 2)
+    settler = first.settler
+    assert set(settler.fresh) == {2} and settler.source
+    # Reopened at once: the new picker swaps Zoom to the left.
+    second = make([chrome, zoom], settler=settler)
+    assert second.settler is settler
+    assert press(second, "c") and press(second, "z") and press(second, "Tab")
+    placed(2, 1)
+    left, right = (tuple(rect) for _, *rect in live.update.call_args.args[0])
+    # Zoom sits where the newer layout put it: the old target is gone.
+    live.geometry = lambda xid: {2: left, 1: right}[xid]
+    calls.clear()
+    settler.step()
+    assert calls == []
+    # Zoom drifting from the newer target is still corrected.
+    live.geometry = lambda xid: {2: right, 1: right}[xid]
+    settler.step()
+    assert calls[0] == (2, *left)
+    settler.stop()
+    second.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_session_hands_the_settler_to_the_next_picker():
+    script = r'''import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+sys.path.insert(0, "scripts")
+import __layout_picker as ui
+
+ui.Picker = Mock()
+session = ui.PickerSession(None)
+settler = SimpleNamespace(source=0)
+session.picker = SimpleNamespace(settler=settler)
+ui.Gtk.main_quit = Mock()
+session.on_close()
+assert session.settler is settler
+session.open((0, 0, 1200, 900), get_inventory=lambda: (0, 1, []))
+assert ui.Picker.call_args.kwargs["settler"] is settler
+'''
+    run_gtk(script)
+
+
+def test_a_launch_that_never_opens_gives_the_recalled_layout_back():
+    script = PICKER_HARNESS + r"""
+import time
+windows = [Window(1, "LibreWolf", "GTK docs - LibreWolf"), Window(2, "Chrome", "Inbox"),
+           Window(3, "Alacritty", "dotfiles")]
+
+def check():
+    picker = make(windows)
+    picker.selection = ui.Selection.from_keys("lc", 1, picker.groups())
+    picker.selection.target = 1
+    picker.last_placements = [(1, 0, 0, 600, 900), (2, 600, 0, 600, 900)]
+    picker.recalled = True
+    picker.refresh()
+    # z launches, but its window never comes: after the timeout the pair is back.
+    assert press(picker, "z") and [choice.key for choice in picker.selection.choices] == ["z"]
+    ui.snapshot = lambda: (0, 1, windows)
+    ui.GLib.source_remove(picker.poll_source)
+    picker.pending["z"] = time.monotonic() - 1
+    picker.poll_launches()
+    assert [choice.key for choice in picker.selection.choices] == ["l", "c"]
+    assert picker.recalled and picker.selection.target == 1
+    assert "No window opened for Zoom" in picker.status.get_text()
+    assert press(picker, "A", shift)
+    placed(1, 3)
+    # Any other edit commits to the new layout: no fallback after that.
+    picker.recalled = True
+    assert press(picker, "z") and picker.recall_fallback is not None
+    assert press(picker, "c") and picker.recall_fallback is None
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_a_window_closing_while_another_launches_keeps_counts_and_recents_true():
+    script = PICKER_HARNESS + r"""
+saved_path = Path(tempfile.mkdtemp()) / "layouts.json"
+chrome, tiled, spare = Window(1, "Chrome", "Inbox"), Window(2, "Alacritty", "one"), Window(3, "Alacritty", "two")
+zoom = Window(4, "Zoom", "Design call")
+from __layout_picker_saved import load
+
+def check():
+    picker = make([chrome, tiled, spare], saved_path=saved_path, on_close=lambda: None)
+    assert press(picker, "c") and press(picker, "a") and press(picker, "z")
+    # The tiled terminal exits while Zoom starts: the poll sees it first.
+    ui.snapshot = lambda: (0, 1, [chrome, spare])
+    ui.GLib.source_remove(picker.poll_source)
+    picker.poll_launches()
+    assert picker.window_counts["a"].get_text() == "1"
+    assert [choice.window.xid if choice.window else None for choice in picker.selection.choices] == [1, 3, None]
+    # A rescan of the same list finds nothing new to do.
+    picker.rescan()
+    ui.snapshot = lambda: (0, 1, [chrome, spare, zoom])
+    picker.poll_launches()
+    placed(1, 3, 4)
+    assert press(picker, "Escape")
+    assert [layout.keys for layout in load(saved_path)] == ["caz"]
+
+def check_failed_placement():
+    picker = make([chrome, tiled], saved_path=saved_path, on_close=lambda: None)
+    assert press(picker, "c") and press(picker, "a")
+    # TileHelper refuses the last change: that arrangement is not recent.
+    live.update.side_effect = RuntimeError("A selected window closed or changed workspace.")
+    assert press(picker, "Tab")
+    live.update.side_effect = None
+    assert press(picker, "Escape")
+    assert [layout.keys for layout in load(saved_path)] == ["caz"]
+
+run(check)
+run(check_failed_placement)
+"""
+    run_gtk(script)
+
+
+def test_undo_never_brings_back_a_closed_window_and_counts_keep_their_width():
+    script = PICKER_HARNESS + r"""
+chrome, one, two = Window(1, "Chrome", "Inbox"), Window(2, "Alacritty", "one"), Window(3, "Alacritty", "two")
+
+def check():
+    picker = make([chrome, one, two])
+    widths = {count.get_size_request()[0] for count in picker.window_counts.values()}
+    assert len(widths) == 1 and widths.pop() > 0
+    assert press(picker, "c") and press(picker, "a")
+    ui.snapshot = lambda: (0, 1, [chrome])
+    picker.rescan()
+    assert [choice.key for choice in picker.selection.choices] == ["c"]
+    # The step before a was "c" alone, which is what remains: undo skips it.
+    control = ui.Gdk.ModifierType.CONTROL_MASK
+    assert press(picker, "z", control) and picker.selection.choices == []
+    # A closed window never comes back through history.
+    from __layout_picker_model import Choice
+    assert press(picker, "c")
+    picker.history = [((Choice("a", one), Choice("c", chrome)), None, None)]
+    assert press(picker, "z", control)
+    assert [choice.window.xid for choice in picker.selection.choices] == [1]
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+@pytest.mark.parametrize(("area", "saved"), [((0, 0, 1280, 720), 0), ((0, 0, 1024, 640), 9),
+                                             ((0, 0, 1920, 1080), 4)])
+def test_first_letter_keeps_the_popup_size(area, saved):
+    script = PICKER_HARNESS + r"""
+area = tuple(map(int, sys.argv[1:5]))
+saved_path = Path(tempfile.mkdtemp()) / "layouts.json"
+saved_path.write_text(json.dumps([{"keys": "ac", "name": f"Layout {n}"} for n in range(int(sys.argv[5]))]))
+
+def check():
+    picker = make([Window(1, "Alacritty", "x"), Window(2, "Chrome", "y")], area=area, saved_path=saved_path)
+    before = picker.get_preferred_size()[1]
+    assert press(picker, "a")
+    after = picker.get_preferred_size()[1]
+    assert (before.width, before.height) == (after.width, after.height), (before, after)
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script, *map(str, area), str(saved))

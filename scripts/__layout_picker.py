@@ -353,7 +353,7 @@ class Outline:
 
 class Picker(Gtk.Window):
     def __init__(self, area, desktop, active_xid, windows, on_close=Gtk.main_quit, recall_path=None,
-                 saved_path=None):
+                 saved_path=None, settler=None):
         super().__init__(title="Layout Picker", decorated=False, resizable=False)
         self.area, self.desktop = area, desktop
         self.active_xid = active_xid
@@ -362,6 +362,9 @@ class Picker(Gtk.Window):
         self.saved_path = saved_path
         self.saved = load(saved_path) if saved_path is not None else []
         self.recalled = False
+        # A recalled layout replaced by a letter whose app is still launching:
+        # it comes back if that launch never opens a window.
+        self.recall_fallback = None
         self.selection = Selection()
         self.history = []
         self.live = LiveLayout(desktop)
@@ -386,7 +389,11 @@ class Picker(Gtk.Window):
         self.placed_size = None
         self.naming = False
         self.outline = Outline()
-        self.settler = Settler(self.live)
+        # The previous picker's settler may still watch a window it launched;
+        # this picker takes it over, so a newer layout replaces its targets
+        # instead of fighting them.
+        self.settler = settler if settler is not None else Settler(self.live)
+        self.settler.live = self.live
         self.watch_handlers = self.live.watch(self.on_windows_changed)
         if recall_path is not None:
             recalled = load_layout(recall_path, self.live, area, windows, active_xid)
@@ -467,6 +474,15 @@ class Picker(Gtk.Window):
             first_line.pack_start(chip, False, False, 0)
             self.chips[key] = chip
         self.bar.pack_start(key_row, False, False, 0)
+        # A count and the launch arrow get the same width, so keys never shift.
+        probe = self.window_counts["a"]
+        probe.set_text("8")
+        number_width = natural_width(probe)
+        probe.set_text(LAUNCH_SYMBOL)
+        probe.get_style_context().add_class("closed")
+        count_width = max(number_width, natural_width(probe))
+        for count in self.window_counts.values():
+            count.set_size_request(count_width, -1)
         self.saved_row = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
         self.bar.pack_start(self.saved_row, False, False, 0)
         body.pack_start(self.bar, False, False, 0)
@@ -817,6 +833,10 @@ class Picker(Gtk.Window):
             while (self.cards.get_preferred_width()[1] > width
                    and self.cards.get_max_children_per_line() > 3):
                 self.cards.set_max_children_per_line(self.cards.get_max_children_per_line() - 1)
+            # Measured without a width, a flow box assumes its fewest cards per
+            # line and asks for extra rows; pin the count so the popup does not
+            # shrink on the first letter.
+            self.cards.set_min_children_per_line(self.cards.get_max_children_per_line())
         self.show_bar_row()
         self.preview.show_all()
         self.animate(moves)
@@ -968,6 +988,7 @@ class Picker(Gtk.Window):
         self.refresh()
 
     def select(self, key):
+        self.recall_fallback = None
         recalled = self.selection if self.recalled else None
         if recalled is not None:
             self.selection = Selection()
@@ -996,6 +1017,7 @@ class Picker(Gtk.Window):
                 self.selection.remove(len(self.selection.choices) - 1)
                 fail(error)
                 return
+            self.recall_fallback = recalled
         self.refresh()
         if choice.window is None:
             self.message(f"Opening {APPS[key].name}…")
@@ -1098,6 +1120,22 @@ class Picker(Gtk.Window):
         self.refresh()
         return True
 
+    def take_inventory(self, windows):
+        """Apply a new window list: closed windows first, then launched ones.
+
+        Returns True when counts, titles or tiles changed."""
+        changed = windows != self.windows
+        self.windows = windows
+        groups = self.groups()
+        changed |= self.selection.sync_windows(windows, groups)
+        known = {choice.window.xid for choice in self.selection.choices if choice.window}
+        self.selection.resolve(groups)
+        arrived = {choice.window.xid for choice in self.selection.choices if choice.window} - known
+        if arrived:
+            self.settler.watch(arrived)
+            self.recall_fallback = None
+        return changed or bool(arrived)
+
     def on_windows_changed(self):
         if not self.rescan_source:
             self.rescan_source = GLib.timeout_add(150, self.rescan)
@@ -1109,22 +1147,17 @@ class Picker(Gtk.Window):
             desktop, _, windows = snapshot()
         except RuntimeError:
             return GLib.SOURCE_REMOVE
-        if desktop == self.desktop and windows != self.windows:
-            self.windows = windows
-            self.selection.sync_windows(windows, self.groups())
+        if desktop == self.desktop and self.take_inventory(windows):
             self.refresh()
         return GLib.SOURCE_REMOVE
 
     def poll_launches(self):
         expired = []
+        changed = False
         try:
             desktop, _, windows = snapshot()
             if desktop == self.desktop:
-                self.windows = windows
-                known = {choice.window.xid for choice in self.selection.choices if choice.window}
-                self.selection.resolve(self.groups())
-                self.settler.watch({choice.window.xid for choice in self.selection.choices
-                                    if choice.window} - known)
+                changed = self.take_inventory(windows)
         except RuntimeError:
             pass
         finally:
@@ -1137,7 +1170,12 @@ class Picker(Gtk.Window):
                     choice = self.selection.choices[index]
                     if choice.key in expired and choice.window is None:
                         self.selection.cancel_pending(index, available)
-            finished = waiting != set(self.pending) or bool(expired)
+                if self.recall_fallback is not None:
+                    # Nothing replaced the recalled layout after all.
+                    self.selection, self.recalled = self.recall_fallback, True
+                    self.recall_fallback = None
+                    self.selection.sync_windows(self.windows, self.groups())
+            finished = waiting != set(self.pending) or bool(expired) or changed
             self.pending = {key: deadline for key, deadline in self.pending.items()
                             if key in waiting and key not in expired}
         if finished:
@@ -1163,8 +1201,15 @@ class Picker(Gtk.Window):
         if key == "z":
             if not self.history:
                 return True
-            self.selection.restore(self.history.pop())
-            self.selection.resolve(self.groups())
+            current = self.selection.checkpoint()
+            while self.history:
+                self.selection.restore(self.history.pop())
+                # History can hold a window that has closed since; a step that
+                # changes nothing once it is gone is skipped.
+                self.selection.sync_windows(self.windows, self.groups())
+                self.selection.resolve(self.groups())
+                if self.selection.checkpoint() != current:
+                    break
         elif key == "c":
             before = self.selection.checkpoint()
             self.selection = Selection()
@@ -1179,6 +1224,7 @@ class Picker(Gtk.Window):
         else:
             return False
         self.recalled = False
+        self.recall_fallback = None
         self.sync_launches()
         self.refresh()
         return True
@@ -1218,6 +1264,7 @@ class Picker(Gtk.Window):
             # Shift on its own is half of ?, not a key that closes the list.
             return False
         control = event.state & Gdk.ModifierType.CONTROL_MASK
+        fallback = self.recall_fallback
         if self.naming:
             if key == "escape":
                 self.stop_naming()
@@ -1281,6 +1328,8 @@ class Picker(Gtk.Window):
             return False
         if before != self.selection.checkpoint():
             self.recalled = False
+            if self.recall_fallback is fallback:
+                self.recall_fallback = None
         self.remember(before)
         self.update_hints()
         return True
@@ -1309,8 +1358,10 @@ class Picker(Gtk.Window):
                 self.settler.stop()
             if self.kept and self.recall_path is not None:
                 save_layout(self.recall_path, self.live, self.selection, self.last_placements)
+            # A layout counts as recent only if every window took its tile.
             if (self.kept and self.saved_path is not None and self.selection.choices
-                    and all(choice.window is not None for choice in self.selection.choices)):
+                    and selected == [choice.window.xid if choice.window else None
+                                     for choice in self.selection.choices]):
                 remember(self.saved_path, self.current_layout())
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
@@ -1334,6 +1385,7 @@ class PickerSession:
 
     def __init__(self, bus_name):
         self.picker = None
+        self.settler = None
         self.expiry = 0
         self.bus = None
         if bus_name is None:
@@ -1365,7 +1417,7 @@ class PickerSession:
         tag = hashlib.sha256(repr(context).encode()).hexdigest()[:16]
         recall_path = Path(GLib.get_user_runtime_dir()) / f"dotfiles-layout-picker-{tag}.json"
         self.picker = Picker(area, desktop, active_xid, windows, on_close=self.on_close, recall_path=recall_path,
-                             saved_path=default_path())
+                             saved_path=default_path(), settler=self.settler)
         if self.expiry:
             GLib.source_remove(self.expiry)
             self.expiry = 0
@@ -1389,7 +1441,9 @@ class PickerSession:
         invocation.return_value(GLib.Variant("(b)", (accepted,)))
 
     def on_close(self):
-        settling = self.picker is not None and self.picker.settler.source
+        if self.picker is not None:
+            self.settler = self.picker.settler
+        settling = self.settler is not None and self.settler.source
         self.picker = None
         if self.bus is None and settling:
             # A kept layout's new windows are still watched; let that finish.
