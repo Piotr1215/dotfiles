@@ -2,7 +2,7 @@ name: services
 root: ~/.claude
 on_project_start:
   - >-
-    for w in services:resources services:resources-metrics; do tmux show-options -gqv @reading_margin_skip_windows | tr " " "\n" | grep -Fxq "$w" || tmux set-option -ag @reading_margin_skip_windows " $w"; done
+    for w in services:resources services:resources-metrics services:rules; do tmux show-options -gqv @reading_margin_skip_windows | tr " " "\n" | grep -Fxq "$w" || tmux set-option -ag @reading_margin_skip_windows " $w"; done
 
 # Custom user services (regular files in ~/.config/systemd/user/)
 # Excludes: pueued, system-provided (at-spi, evolution, org.gnome, dconf)
@@ -25,3 +25,8 @@ windows:
   - sysadmin:
       panes:
         - __claude_with_monitor.sh --system-prompt-file ~/.claude/system-prompts/sysadmin-agent-system-prompt.md -- "/ops-sysadmin-agent"
+  # The sysadmin's intake rules (its runbooks) and which are in effect, refreshed
+  # every minute; hit counts refresh every 10 minutes (Piotr, 13 Dec 2026).
+  - rules:
+      panes:
+        - command viddy -n 1m -t '~/.claude/scripts/__sysadmin_rules.py'
