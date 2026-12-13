@@ -141,6 +141,32 @@ layer_state() {
   [ "$(layer_state drive-restic)" = unavailable ]
 }
 
+@test "the drive copy is read once per drive job success, not every run" {
+  mkdir -p "$DRIVE_STATE_DIR"
+  date +%s > "$DRIVE_STATE_DIR/last-success"
+  cat > "$BATS_TEST_TMPDIR/bin/restic" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == -r ]] && echo drive >> "$TMPDIR/drive-reads"
+[[ -e "$TMPDIR/restic-fails" ]] && exit 1
+printf '[{"id":"x","time":"%s","paths":["%s/.local/share/task-backups"]}]\n' "$(date -Is)" "$HOME"
+STUB
+  run "$STATUS_SCRIPT"
+  run "$STATUS_SCRIPT"
+  [ "$(layer_state drive-restic)" = ok ]
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/drive-reads")" -eq 1 ]
+  echo $(( $(date +%s) + 1 )) > "$DRIVE_STATE_DIR/last-success"
+  touch "$BATS_TEST_TMPDIR/restic-fails"
+  run "$STATUS_SCRIPT"
+  run "$STATUS_SCRIPT"
+  [ "$(layer_state drive-restic)" = unknown ]
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/drive-reads")" -eq 2 ]
+  rm "$BATS_TEST_TMPDIR/restic-fails"
+  jq '.read_at -= 3601' "$DRIVE_STATE_DIR/restic-copy-time.json" > "$BATS_TEST_TMPDIR/c" && mv "$BATS_TEST_TMPDIR/c" "$DRIVE_STATE_DIR/restic-copy-time.json"
+  run "$STATUS_SCRIPT"
+  [ "$(layer_state drive-restic)" = ok ]
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/drive-reads")" -eq 3 ]
+}
+
 @test "drive rows go stale, unknown or failed on their own evidence" {
   mkdir -p "$DRIVE_STATE_DIR"
   printf '1\n' > "$DRIVE_STATE_DIR/last-success"

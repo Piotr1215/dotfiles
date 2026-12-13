@@ -132,12 +132,31 @@ if drive_stamp.exists():
     except ValueError:
         media_time = 0
     copy_time = 0
-    if mounted:
+    # The copy changes only when the drive job runs, so read it once per new
+    # success stamp, then at most daily (hourly after a failed read). The drive
+    # sits behind a USB bridge that drops off under load, and 3 of its 5 drops
+    # and resets from 11 to 13 Dec began inside this read, when --prom ran it
+    # every 5 minutes (288 reads a day).
+    copy_cache = drive_stamp.parent / 'restic-copy-time.json'
+    stamp_text = read(drive_stamp).strip()
+    try:
+        cached = json.loads(read(copy_cache))
+        ttl = 86400 if cached['copy_time'] else 3600
+        fresh = cached['stamp'] == stamp_text and 0 <= now - cached['read_at'] < ttl
+    except (ValueError, KeyError, TypeError):
+        cached, fresh = {}, False
+    if mounted and fresh:
+        copy_time = int(cached['copy_time'])
+    elif mounted:
         try:
             p = subprocess.run(['restic', '-r', str(drive_repo), 'snapshots', '--no-lock', '--json'], capture_output=True, timeout=60, check=True)
             copy_time = max((int(datetime.datetime.fromisoformat(x['time'].replace('Z', '+00:00')).timestamp()) for x in json.loads(p.stdout) if 'browser' not in (x.get('tags') or [])), default=0)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             copy_time = 0
+        try:
+            copy_cache.write_text(json.dumps({'stamp': stamp_text, 'read_at': now, 'copy_time': copy_time}) + '\n')
+        except OSError:
+            pass
     for name, last, max_age in [('media', media_time, 26*3600), ('drive-restic', copy_time, 27*3600)]:
         result = results.get(name, {})
         if not mounted:
