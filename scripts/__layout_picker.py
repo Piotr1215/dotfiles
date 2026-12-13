@@ -774,7 +774,7 @@ class Picker(Gtk.Window):
             button.connect("clicked", lambda _button, index=number - 1: self.open_saved(index))
             line = Gtk.Box(spacing=7)
             line.pack_start(keycap(str(number)), False, False, 0)
-            rects = frames(self.area, [None] * len(layout.keys), layout.divider)
+            rects = frames(self.area, [None] * len(layout.keys), layout.divider, layout.center)
             keys = strip_text(layout.keys, rects)
             if layout.name:
                 title = label(layout.name, "fixed-hint")
@@ -821,10 +821,12 @@ class Picker(Gtk.Window):
         moves = {}
         if count:
             try:
-                geometry = frames(self.area, [choice.window for choice in choices], self.selection.divider)
+                geometry = frames(self.area, [choice.window for choice in choices],
+                                  self.selection.divider, self.selection.center)
             except ValueError as error:
                 fit_error = str(error)
-            self.tile_frames = geometry or frames(self.area, [None] * count, self.selection.divider)
+            self.tile_frames = geometry or frames(self.area, [None] * count, self.selection.divider,
+                                                  self.selection.center)
             slots = {index: slot for slot, index in enumerate(self.selection.clockwise_indices(), 1)}
             x, y, area_width, area_height = self.area
             targets = []
@@ -904,7 +906,7 @@ class Picker(Gtk.Window):
         self.wrap_hints(context_hints(len(choices), self.selection.target is not None,
                                       self.selection.divider, self.selection.target,
                                       bool(self.history), len(self.saved), self.recalled,
-                                      len(set(keys)) < len(keys)))
+                                      len(set(keys)) < len(keys), self.selection.center))
 
     def wrap_hints(self, pairs):
         """Lay the hints out in centered lines no wider than the room between Esc and ?."""
@@ -1049,7 +1051,7 @@ class Picker(Gtk.Window):
             return False
         layout = self.saved[index]
         before = self.selection.checkpoint()
-        self.selection = Selection.from_keys(layout.keys, layout.divider, self.groups())
+        self.selection = Selection.from_keys(layout.keys, layout.divider, self.groups(), layout.center)
         self.recalled = False
         failed = []
         for choice in list(self.selection.choices):
@@ -1110,7 +1112,8 @@ class Picker(Gtk.Window):
         choices = selection.choices
         divider = selection.divider
         return SavedLayout("".join(choice.key for choice in choices),
-                           divider if divider is not None and 0 < divider < len(choices) else None)
+                           divider if divider is not None and 0 < divider < len(choices) else None,
+                           center=selection.center and len(choices) > 1)
 
     def show_help(self, visible):
         self.help_panel.set_visible(visible)
@@ -1348,6 +1351,15 @@ class Picker(Gtk.Window):
                 self.refresh()
                 if self.selection.divider == len(self.selection.choices):
                     self.message("Type the apps for the right side")
+        elif key == "underscore":
+            try:
+                self.selection.stage()
+            except ValueError as error:
+                self.message(str(error), error=True)
+            else:
+                self.refresh()
+                if self.selection.center and len(self.selection.choices) == 1:
+                    self.message("Type the apps for the sides")
         elif key == "tab":
             if self.selection.cycle(self.groups()):
                 self.refresh()

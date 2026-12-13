@@ -16,6 +16,52 @@ CELLS = {
 
 
 
+def _stack(column, left, top, column_width, height):
+    """Rows for the windows of one column, top to bottom."""
+    row_minima = [win.min_height if win else 1 for win in column]
+    if sum(row_minima) > height:
+        raise ValueError("These windows don’t fit stacked on this screen.")
+    result = []
+    remaining = height
+    for index, minimum in enumerate(row_minima):
+        room = remaining - sum(row_minima[index + 1:])
+        row_height = max(minimum, min(remaining // (len(column) - index), room))
+        result.append((left, top, column_width, row_height))
+        top += row_height
+        remaining -= row_height
+    return result
+
+
+def center_columns(count):
+    """Window indices per column, left to right, for the center stage layout:
+    the first window in the middle, the next on its left, the rest stacked on
+    its right."""
+    return [[1], [0]] + ([list(range(2, count))] if count > 2 else [])
+
+
+def _center_frames(work_area, windows):
+    x, y, width, height = work_area
+    columns = [[windows[index] for index in column] for column in center_columns(len(windows))]
+    minima = [max(win.min_width if win else 1 for win in column) for column in columns]
+    if sum(minima) > width:
+        raise ValueError("These windows don’t fit side by side.")
+    # Each side gets a quarter of the screen and the middle the rest; a side
+    # gives room back, down to its minimum, when the middle window needs it.
+    widths = [max(minimum, width // 4) for minimum in minima]
+    shortfall = minima[1] - (width - sum(widths) + widths[1])
+    for index in (0, 2)[:len(columns) - 1]:
+        give = max(0, min(shortfall, widths[index] - minima[index]))
+        widths[index] -= give
+        shortfall -= give
+    widths[1] = width - sum(widths) + widths[1]
+    rects = {}
+    left = x
+    for indices, column, column_width in zip(center_columns(len(windows)), columns, widths):
+        rects.update(zip(indices, _stack(column, left, y, column_width, height)))
+        left += column_width
+    return tuple(rects[index] for index in range(len(windows)))
+
+
 def _column_frames(work_area, windows, divider):
     x, y, width, height = work_area
     columns = (windows[:divider], windows[divider:])
@@ -31,22 +77,14 @@ def _column_frames(work_area, windows, divider):
     split = max(minima[0], min(ideal, width - minima[1]))
     result = []
     for column, left, column_width in zip(columns, (x, x + split), (split, width - split)):
-        row_minima = [win.min_height if win else 1 for win in column]
-        if sum(row_minima) > height:
-            raise ValueError("These windows don’t fit stacked on this screen.")
-        remaining = height
-        top = y
-        for index, minimum in enumerate(row_minima):
-            room = remaining - sum(row_minima[index + 1:])
-            row_height = max(minimum, min(remaining // (len(column) - index), room))
-            result.append((left, top, column_width, row_height))
-            top += row_height
-            remaining -= row_height
+        result += _stack(column, left, y, column_width, height)
     return tuple(result)
 
 
-def frames(work_area, windows, divider=None):
+def frames(work_area, windows, divider=None, center=False):
     """Split the work area in typing order, adjusting for minimum sizes."""
+    if center and len(windows) > 1:
+        return _center_frames(work_area, windows)
     if divider is not None and 0 < divider < len(windows):
         return _column_frames(work_area, windows, divider)
     cells = CELLS[len(windows)]
@@ -85,9 +123,11 @@ class Selection:
         self.choices = []
         self.divider = None
         self.target = None
+        # Center stage: the first window in a wide middle column.
+        self.center = False
 
     @classmethod
-    def from_keys(cls, keys, divider, window_groups):
+    def from_keys(cls, keys, divider, window_groups, center=False):
         """Build a layout from app keys; keys past the open windows wait for a launch."""
         selection = cls()
         for key in keys:
@@ -95,17 +135,21 @@ class Selection:
             selection.choices.append(Choice(key, window))
         if divider is not None and 0 < divider < len(selection.choices):
             selection.divider = divider
+        selection.center = center and selection.divider is None
         return selection
 
     def checkpoint(self):
-        return tuple(replace(choice) for choice in self.choices), self.divider, self.target
+        return (tuple(replace(choice) for choice in self.choices), self.divider, self.target,
+                self.center)
 
     def restore(self, checkpoint):
-        choices, self.divider, self.target = checkpoint
+        choices, self.divider, self.target, self.center = checkpoint
         self.choices = [replace(choice) for choice in choices]
 
     def clockwise_indices(self):
         count = len(self.choices)
+        if self.center and count > 1:
+            return tuple(index for column in center_columns(count) for index in column)
         if self.divider is not None and 0 < self.divider < count:
             return (0, *range(self.divider, count), *range(self.divider - 1, 0, -1))
         return tuple(range(count))
@@ -163,9 +207,26 @@ class Selection:
         if self.divider is not None and (self.target is None or self.target == 0):
             self.divider = None
             return
-        for index in range(highlighted, 0, -1):
-            self._swap(index, index - 1)
+        self._lead(highlighted)
         self.divider = 1
+        self.center = False
+
+    def stage(self):
+        """Put the selected window in the middle, or end center stage."""
+        highlighted = self.highlighted_index()
+        if highlighted is None:
+            raise ValueError("Select a window before pressing _.")
+        if self.center and (self.target is None or self.target == 0):
+            self.center = False
+            return
+        self._lead(highlighted)
+        self.divider = None
+        self.center = True
+
+    def _lead(self, index):
+        """Move a window to the front, keeping the others in order, and select it."""
+        for position in range(index, 0, -1):
+            self._swap(position, position - 1)
         if len(self.choices) > 1:
             self.target = 0
 
@@ -177,6 +238,8 @@ class Selection:
             self.target -= 1
         if self.divider is not None and index < self.divider:
             self.divider = self.divider - 1 or None
+        if not self.choices:
+            self.center = False
         return choice
 
     def backspace(self):

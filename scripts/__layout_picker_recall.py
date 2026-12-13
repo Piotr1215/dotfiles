@@ -15,15 +15,18 @@ def load_layout(path, live, area, windows, active_xid):
         saved = json.loads(path.read_text())
         xids = [row[0] for row in saved["windows"]]
         divider = saved["divider"]
+        center = saved.get("center", False)
         known = {window.xid: window for window in windows}
         if not (1 <= len(xids) <= 4 and len(set(xids)) == len(xids) and active_xid in xids):
             return None
         if divider is not None and (type(divider) is not int or not 1 <= divider <= len(xids)):
             return None
+        if center not in (False, True):
+            return None
         choices = [Choice(app_key(known[xid]), known[xid]) for xid in xids]
         if any(choice.key is None for choice in choices):
             return None
-        geometry = frames(area, [choice.window for choice in choices], divider)
+        geometry = frames(area, [choice.window for choice in choices], divider, center)
         states = live.visible_layout(xids)
         if describe(states) != saved["windows"]:
             return None
@@ -32,6 +35,7 @@ def load_layout(path, live, area, windows, active_xid):
     selection = Selection()
     selection.choices = choices
     selection.divider = divider
+    selection.center = center and divider is None
     selection.target = xids.index(active_xid)
     live.adopt(states)
     return selection, [(xid, *rect) for xid, rect in zip(xids, geometry)]
@@ -50,7 +54,8 @@ def save_layout(path, live, selection, placements):
             temporary = path.with_suffix(".tmp")
             # GTK clients can still be resizing when Enter closes the picker.
             recorded = [[xid, states[xid][0], *rect] for xid, *rect in placements]
-            temporary.write_text(json.dumps({"windows": recorded, "divider": selection.divider}))
+            temporary.write_text(json.dumps({"windows": recorded, "divider": selection.divider,
+                                              "center": selection.center}))
             temporary.replace(path)
     except (OSError, RuntimeError):
         return

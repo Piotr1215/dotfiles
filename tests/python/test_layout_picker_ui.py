@@ -831,7 +831,7 @@ def check():
     # A closed window never comes back through history.
     from __layout_picker_model import Choice
     assert press(picker, "c")
-    picker.history = [((Choice("a", one), Choice("c", chrome)), None, None)]
+    picker.history = [((Choice("a", one), Choice("c", chrome)), None, None, False)]
     assert press(picker, "z", control)
     assert [choice.window.xid for choice in picker.selection.choices] == [1]
     picker.destroy()
@@ -931,6 +931,43 @@ def check():
         ui.snapshot = lambda windows=windows: (0, 1, windows)
         picker.rescan()
         assert positions(picker) == closed
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script)
+
+
+def test_underscore_puts_the_selected_window_center_stage():
+    script = PICKER_HARNESS + r"""
+from __layout_picker_saved import SavedLayout, load
+windows = [Window(1, "Chrome", "Inbox"), Window(2, "Alacritty", "x"), Window(3, "LibreWolf", "docs")]
+folder = Path(tempfile.mkdtemp())
+saved_path = folder / "layouts.json"
+
+def strip(picker):
+    return " ".join(text for text in texts(picker.strip) if text.strip())
+
+def hints(picker):
+    return " ".join(texts(picker.hints))
+
+def check():
+    picker = make(windows, area=(0, 0, 3840, 2160), saved_path=saved_path, on_close=lambda: None)
+    assert press(picker, "c") and press(picker, "a") and press(picker, "l")
+    # LibreWolf, selected last, takes the middle; the strip reads left to right.
+    assert press(picker, "underscore")
+    assert picker.selection.center and strip(picker) == "c │ l │ a"
+    middle = picker.last_placements[0]
+    assert middle[0] == 3 and middle[1:] == (960, 0, 1920, 2160)
+    assert "Back to grid" in hints(picker) and "Remove split" not in hints(picker)
+    assert press(picker, "underscore") and not picker.selection.center
+    assert press(picker, "underscore") and picker.selection.center
+    assert press(picker, "Escape")
+    assert load(saved_path) == [SavedLayout("lca", center=True)]
+
+    picker = make(windows[:1], area=(0, 0, 3840, 2160), on_close=lambda: None)
+    assert press(picker, "c") and press(picker, "underscore")
+    assert picker.status.get_text() == "Type the apps for the sides"
     picker.destroy()
 
 run(check)

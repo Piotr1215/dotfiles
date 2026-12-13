@@ -81,3 +81,18 @@ def test_put_back_restores_the_old_place_once(tmp_path):
 def test_store_lives_under_xdg_state(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     assert default_path() == tmp_path / "layout-picker" / "layouts.json"
+
+
+def test_center_stage_is_its_own_shape(tmp_path):
+    path = tmp_path / "layouts.json"
+    remember(path, SavedLayout("cal", center=True))
+    remember(path, SavedLayout("cal"))
+    assert load(path) == [SavedLayout("cal"), SavedLayout("cal", center=True)]
+    assert json.loads(path.read_text())[1]["center"] is True
+    assert "center" not in json.loads(path.read_text())[0]
+    name(path, SavedLayout("cal", center=True), "Focus")
+    assert load(path)[0] == SavedLayout("cal", None, "Focus", True)
+    # Center stage needs a side window and never comes with a split.
+    for layout in (SavedLayout("c", center=True), SavedLayout("cal", 1, center=True),
+                   SavedLayout("cal", center="yes")):
+        assert remember(path, layout) == load(path) and layout not in load(path)

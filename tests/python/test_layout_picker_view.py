@@ -113,3 +113,20 @@ def test_distinct_details_lead_with_the_segment_that_differs():
 def test_four_tiles_offer_replace_instead_of_add():
     hints = dict(context_hints(4, False, None, None, False))
     assert hints.get("Shift+letter") == "Replace" and "Letter" not in hints
+
+
+def test_center_hint_matches_selection_stage():
+    from __layout_picker_view import center_hint
+    windows = [Window(index, "Chrome", "") for index in range(3)]
+    for center, target in ((True, 0), (True, None), (True, 2), (False, 1), (False, None)):
+        selection = Selection()
+        for window in windows:
+            selection.toggle("c", [window])
+        selection.center, selection.target = center, target
+        label = center_hint(3, center, target)
+        selection.stage()
+        assert (not selection.center) == (label == "Back to grid")
+    assert center_hint(1, False, None) == "Center, then type the sides"
+    hints = dict(context_hints(3, True, None, 0, False, center=True))
+    assert hints["_"] == "Back to grid" and "|" not in hints
+    assert "_" not in dict(context_hints(3, True, None, 0, False))

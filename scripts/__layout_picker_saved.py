@@ -16,9 +16,10 @@ class SavedLayout:
     keys: str
     divider: int | None = None
     name: str = ""
+    center: bool = False
 
     def same_shape(self, other):
-        return (self.keys, self.divider) == (other.keys, other.divider)
+        return (self.keys, self.divider, self.center) == (other.keys, other.divider, other.center)
 
 
 def default_path():
@@ -28,6 +29,8 @@ def default_path():
 
 def valid(layout):
     return (1 <= len(layout.keys) <= 4 and all(key in APPS for key in layout.keys)
+            and layout.center in (False, True)
+            and not (layout.center and (layout.divider is not None or len(layout.keys) < 2))
             and (layout.divider is None
                  or (type(layout.divider) is int and 0 < layout.divider < len(layout.keys))))
 
@@ -44,7 +47,8 @@ def load(path):
     for row in rows:
         # One bad row costs only itself, not every saved layout.
         try:
-            layout = SavedLayout(str(row["keys"]), row.get("divider"), str(row.get("name", "")))
+            layout = SavedLayout(str(row["keys"]), row.get("divider"), str(row.get("name", "")),
+                                 row.get("center", False))
         except (TypeError, KeyError, AttributeError):
             continue
         if valid(layout):
@@ -60,7 +64,9 @@ def write(path, layouts):
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps([
-            {"keys": layout.keys, "divider": layout.divider, **({"name": layout.name} if layout.name else {})}
+            {"keys": layout.keys, "divider": layout.divider,
+             **({"name": layout.name} if layout.name else {}),
+             **({"center": True} if layout.center else {})}
             for layout in layouts
         ], indent=1))
         temporary.replace(path)
@@ -77,7 +83,8 @@ def remember(path, layout):
     if any(saved.same_shape(layout) for saved in named):
         return layouts
     recent = [saved for saved in layouts if not saved.name and not saved.same_shape(layout)]
-    layouts = (named + [SavedLayout(layout.keys, layout.divider)] + recent[:RECENT - 1])[:LIMIT]
+    layouts = (named + [SavedLayout(layout.keys, layout.divider, center=layout.center)]
+               + recent[:RECENT - 1])[:LIMIT]
     write(path, layouts)
     return layouts
 
@@ -91,7 +98,7 @@ def name(path, layout, title):
                if not saved.same_shape(layout) and saved.name.casefold() != title.casefold()]
     named = [saved for saved in layouts if saved.name]
     recent = [saved for saved in layouts if not saved.name]
-    layouts = (named + [SavedLayout(layout.keys, layout.divider, title)] + recent)[:LIMIT]
+    layouts = (named + [SavedLayout(layout.keys, layout.divider, title, layout.center)] + recent)[:LIMIT]
     write(path, layouts)
     return layouts
 

@@ -230,3 +230,56 @@ def test_closed_window_hands_its_tile_to_the_next_one_or_drops_it():
     assert selection.sync_windows([renamed], {"c": [renamed]})
     assert [choice.key for choice in selection.choices] == ["c"]
     assert not selection.sync_windows([renamed], {"c": [renamed]})
+
+
+def test_center_stage_puts_the_selected_window_in_the_middle():
+    area = (0, 0, 3840, 2160)
+    selection = Selection()
+    for key, window in (("c", CHROME_1), ("a", ALACRITTY), ("l", LIBREWOLF)):
+        selection.toggle(key, [window])
+    selection.target = 0
+    selection.stage()
+    assert selection.center and selection.target == 0
+    windows = [choice.window for choice in selection.choices]
+    # Alacritty takes the left quarter, Chrome the middle half, LibreWolf the right.
+    assert frames(area, windows, None, True) == (
+        (960, 0, 1920, 2160), (0, 0, 960, 2160), (2880, 0, 960, 2160))
+    assert selection.clockwise_indices() == (1, 0, 2)
+    assert selection.numbered_index(1) == 1 and selection.numbered_index(2) == 0
+
+    # A fourth window stacks under the right one; two leave the middle wider.
+    selection.toggle("s", [SLACK])
+    windows = [choice.window for choice in selection.choices]
+    assert frames(area, windows, None, True)[2:] == ((2880, 0, 960, 1080), (2880, 1080, 960, 1080))
+    assert selection.clockwise_indices() == (1, 0, 2, 3)
+    assert frames(area, windows[:2], None, True) == ((960, 0, 2880, 2160), (0, 0, 960, 2160))
+
+    # _ on the middle window goes back to the grid; on another it takes the middle.
+    assert selection.checkpoint()[3] is True
+    selection.stage()
+    assert not selection.center and [choice.key for choice in selection.choices] == list("cals")
+    selection.target = 2
+    selection.stage()
+    assert selection.center and [choice.key for choice in selection.choices] == list("lcas")
+    selection.divide()
+    assert not selection.center and selection.divider == 1
+    selection.stage()
+    assert selection.center and selection.divider is None
+    before = selection.checkpoint()
+    while selection.choices:
+        selection.remove(0)
+    assert not selection.center
+    selection.restore(before)
+    assert selection.center
+
+
+def test_center_stage_gives_side_room_to_a_wide_middle_window():
+    area = (0, 0, 3840, 2160)
+    wide = Window(9, "Chrome", "Wide", 2600, 1)
+    windows = [wide, ALACRITTY, LIBREWOLF]
+    assert frames(area, windows, None, True) == (
+        (280, 0, 2600, 2160), (0, 0, 280, 2160), (2880, 0, 960, 2160))
+    with pytest.raises(ValueError, match="side by side"):
+        frames(area, [Window(9, "Chrome", "", 3000, 1), Window(3, "Alacritty", "", 900, 1)], None, True)
+    # One window has no sides yet: it fills the screen.
+    assert frames(area, [wide], None, True) == ((0, 0, 3840, 2160),)

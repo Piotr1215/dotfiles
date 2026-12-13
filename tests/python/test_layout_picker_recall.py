@@ -42,3 +42,21 @@ def test_recall_requires_both_windows_to_still_match(tmp_path):
     assert load_layout(path, desktop, area, windows, 99) is None
     desktop.rectangles[10] = (5, 0, 600, 900)
     assert load_layout(path, desktop, area, windows, 10) is None
+
+
+def test_recall_keeps_center_stage(tmp_path):
+    path = tmp_path / "layout.json"
+    area = (0, 0, 1200, 900)
+    windows = [Window(10, "Chrome", "First"), Window(11, "Alacritty", "")]
+    desktop = Desktop()
+    desktop.rectangles = {10: (300, 0, 900, 900), 11: (0, 0, 300, 900)}
+    selection = Selection()
+    selection.toggle("c", windows[:1])
+    selection.toggle("a", windows[1:])
+    selection.target = 0
+    selection.stage()
+    placements = [(xid, *rect) for xid, rect in desktop.rectangles.items()]
+    save_layout(path, desktop, selection, placements)
+
+    recalled, recalled_placements = load_layout(path, desktop, area, windows, 10)
+    assert recalled.center and recalled_placements == placements

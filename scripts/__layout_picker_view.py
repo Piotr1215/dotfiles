@@ -108,6 +108,17 @@ def strip_text(keys, rects):
                     for kind, value in strip_tokens(rects) if value != " ")
 
 
+def center_hint(count, center, target):
+    """Label for _, matching what Selection.stage() will do."""
+    if count == 0:
+        return None
+    if center and (target is None or target == 0):
+        return "Back to grid"
+    if count == 1:
+        return "Center, then type the sides"
+    return "Move selected window to the middle"
+
+
 def divider_hint(count, divider, target):
     """Label for |, matching what Selection.divide() will do."""
     if count == 0:
@@ -124,7 +135,7 @@ def number_range(count):
 
 
 def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=False,
-                  repeated=False):
+                  repeated=False, center=False):
     """Shortcuts that act on the current state, as (key, label) pairs."""
     if count == 0:
         hints = [("Letter", "Add or launch an app")]
@@ -143,7 +154,11 @@ def context_hints(count, selected, divider, target, can_undo, saved=0, recalled=
             hints.append(("Tab", "Next window"))
         if count >= 2:
             hints.append(("Arrows", "Select"))
-    if (label := divider_hint(count, divider, target if selected else None)) is not None:
+    # Center stage shows its own key; otherwise | is the split on offer.
+    if center:
+        if (label := center_hint(count, center, target if selected else None)) is not None:
+            hints.append(("_", label))
+    elif (label := divider_hint(count, divider, target if selected else None)) is not None:
         hints.append(("|", label))
     if can_undo:
         hints.append(("Ctrl+Z", "Undo"))
@@ -159,6 +174,7 @@ SHORTCUTS = (
     ("Ctrl+number", "Remove a tile"),
     ("Tab", "Swap two windows, or show an app's next window"),
     ("|", "Split around the selected window, or remove the split"),
+    ("_", "Put the selected window in the middle, or back to grid"),
     ("Backspace", "Clear the selection, or remove the last tile"),
     ("Ctrl+Z", "Undo, including a forgotten layout"),
     ("Ctrl+C", "Clear every tile"),
