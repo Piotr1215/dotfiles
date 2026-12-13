@@ -29,33 +29,75 @@ from __layout_picker_apps import APPS, app_key, launch_app
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
 from __layout_picker_recall import load_layout, save_layout
+from __layout_picker_saved import SavedLayout, default_path, forget, load, name, remember
+from __layout_picker_view import (SHORTCUTS, context_hints, strip_text, strip_tokens,
+                                  window_detail)
 
 
 CSS = b"""
-.picker { background: #232630; color: #f0f1f5; border: 1px solid #495268; }
-.picker label { color: #f0f1f5; }
-.picker .preview { background: #171a22; border-radius: 9px; }
-.picker .tile { background: #2e3544; border: 1px solid #505e75; border-radius: 7px; }
-.picker .tile.last { background: #35485a; border-color: #85d0e7; }
-.picker .slot { background: #232630; border-radius: 4px; padding: 2px 6px; }
-.picker .key { font-family: monospace; font-weight: bold; color: #a4dced; }
-.picker .app-name { font-weight: bold; font-size: 1.12em; }
-.picker .muted { color: #b6becd; }
+.picker { background: #1c1f27; color: #eef0f4; border: 1px solid #3a4253; }
+.picker label { color: #eef0f4; }
+.picker .preview { background: #13161c; border: 1px solid #272d38; border-radius: 10px; }
+.picker .muted { color: #9aa3b4; }
+.picker .heading { color: #c6ccd8; font-size: 1.05em; }
 .picker .status { color: #a4dced; }
 .picker .error { color: #ffafb6; }
-.picker .app-key { background: transparent; background-image: none; box-shadow: none;
-                   text-shadow: none; border: 1px solid transparent; border-radius: 5px;
-                   padding: 3px 7px; min-height: 0; min-width: 0; }
-.picker .app-key:hover, .picker .app-key:focus { border-color: #85d0e7; }
-.picker .app-key.selected { background: #35485a; }
-.picker .app-key.closed label:not(.key) { color: #a4acbd; }
-.picker .count { color: #b6becd; font-size: 0.85em; }
+
+.picker .keycap { font-family: monospace; font-weight: bold; color: #e6f3f8;
+                  background: #2a303d; border: 1px solid #4b566c; border-bottom-width: 2px;
+                  border-radius: 5px; padding: 0 6px; min-width: 9px; }
+.picker .keycap.wide { font-family: sans-serif; font-size: 0.9em; padding: 0 6px; }
+
+.picker .tile { background: #242a35; border: 1px solid #39424f; border-radius: 9px; }
+.picker .tile.selected { background: #263646; border-color: #85d0e7;
+                         box-shadow: inset 0 0 0 1px #85d0e7; }
+.picker .tile.pending { border-style: dashed; background: #1d222b; }
+.picker .tile-primary { font-weight: bold; font-size: 1.15em; }
+.picker .tile-secondary { color: #9aa3b4; font-size: 0.92em; }
+.picker .badge { font-weight: bold; font-size: 1.3em; color: #c3cad8; background: #1a1e26;
+                 border: 1px solid #4b566c; border-radius: 7px; padding: 0 8px; min-width: 12px; }
+.picker .badge.selected { background: #85d0e7; border-color: #85d0e7; color: #10141b; }
+
+.picker button { background: transparent; background-image: none; box-shadow: none;
+                 text-shadow: none; border: 1px solid transparent; min-height: 0; min-width: 0; }
+.picker .app-card { background: #1f242e; border-color: #2f3746; border-radius: 10px;
+                    padding: 14px 10px 10px 10px; }
+.picker .app-card:hover { border-color: #85d0e7; }
+.picker .app-card .name { color: #dfe3ea; }
+.picker .count { color: #cfe9f3; background: #2c3a4c; border-radius: 9px; padding: 0 6px;
+                 font-size: 0.85em; }
+.picker .count.closed { color: #8f99ac; background: transparent; font-size: 1em; }
+.picker .app-key { border-radius: 6px; padding: 3px 6px; }
+.picker .app-key .name { font-size: 0.95em; }
+.picker .app-key:hover { border-color: #85d0e7; }
+.picker .app-key.closed .name { color: #8e97a9; }
+.picker .app-key.in-layout { background: #222936; box-shadow: inset 0 -2px 0 0 #4f93a8; }
+.picker .saved-layout { border-color: #2f3746; border-radius: 6px; padding: 3px 9px; }
+.picker .saved-layout:hover { border-color: #85d0e7; }
+
+.picker .strip-key { font-family: monospace; font-weight: bold; color: #dfe3ea;
+                     background: #262c38; border: 1px solid #4b566c; border-radius: 5px;
+                     padding: 0 6px; }
+.picker .strip-key.selected { background: #85d0e7; border-color: #85d0e7; color: #10141b; }
+.picker .strip-key.pending { border-style: dashed; color: #8e97a9; }
+.picker .strip-sep { color: #6b7488; font-weight: bold; }
+
+.picker .hint { color: #aab2c2; }
+.picker .fixed-hint { color: #dfe3ea; }
+.picker .help-panel { background: #13161c; border: 1px solid #3a4253;
+                      border-radius: 10px; padding: 18px 22px; }
+.picker entry { background: #13161c; color: #eef0f4; border: 1px solid #85d0e7;
+                border-radius: 6px; padding: 2px 8px; }
 """
 
 LAUNCH_TIMEOUT = 30
+ANIMATION_SECONDS = 0.12
+OUTLINE_MS = 450
+LAUNCH_SYMBOL = "↗"
 TILE_DIRECTIONS = {"h": (0, -1), "j": (1, 1), "k": (1, -1), "l": (0, 1)}
 ARROW_KEYS = {"left": "h", "down": "j", "up": "k", "right": "l"}
 TILE_NUMBERS = ("1", "2", "3", "4")
+SAVED_NUMBERS = tuple("123456789")
 IDLE_TIMEOUT = 600
 BUS_PATH = "/org/dotfiles/LayoutPicker"
 BUS_INTERFACE = Gio.DBusNodeInfo.new_for_xml("""
@@ -76,6 +118,18 @@ def label(text="", *classes):
     return widget
 
 
+def keycap(text):
+    return label(text, "keycap", *(("wide",) if len(text) > 1 else ()))
+
+
+def hint(key, text, *classes):
+    """A keycap followed by what the key does."""
+    box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+    box.pack_start(keycap(key), False, False, 0)
+    box.pack_start(label(text, "hint", *classes), False, False, 0)
+    return box
+
+
 def icon(key, size):
     name = APPS[key].icon or "application-x-executable"
     theme = Gtk.IconTheme.get_default()
@@ -86,13 +140,97 @@ def icon(key, size):
     return widget
 
 
+def count_text(count):
+    return str(count) if count else LAUNCH_SYMBOL
+
+
+def clear(container):
+    for child in container.get_children():
+        container.remove(child)
+
+
+def subtract(rect, hole):
+    """Parts of rect outside hole, as up to four (x, y, width, height) pieces."""
+    x, y, width, height = rect
+    hx, hy, hw, hh = hole
+    left, top = max(x, hx), max(y, hy)
+    right, bottom = min(x + width, hx + hw), min(y + height, hy + hh)
+    if left >= right or top >= bottom:
+        return [rect]
+    pieces = [(x, y, width, top - y), (x, bottom, width, y + height - bottom),
+              (x, top, left - x, bottom - top), (right, top, x + width - right, bottom - top)]
+    return [piece for piece in pieces if piece[2] > 0 and piece[3] > 0]
+
+
+def paint_accent(_widget, context):
+    context.set_source_rgb(0x85 / 255, 0xd0 / 255, 0xe7 / 255)
+    context.paint()
+    return True
+
+
+class Outline:
+    """Briefly frame a desktop window without taking focus from the picker."""
+
+    THICKNESS = 4
+
+    def __init__(self):
+        self.edges = []
+        self.source = 0
+
+    def edge(self, number):
+        while len(self.edges) <= number:
+            # Override-redirect popups never take focus. They paint the accent
+            # themselves, so no theme or compositor decides their color.
+            edge = Gtk.Window(type=Gtk.WindowType.POPUP)
+            edge.set_accept_focus(False)
+            edge.set_app_paintable(True)
+            edge.connect("draw", paint_accent)
+            self.edges.append(edge)
+        return self.edges[number]
+
+    def flash(self, rect, scale, hole=None):
+        x, y, width, height = (value // scale for value in rect)
+        thickness = min(self.THICKNESS, width, height)
+        sides = ((x, y, width, thickness), (x, y + height - thickness, width, thickness),
+                 (x, y, thickness, height), (x + width - thickness, y, thickness, height))
+        # Popups stack above the picker; skip the parts it covers.
+        pieces = [piece for side in sides for piece in (subtract(side, hole) if hole else [side])]
+        for number, (left, top, edge_width, edge_height) in enumerate(pieces):
+            edge = self.edge(number)
+            edge.set_size_request(edge_width, edge_height)
+            edge.resize(edge_width, edge_height)
+            edge.move(left, top)
+            edge.show()
+        for edge in self.edges[len(pieces):]:
+            edge.hide()
+        if self.source:
+            GLib.source_remove(self.source)
+        self.source = GLib.timeout_add(OUTLINE_MS, self.hide)
+
+    def hide(self):
+        self.source = 0
+        for edge in self.edges:
+            edge.hide()
+        return GLib.SOURCE_REMOVE
+
+    def destroy(self):
+        if self.source:
+            GLib.source_remove(self.source)
+            self.source = 0
+        for edge in self.edges:
+            edge.destroy()
+
+
 class Picker(Gtk.Window):
-    def __init__(self, area, desktop, active_xid, windows, on_close=Gtk.main_quit, recall_path=None):
+    def __init__(self, area, desktop, active_xid, windows, on_close=Gtk.main_quit, recall_path=None,
+                 saved_path=None):
         super().__init__(title="Layout Picker", decorated=False, resizable=False)
         self.area, self.desktop = area, desktop
         self.active_xid = active_xid
         self.on_close = on_close
         self.recall_path = recall_path
+        self.saved_path = saved_path
+        self.saved = load(saved_path) if saved_path is not None else []
         self.recalled = False
         self.selection = Selection()
         self.history = []
@@ -109,6 +247,14 @@ class Picker(Gtk.Window):
         self.keyboard_seat = None
         self.grab_source = 0
         self.grab_attempts = 0
+        self.tile_frames = ()
+        self.tile_rects = {}
+        self.animation = {}
+        self.animation_start = 0
+        self.animation_source = 0
+        self.placed_size = None
+        self.naming = False
+        self.outline = Outline()
         if recall_path is not None:
             recalled = load_layout(recall_path, self.live, area, windows, active_xid)
             if recalled is not None:
@@ -123,6 +269,7 @@ class Picker(Gtk.Window):
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.connect("key-press-event", self.on_key)
         self.connect("grab-broken-event", self.on_grab_broken)
+        self.connect("configure-event", self.on_configure)
         self.connect("destroy", self.on_destroy)
 
         self.realize()
@@ -134,44 +281,121 @@ class Picker(Gtk.Window):
         self.preview_size = (width, height)
         contents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
         self.add(contents)
-        self.preview = Gtk.Fixed(halign=Gtk.Align.CENTER)
-        self.preview.get_style_context().add_class("preview")
-        self.preview.set_size_request(width, height)
-        contents.pack_start(self.preview, True, True, 0)
 
-        key_row = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=3,
-                              row_spacing=3, max_children_per_line=len(APPS), valign=Gtk.Align.START)
+        # The preview stands for the screen: tiles in place, or the app grid
+        # while nothing is placed. The shortcut list overlays it.
+        frame = Gtk.Box(halign=Gtk.Align.CENTER)
+        frame.get_style_context().add_class("preview")
+        stage = Gtk.Overlay()
+        self.preview = Gtk.Fixed()
+        self.preview.set_size_request(width, height)
+        stage.add(self.preview)
+        self.help_panel = self.shortcut_panel()
+        stage.add_overlay(self.help_panel)
+        frame.pack_start(stage, True, True, 0)
+        contents.pack_start(frame, False, False, 0)
+
+        strip_row = Gtk.Box(spacing=12)
+        strip_row.set_size_request(-1, 26)
+        self.strip = Gtk.Box(spacing=5)
+        strip_row.pack_start(self.strip, False, False, 0)
+        self.status = label("", "status")
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status.set_xalign(1)
+        strip_row.pack_start(self.status, True, True, 0)
+        contents.pack_start(strip_row, False, False, 0)
+
+        # The app bar and the saved layouts share one slot, so the popup keeps
+        # its size when the first letter collapses the grid into the bar.
+        self.bar = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        key_row = Gtk.Box(spacing=2, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         for key, app in APPS.items():
             chip = Gtk.Button(can_focus=False)
             chip.get_style_context().add_class("app-key")
             chip.connect("clicked", lambda _button, app_key=key: self.select_chip(app_key))
             line = Gtk.Box(spacing=5)
-            line.pack_start(label(key, "key"), False, False, 0)
-            line.pack_start(label(app.name), False, False, 0)
-            count = label("0", "count")
+            line.pack_start(keycap(key), False, False, 0)
+            line.pack_start(label(app.name, "name"), False, False, 0)
+            count = label("", "count")
+            count.set_width_chars(1)
             line.pack_start(count, False, False, 0)
             self.window_counts[key] = count
             chip.add(line)
-            key_row.add(chip)
+            key_row.pack_start(chip, False, False, 0)
             self.chips[key] = chip
-        contents.pack_start(key_row, False, False, 0)
+        self.bar.add_named(key_row, "apps")
+        self.saved_row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.bar.add_named(self.saved_row, "layouts")
+        contents.pack_start(self.bar, False, False, 0)
 
-        self.status = label("", "status")
-        self.status.set_ellipsize(Pango.EllipsizeMode.END)
-        contents.pack_start(self.status, False, False, 0)
-        self.help = label("", "muted")
-        contents.pack_start(self.help, False, False, 0)
+        # Esc and ? never move; the hints between them follow the state.
+        self.footer = Gtk.Stack()
+        hints_row = Gtk.Box(spacing=16)
+        self.keep_hint = Gtk.Box(spacing=6)
+        hints_row.pack_start(self.keep_hint, False, False, 0)
+        self.hints = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        hints_row.pack_start(self.hints, True, True, 0)
+        hints_row.pack_end(hint("?", "All shortcuts", "fixed-hint"), False, False, 0)
+        self.footer.add_named(hints_row, "hints")
+        name_row = Gtk.Box(spacing=10)
+        name_row.pack_start(label("Name this layout", "fixed-hint"), False, False, 0)
+        self.name_entry = Gtk.Entry(max_length=40, width_chars=28)
+        name_row.pack_start(self.name_entry, False, False, 0)
+        name_row.pack_end(hint("Esc", "Cancel", "fixed-hint"), False, False, 0)
+        name_row.pack_end(hint("Enter", "Save", "fixed-hint"), False, False, 0)
+        self.footer.add_named(name_row, "name")
+        contents.pack_start(self.footer, False, False, 0)
+        # The app bar can be wider than the default preview; widen the preview
+        # to match so the edges line up, within the screen.
+        key_row.show_all()
+        bar_width = key_row.get_preferred_width()[1]
+        if width < bar_width <= available_width * 9 // 10:
+            self.preview_size = (bar_width, height)
+            self.preview.set_size_request(bar_width, height)
         self.refresh()
+
+    def shortcut_panel(self):
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        panel.get_style_context().add_class("help-panel")
+        panel.pack_start(label("Shortcuts", "heading"), False, False, 0)
+        grid = Gtk.Grid(column_spacing=14, row_spacing=7)
+        rows = (len(SHORTCUTS) + 1) // 2
+        for number, (keys, text) in enumerate(SHORTCUTS):
+            column, row = divmod(number, rows)
+            cap = keycap(keys)
+            cap.set_halign(Gtk.Align.END)
+            grid.attach(cap, column * 3, row, 1, 1)
+            description = label(text, "hint")
+            description.set_xalign(0)
+            grid.attach(description, column * 3 + 1, row, 1, 1)
+            if column == 0:
+                grid.attach(Gtk.Box(width_request=18), 2, row, 1, 1)
+        panel.pack_start(grid, False, False, 0)
+        panel.set_no_show_all(True)
+        panel.get_children()[0].show()
+        grid.show_all()
+        return panel
 
     def place_popup(self):
         self.get_child().show_all()
         _, size = self.get_child().get_preferred_size()
-        x, y, width, height = self.area
-        self.move((x + width // 2) // self.scale - size.width // 2,
-                  (y + height // 2) // self.scale - size.height // 2)
+        self.center(size.width, size.height)
         self.present()
         if self.grab_keyboard():
             self.grab_source = GLib.timeout_add(30, self.grab_keyboard)
+
+    def center(self, width, height):
+        x, y, area_width, area_height = self.area
+        self.placed_size = (width, height)
+        self.move((x + area_width // 2) // self.scale - width // 2,
+                  (y + area_height // 2) // self.scale - height // 2)
+
+    def on_configure(self, _widget, event):
+        # Hints can wrap to a second line; grow around the center, not downward.
+        if self.placed_size is not None and (event.width, event.height) != self.placed_size:
+            self.center(event.width, event.height)
+        return False
 
     def grab_keyboard(self):
         seat = self.get_display().get_default_seat()
@@ -204,32 +428,126 @@ class Picker(Gtk.Window):
                 groups.setdefault(key, []).append(window)
         return groups
 
-    def tile(self, choice, slot, last, width, height):
-        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        tile.set_size_request(width, height)
-        image = icon(choice.key, 22)
-        tile.pack_start(image, True, True, 0)
-        name = APPS[choice.key].name
-        heading = label(f"{choice.key}  {name}", "app-name")
-        tile.pack_start(heading, False, False, 0)
-        title = label(choice.window.title if choice.window else "Opening…", "muted")
-        title.set_ellipsize(Pango.EllipsizeMode.END)
-        title.set_max_width_chars(29)
-        title.set_margin_bottom(6)
-        tile.pack_start(title, False, False, 0)
+    def tile(self, choice, slot, selected, width, height):
+        """One placed window: icon, app name and the title part that tells it apart."""
+        app = APPS[choice.key]
+        if choice.window is None:
+            detail = "Opening…"
+        else:
+            detail = window_detail(app.name, app.aliases, choice.window.title)
+        tile = Gtk.Box()
         style = tile.get_style_context()
         style.add_class("tile")
-        if last:
-            style.add_class("last")
+        if selected:
+            style.add_class("selected")
+        if choice.window is None:
+            style.add_class("pending")
+        group = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        group.set_margin_start(14)
+        group.set_margin_end(14)
+        compact = height < 76 or width < 150
+        if not compact:
+            group.pack_start(icon(choice.key, 36 if height >= 120 else 24), False, False, 0)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        room = max(6, (width - (28 if compact else 76)) // 9)
+        name = label(app.name, "tile-secondary" if detail else "tile-primary")
+        name.set_xalign(0)
+        name.set_ellipsize(Pango.EllipsizeMode.END)
+        name.set_max_width_chars(room)
+        text.pack_start(name, False, False, 0)
+        if detail:
+            # The distinguishing part gets the larger type and keeps both ends
+            # when the tile is narrow: "~/dev/dotfiles" stays readable.
+            line = label(detail, "tile-primary")
+            line.set_xalign(0)
+            line.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            line.set_max_width_chars(room)
+            text.pack_start(line, False, False, 0)
+        group.pack_start(text, False, False, 0)
+        tile.pack_start(group, True, True, 0)
         numbered_tile = Gtk.Overlay()
         numbered_tile.add(tile)
-        badge = label(str(slot), "slot")
+        badge = label(str(slot), "badge", *(("selected",) if selected else ()))
         badge.set_halign(Gtk.Align.START)
         badge.set_valign(Gtk.Align.START)
-        badge.set_margin_start(7)
-        badge.set_margin_top(7)
+        badge.set_margin_start(9)
+        badge.set_margin_top(9)
         numbered_tile.add_overlay(badge)
+        numbered_tile.set_size_request(width, height)
         return numbered_tile
+
+    def app_grid(self, groups):
+        """The empty preview: every app with its key, name and open windows."""
+        width, height = self.preview_size
+        outer = Gtk.Box()
+        outer.set_size_request(width, height)
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        column.pack_start(label("Type a letter to place its window", "heading"), False, False, 0)
+        compact = height < 330
+        cards = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                            column_spacing=10, row_spacing=10, min_children_per_line=3,
+                            max_children_per_line=5 if not compact else len(APPS),
+                            halign=Gtk.Align.CENTER)
+        for key, app in APPS.items():
+            card = Gtk.Button(can_focus=False)
+            card.get_style_context().add_class("app-card")
+            card.connect("clicked", lambda _button, app_key=key: self.select_chip(app_key))
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            if not compact:
+                body.pack_start(icon(key, 40), False, False, 0)
+            line = Gtk.Box(spacing=7, halign=Gtk.Align.CENTER)
+            line.pack_start(keycap(key), False, False, 0)
+            line.pack_start(label(app.name, "name"), False, False, 0)
+            body.pack_start(line, False, False, 0)
+            overlay = Gtk.Overlay()
+            overlay.add(body)
+            open_windows = len(groups.get(key, ()))
+            count = label(count_text(open_windows), "count", *(() if open_windows else ("closed",)))
+            count.set_halign(Gtk.Align.END)
+            count.set_valign(Gtk.Align.START)
+            overlay.add_overlay(count)
+            card.add(overlay)
+            cards.add(card)
+        column.pack_start(cards, False, False, 0)
+        outer.pack_start(column, True, True, 0)
+        return outer
+
+    def saved_layouts(self):
+        clear(self.saved_row)
+        if not self.saved:
+            self.saved_row.pack_start(label("Layouts you keep show up here with a number key", "muted"),
+                                      False, False, 0)
+            return
+        for number, layout in enumerate(self.saved, 1):
+            button = Gtk.Button(can_focus=False)
+            button.get_style_context().add_class("saved-layout")
+            button.connect("clicked", lambda _button, index=number - 1: self.open_saved(index))
+            line = Gtk.Box(spacing=7)
+            line.pack_start(keycap(str(number)), False, False, 0)
+            if layout.name:
+                line.pack_start(label(layout.name, "fixed-hint"), False, False, 0)
+            rects = frames(self.area, [None] * len(layout.keys), layout.divider)
+            line.pack_start(label(strip_text(layout.keys, rects), "muted"), False, False, 0)
+            button.add(line)
+            self.saved_row.pack_start(button, False, False, 0)
+
+    def layout_strip(self, highlighted):
+        """Keys in placement order: [a] │ [l] [d] is a left column and a stacked right one."""
+        clear(self.strip)
+        choices = self.selection.choices
+        for kind, value in strip_tokens(self.tile_frames):
+            if kind == "sep":
+                if value != " ":
+                    self.strip.pack_start(label(value, "strip-sep"), False, False, 0)
+                continue
+            classes = ["strip-key"]
+            if value == highlighted:
+                classes.append("selected")
+            if choices[value].window is None:
+                classes.append("pending")
+            self.strip.pack_start(label(choices[value].key, *classes), False, False, 0)
+        self.strip.show_all()
 
     def message(self, message, error=False):
         style = self.status.get_style_context()
@@ -239,13 +557,14 @@ class Picker(Gtk.Window):
     def refresh(self):
         choices = self.selection.choices
         count = len(choices)
-        for child in self.preview.get_children():
-            self.preview.remove(child)
+        clear(self.preview)
         width, height = self.preview_size
         geometry = ()
         self.tile_frames = ()
         fit_error = None
         highlighted = self.selection.highlighted_index()
+        groups = self.groups()
+        moves = {}
         if count:
             try:
                 geometry = frames(self.area, [choice.window for choice in choices], self.selection.divider)
@@ -259,26 +578,34 @@ class Picker(Gtk.Window):
                 left, top = (rx - x) * width // area_width, (ry - y) * height // area_height
                 right = (rx + rw - x) * width // area_width
                 bottom = (ry + rh - y) * height // area_height
-                tile = self.tile(choice, slots[index], index == highlighted,
-                                 max(1, right - left - 6), max(1, bottom - top - 6))
-                self.preview.put(tile, left + 3, top + 3)
+                target = (left + 4, top + 4, max(1, right - left - 8), max(1, bottom - top - 8))
+                tile = self.tile(choice, slots[index], index == highlighted, *target[2:])
+                identity = choice.window.xid if choice.window else ("pending", choice.key, index)
+                start = self.tile_rects.get(identity, target)
+                tile.set_size_request(*start[2:])
+                self.preview.put(tile, *start[:2])
+                moves[identity] = (tile, start, target)
+            self.bar.set_visible_child_name("apps")
         else:
-            hint = label("Type app letters to arrange windows", "muted")
-            hint.set_size_request(width, height)
-            self.preview.put(hint, 0, 0)
+            self.preview.put(self.app_grid(groups), 0, 0)
+            self.saved_layouts()
+            # A stack only switches to a page that is already shown.
+            self.saved_row.show_all()
+            self.bar.set_visible_child_name("layouts")
         self.preview.show_all()
+        self.animate(moves)
+        self.layout_strip(highlighted)
 
-        groups = self.groups()
         selected = {choice.key for choice in choices}
         for key, chip in self.chips.items():
-            self.window_counts[key].set_text(str(len(groups.get(key, ()))))
+            open_windows = len(groups.get(key, ()))
+            self.window_counts[key].set_text(count_text(open_windows))
+            (self.window_counts[key].get_style_context().remove_class if open_windows
+             else self.window_counts[key].get_style_context().add_class)("closed")
             style = chip.get_style_context()
-            (style.add_class if key in selected else style.remove_class)("selected")
-            (style.remove_class if key in groups else style.add_class)("closed")
-        self.help.set_text(
-            "Arrows / Ctrl+HJKL selects   ·   Number swaps   ·   | divides   ·   Tab swaps   ·   Enter / Esc keeps\n"
-            "Shift+letter replaces   ·   Ctrl+Z undoes   ·   Ctrl+C clears   ·   Ctrl+number removes a tile"
-        )
+            (style.add_class if key in selected else style.remove_class)("in-layout")
+            (style.remove_class if open_windows else style.add_class)("closed")
+        self.update_hints()
         try:
             if count == 0:
                 self.apply_preview([])
@@ -291,13 +618,60 @@ class Picker(Gtk.Window):
             else:
                 windows = [choice.window for choice in choices]
                 self.apply_preview([(window.xid, *rect) for window, rect in zip(windows, geometry)])
-                if self.selection.target is None:
-                    self.message("")
-                else:
-                    key = choices[self.selection.target].key
-                    self.message(f"{APPS[key].name} selected   ·   Number swaps   ·   | moves left")
+                self.message("")
         except (ValueError, RuntimeError) as error:
             self.message(str(error), error=True)
+
+    def update_hints(self):
+        choices = self.selection.choices
+        keys = [choice.key for choice in choices]
+        clear(self.keep_hint)
+        self.keep_hint.pack_start(hint("Esc", "Keep layout" if choices else "Close", "fixed-hint"),
+                                  False, False, 0)
+        clear(self.hints)
+        for key, text in context_hints(len(choices), self.selection.target is not None,
+                                       self.selection.divider, self.selection.target,
+                                       bool(self.history), len(self.saved), self.recalled,
+                                       len(set(keys)) < len(keys)):
+            self.hints.pack_start(hint(key, text), False, False, 0)
+        self.keep_hint.show_all()
+        self.hints.show_all()
+
+    def animate(self, moves):
+        """Ease tiles from where they are shown to their new frames; keys never wait."""
+        self.animation = moves
+        self.animation_start = time.monotonic()
+        self.tile_rects = {identity: start for identity, (_, start, _) in moves.items()}
+        if any(start != target for _, start, target in moves.values()):
+            if not self.animation_source:
+                self.animation_source = GLib.timeout_add(15, self.animation_step)
+        else:
+            self.stop_animation()
+
+    def animation_step(self):
+        progress = min(1.0, (time.monotonic() - self.animation_start) / ANIMATION_SECONDS)
+        eased = 1 - (1 - progress) ** 3
+        for identity, (tile, start, target) in self.animation.items():
+            rect = tuple(round(begin + (end - begin) * eased) for begin, end in zip(start, target))
+            tile.set_size_request(*rect[2:])
+            self.preview.move(tile, *rect[:2])
+            self.tile_rects[identity] = rect
+        if progress < 1:
+            return GLib.SOURCE_CONTINUE
+        self.animation_source = 0
+        return GLib.SOURCE_REMOVE
+
+    def stop_animation(self):
+        if self.animation_source:
+            GLib.source_remove(self.animation_source)
+            self.animation_source = 0
+
+    def flash_selected(self):
+        index = self.selection.highlighted_index()
+        if index is not None and self.selection.choices[index].window is not None and self.tile_frames:
+            extents = self.get_window().get_frame_extents()
+            self.outline.flash(self.tile_frames[index], self.scale,
+                               (extents.x, extents.y, extents.width, extents.height))
 
     def apply_preview(self, placements):
         if placements != self.last_placements:
@@ -317,6 +691,7 @@ class Picker(Gtk.Window):
         before = self.selection.checkpoint()
         self.select(key)
         self.remember(before)
+        self.update_hints()
 
     def wait_for_app(self, key):
         launch_app(key)
@@ -362,6 +737,68 @@ class Picker(Gtk.Window):
         if choice.window is None:
             self.message(f"Opening {APPS[key].name}…")
 
+    def open_saved(self, index):
+        """Place a saved layout, launching windows its keys still lack."""
+        if not 0 <= index < len(self.saved):
+            return False
+        layout = self.saved[index]
+        before = self.selection.checkpoint()
+        self.selection = Selection.from_keys(layout.keys, layout.divider, self.groups())
+        self.recalled = False
+        failed = []
+        for choice in list(self.selection.choices):
+            if choice.window is None and choice.key not in failed:
+                try:
+                    launch_app(choice.key)
+                except RuntimeError as error:
+                    failed.append(choice.key)
+                    self.message(str(error), error=True)
+        for number in reversed(range(len(self.selection.choices))):
+            if self.selection.choices[number].key in failed:
+                self.selection.remove(number)
+        self.remember(before)
+        self.sync_launches()
+        self.refresh()
+        if failed:
+            self.message(f"Could not open {', '.join(APPS[key].name for key in failed)}", error=True)
+        return True
+
+    def forget_saved(self, index):
+        if not 0 <= index < len(self.saved) or self.saved_path is None:
+            return False
+        self.saved = forget(self.saved_path, index)
+        self.refresh()
+        return True
+
+    def start_naming(self):
+        choices = self.selection.choices
+        if not choices or any(choice.window is None for choice in choices):
+            self.message("Place every window before naming the layout", error=True)
+            return
+        if self.saved_path is None:
+            return
+        self.naming = True
+        self.name_entry.set_text("")
+        self.footer.set_visible_child_name("name")
+        self.name_entry.grab_focus()
+
+    def stop_naming(self, title=None):
+        self.naming = False
+        self.footer.set_visible_child_name("hints")
+        self.set_focus(None)
+        if title:
+            self.saved = name(self.saved_path, self.current_layout(), title)
+            self.message(f"Saved as {' '.join(title.split())}")
+
+    def current_layout(self):
+        choices = self.selection.choices
+        divider = self.selection.divider
+        return SavedLayout("".join(choice.key for choice in choices),
+                           divider if divider is not None and 0 < divider < len(choices) else None)
+
+    def show_help(self, visible):
+        self.help_panel.set_visible(visible)
+
     def poll_launches(self):
         expired = []
         try:
@@ -399,6 +836,9 @@ class Picker(Gtk.Window):
         return GLib.SOURCE_CONTINUE
 
     def on_control(self, key):
+        if key == "s":
+            self.start_naming()
+            return True
         if key == "z":
             if not self.history:
                 return True
@@ -443,13 +883,32 @@ class Picker(Gtk.Window):
             return False
         key = (Gdk.keyval_name(event.keyval) or "").lower()
         control = event.state & Gdk.ModifierType.CONTROL_MASK
+        if self.naming:
+            if key == "escape":
+                self.stop_naming()
+                return True
+            if key in ("return", "kp_enter"):
+                self.stop_naming(self.name_entry.get_text())
+                return True
+            return False
+        if key == "question":
+            self.show_help(not self.help_panel.get_visible())
+            return True
+        if self.help_panel.get_visible():
+            self.show_help(False)
+            if key == "escape":
+                return True
         direction_key = ARROW_KEYS.get(key, key if control else None)
         if direction_key in TILE_DIRECTIONS:
             self.recalled = False
             if self.selection.move_target(self.tile_frames, *TILE_DIRECTIONS[direction_key]):
                 self.refresh()
+                self.flash_selected()
             return True
         number = key.removeprefix("kp_")
+        if number in SAVED_NUMBERS and not self.selection.choices:
+            index = int(number) - 1
+            return self.forget_saved(index) if control else self.open_saved(index)
         if number in TILE_NUMBERS:
             key = number
         if control:
@@ -491,6 +950,7 @@ class Picker(Gtk.Window):
         self.keep_after_launch = False
         self.recalled = False
         self.remember(before)
+        self.update_hints()
         return True
 
     def on_destroy(self, _widget):
@@ -498,6 +958,8 @@ class Picker(Gtk.Window):
             GLib.source_remove(self.poll_source)
         if self.grab_source:
             GLib.source_remove(self.grab_source)
+        self.stop_animation()
+        self.outline.destroy()
         if self.keyboard_seat is not None:
             self.keyboard_seat.ungrab()
             self.keyboard_seat = None
@@ -512,6 +974,9 @@ class Picker(Gtk.Window):
             self.live.finish(keep=self.kept, focus=focus, timestamp=self.keep_time)
             if self.kept and self.recall_path is not None:
                 save_layout(self.recall_path, self.live, self.selection, self.last_placements)
+            if (self.kept and self.saved_path is not None and self.selection.choices
+                    and all(choice.window is not None for choice in self.selection.choices)):
+                remember(self.saved_path, self.current_layout())
         except RuntimeError as error:
             print(str(error), file=sys.stderr)
         finally:
@@ -564,7 +1029,8 @@ class PickerSession:
         context = (os.environ.get("DISPLAY", ""), desktop, area)
         tag = hashlib.sha256(repr(context).encode()).hexdigest()[:16]
         recall_path = Path(GLib.get_user_runtime_dir()) / f"dotfiles-layout-picker-{tag}.json"
-        self.picker = Picker(area, desktop, active_xid, windows, on_close=self.on_close, recall_path=recall_path)
+        self.picker = Picker(area, desktop, active_xid, windows, on_close=self.on_close, recall_path=recall_path,
+                             saved_path=default_path())
         if self.expiry:
             GLib.source_remove(self.expiry)
             self.expiry = 0

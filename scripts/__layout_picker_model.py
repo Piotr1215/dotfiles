@@ -86,6 +86,17 @@ class Selection:
         self.divider = None
         self.target = None
 
+    @classmethod
+    def from_keys(cls, keys, divider, window_groups):
+        """Build a layout from app keys; keys past the open windows wait for a launch."""
+        selection = cls()
+        for key in keys:
+            window = selection.next_window(window_groups.get(key, ()))
+            selection.choices.append(Choice(key, window))
+        if divider is not None and 0 < divider < len(selection.choices):
+            selection.divider = divider
+        return selection
+
     def checkpoint(self):
         return tuple(replace(choice) for choice in self.choices), self.divider, self.target
 
