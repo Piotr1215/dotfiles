@@ -6,7 +6,6 @@ ensure=false
 repair=false
 status=false
 sync=false
-sync_mode=false
 sync_client=""
 manual_zoom=false
 upgrade_legacy=false
@@ -22,7 +21,7 @@ case "${1:-}" in
     printf 'usage: %s --ensure-session session-name\n' "${0##*/}" >&2
     exit 2
   fi
-  [[ "$session_name" =~ (_[0-9a-f]{4}$|^side-b-[0-9a-f]{12}$) ]] && exit 0
+  [[ "$session_name" =~ _[0-9a-f]{4}$ ]] && exit 0
   target_pane="$(tmux display-message -p -t "$session_name" '#{pane_id}' 2>/dev/null || true)"
   [ -n "$target_pane" ] || exit 0
   ensure=true
@@ -69,19 +68,7 @@ case "${1:-}" in
   [ -n "$target_pane" ] || exit 0
   sync=true
   ;;
---sync-mode)
-  mode_file="${TMUX_READING_MARGIN_TIMEOFF_FILE:-${TIMEOFF_MODE_FILE:-/tmp/timeoff_mode}}"
-  if [[ ! -f "$mode_file" || ! -r "$mode_file" ]]; then
-    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-    "$script_dir/__play_track.sh" __conceal
-  fi
-  while IFS= read -r window_id; do
-    "$0" --sync-mode-window "$window_id"
-  done < <(tmux list-windows -a -F '#{window_id} #{@reading_margin_pane}' 2>/dev/null \
-    | awk 'NF == 2 && !seen[$1]++ {print $1}')
-  exit 0
-  ;;
---sync-window|--sync-mode-window)
+--sync-window)
   window_id="${2:-}"
   if [[ -z "$window_id" ]]; then
     printf 'usage: %s --sync-window window-id\n' "${0##*/}" >&2
@@ -90,7 +77,6 @@ case "${1:-}" in
   window_id="$(tmux display-message -p -t "$window_id" '#{window_id}' 2>/dev/null || true)"
   [ -n "$window_id" ] || exit 0
   sync=true
-  if [[ "$1" == --sync-mode-window ]]; then sync_mode=true; fi
   ;;
 --toggle-zoom)
   target_pane="${2:-${TMUX_PANE:-}}"
@@ -338,92 +324,6 @@ if $status; then
   exit 0
 fi
 
-# Read runtime mode only when creating or replacing margin content.
-read_margin_mode() {
-  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-  timeoff_file="${TMUX_READING_MARGIN_TIMEOFF_FILE:-${TIMEOFF_MODE_FILE:-/tmp/timeoff_mode}}"
-  margin_mode=work
-  if [[ -f "$timeoff_file" && -r "$timeoff_file" ]]; then
-    margin_mode=home
-  fi
-}
-
-# The home picker and work view occupy the same pane.
-margin_command() {
-  local session_name
-  if [[ "$margin_mode" == home ]]; then
-    printf '%s\n' "${TMUX_READING_MARGIN_WEEKEND_COMMAND:-exec env SIDE_B_READING_MARGIN=1 \"$script_dir/__play_track.sh\" --run --stay}"
-  else
-    session_name="$(tmux display-message -p -t "$window_id" '#{session_name}')"
-    if [[ -n "${TMUX_READING_MARGIN_WORK_COMMAND:-}" ]]; then
-      printf '%s\n' "$TMUX_READING_MARGIN_WORK_COMMAND"
-    else
-      printf 'exec %q %q %q\n' "$script_dir/__tmux_reading_margin_work.sh" "$session_name" "$window_id"
-    fi
-  fi
-}
-
-# Keep CAVA alongside home music. It watches both the mode and its owner pane.
-start_margin_visualizer() {
-  local visualizer_pane
-  if [[ "$margin_mode" != home ]] || ! command -v "${TMUX_READING_MARGIN_VISUALIZER-cava}" >/dev/null 2>&1; then
-    return 0
-  fi
-  visualizer_pane="$(tmux show-options -wqv -t "$window_id" @reading_margin_visualizer_pane)"
-  if [[ -n "$visualizer_pane" ]] &&
-    [[ "$(tmux display-message -p -t "$visualizer_pane" '#{window_id}' 2>/dev/null)" == "$window_id" ]]; then
-    return 0
-  fi
-  visualizer_pane="$(
-    tmux split-window -vd -l 35% -t "$margin_pane" -e "TMUX_READING_MARGIN_TIMEOFF_FILE=$timeoff_file" -P -F '#{pane_id}' \
-      "exec \"$script_dir/__tmux_reading_margin_visualizer.sh\" \"$margin_pane\""
-  )"
-  tmux set-option -w -t "$window_id" @reading_margin_visualizer_pane "$visualizer_pane"
-  tmux select-pane -T 'cava  f/b colors  ↑↓ sensitivity  ←→ bars  q quit' -t "$visualizer_pane"
-}
-
-# End only the owned visualizer, then confirm tmux removed its pane.
-stop_margin_visualizer() {
-  local pane window command pid
-  pane="$(tmux show-options -wqv -t "$window_id" @reading_margin_visualizer_pane)"
-  [[ -n "$pane" ]] || return 0
-  window="$(tmux display-message -p -t "$pane" '#{window_id}' 2>/dev/null || true)"
-  [[ "$window" == "$window_id" ]] || return 0
-  command="$(tmux display-message -p -t "$pane" '#{pane_start_command}' 2>/dev/null || true)"
-  [[ "$command" == *__tmux_reading_margin_visualizer.sh* ]] || return 0
-  pid="$(tmux display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)"
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
-  kill -TERM "$pid" 2>/dev/null || true
-  for _ in {1..20}; do
-    [[ "$(tmux display-message -p -t "$pane" '#{pane_id}' 2>/dev/null || true)" != "$pane" ]] && break
-    sleep 0.015
-  done
-  tmux set-option -wu -t "$window_id" @reading_margin_visualizer_pane
-}
-
-if $sync_mode; then
-  $margin_exists || exit 0
-  read_margin_mode
-  if [[ "$margin_mode" == work ]]; then "$script_dir/__play_track.sh" __conceal; fi
-  existing_mode="$(tmux show-options -wqv -t "$window_id" @reading_margin_mode)"
-  if [[ -z "$existing_mode" ]]; then
-    # Recognise margins opened before we recorded their mode.
-    case "$(tmux display-message -p -t "$margin_pane" '#{pane_start_command}')" in
-      *__play_track.sh*) existing_mode=home ;;
-      *__tmux_reading_margin_work.sh*) existing_mode=work ;;
-      *) exit 0 ;;
-    esac
-  fi
-  if [[ "$existing_mode" != "$margin_mode" ]]; then
-    if [[ "$margin_mode" == work ]]; then stop_margin_visualizer; fi
-    tmux respawn-pane -k -t "$margin_pane" "$(margin_command)"
-    tmux clear-history -t "$margin_pane"
-    tmux set-option -w -t "$window_id" @reading_margin_mode "$margin_mode"
-    start_margin_visualizer
-  fi
-  exit 0
-fi
-
 if $sync; then
   sync_display_state "$(display_state)"
   exit 0
@@ -469,16 +369,47 @@ if $ensure && [[ "$(tmux show-options -gqv @reading_margin_default)" != on ]]; t
   set_visible off
   exit 0
 fi
-read_margin_mode
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+timeoff_file="${TMUX_READING_MARGIN_TIMEOFF_FILE:-/tmp/timeoff_mode}"
+show_visualizer=false
+if [ -f "$timeoff_file" ]; then
+  margin_command="${TMUX_READING_MARGIN_WEEKEND_COMMAND:-exec \"$script_dir/__play_track.sh\" --run --stay}"
+  # A spectrum under the picker whenever the visualizer is installed. An empty
+  # TMUX_READING_MARGIN_VISUALIZER turns it off.
+  command -v "${TMUX_READING_MARGIN_VISUALIZER-cava}" >/dev/null 2>&1 && show_visualizer=true
+  input_flag=-e
+else
+  session_name="$(tmux display-message -p -t "$target_pane" '#{session_name}')"
+  margin_command="${TMUX_READING_MARGIN_WORK_COMMAND:-exec \"$script_dir/__tmux_reading_margin_work.sh\" \"$session_name\" \"$window_id\"}"
+  # Input ENABLED, changed from -d on 2026-08-31. The work margin runs viddy,
+  # which scrolls with j/k/G and handles the mouse, and the cockpit under the
+  # Focus block can outgrow the pane. Under -d tmux dropped every keystroke
+  # before viddy saw it, so the pane looked frozen and the only diagnosis
+  # available was "viddy cannot scroll", which is false.
+  # This does not leak stray keys: input reaches a pane only while it is the
+  # active one, and the toggle re-selects the content pane on the next line.
+  input_flag=-e
+fi
 margin_width="$(margin_width_for "$(tmux display-message -p -t "$window_id" '#{window_width}')")"
 margin_pane="$(
-  tmux split-window -bdfl "$margin_width" -h -t "$target_pane" -e "TMUX_READING_MARGIN_TIMEOFF_FILE=$timeoff_file" -P -F '#{pane_id}' "$(margin_command)"
+  tmux split-window -bdfl "$margin_width" -h -t "$target_pane" -P -F '#{pane_id}' "$margin_command"
 )"
 tmux set-option -w -t "$window_id" @reading_margin_pane "$margin_pane"
-tmux set-option -w -t "$window_id" @reading_margin_mode "$margin_mode"
 margin_exists=true
 set_visible on
-tmux select-pane -e -T ' ' -t "$margin_pane"
-start_margin_visualizer
+tmux select-pane "$input_flag" -T ' ' -t "$margin_pane"
+tmux set-option -wu -t "$window_id" @reading_margin_visualizer_pane 2>/dev/null || true
+if $show_visualizer; then
+  # The visualizer watches the margin pane and ends itself once it is gone, so
+  # the toggle, the picker's Esc and a closed margin all take it along.
+  visualizer_pane="$(
+    tmux split-window -vd -l 35% -t "$margin_pane" -P -F '#{pane_id}' \
+      "exec \"$script_dir/__tmux_reading_margin_visualizer.sh\" \"$margin_pane\""
+  )"
+  tmux set-option -w -t "$window_id" @reading_margin_visualizer_pane "$visualizer_pane"
+  # Input stays on for cava's own keys: f and b cycle colors, arrows tune the
+  # bars. Keys reach it only while it is the active pane.
+  tmux select-pane -T 'cava  f/b colors  ↑↓ sensitivity  ←→ bars  q quit' -t "$visualizer_pane"
+fi
 tmux select-pane -t "$target_pane"
 sync_display_state "$(display_state)"

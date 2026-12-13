@@ -171,7 +171,7 @@ def conceal_legacy(state_dir, socket_dir):
 
 # Share the discovery index across the picker and the mpv listening hook.
 def record_listen(track):
-    from __side_b import atomic_json, music_state_dir
+    from __side_b_library import atomic_json, music_state_dir
 
     history = music_state_dir() / "history.json"
     history.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

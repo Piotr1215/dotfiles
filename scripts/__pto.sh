@@ -87,7 +87,6 @@ else
 fi
 
 # Refresh tmux status bar
-"$HOME/dev/dotfiles/scripts/__tmux_toggle_reading_margin.sh" --sync-mode 2>/dev/null || true
 __tmux_active_task.sh --update 2>/dev/null || true
 tmux refresh-client -S 2>/dev/null || true
 
