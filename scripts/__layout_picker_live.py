@@ -62,13 +62,15 @@ class LiveLayout:
             and (workspace is None or window.is_sticky() or window.get_workspace() == workspace)
         }
 
-    def visible_layout(self, xids):
+    def visible_layout(self, xids, *, require_all=True):
         available = self._windows()
         states = {}
         for xid in xids:
             window = available.get(xid)
             if window is None or window.is_minimized() or window.is_above() or window.is_pinned():
-                return {}
+                if require_all:
+                    return {}
+                continue
             states[xid] = (window.get_pid(), self._save(window))
         return states
 

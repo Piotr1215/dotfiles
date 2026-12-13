@@ -950,7 +950,8 @@ already_open = sys.argv[1] == "yes"
 windows = [terminal, browser] + ([extra] if already_open else [])
 screen = {}
 live.update.side_effect = lambda positions: screen.update({xid: tuple(rect) for xid, *rect in positions})
-live.visible_layout = lambda xids: {xid: (100 + xid, SimpleNamespace(geometry=screen[xid])) for xid in xids}
+live.visible_layout = lambda xids, **_: {
+    xid: (100 + xid, SimpleNamespace(geometry=screen[xid])) for xid in xids if xid in screen}
 
 def check(path):
     picker = make(windows, recall_path=path, on_close=lambda: None)
@@ -976,6 +977,39 @@ with tempfile.TemporaryDirectory() as folder:
     run(lambda: check(Path(folder) / "recall.json"))
 """
     run_gtk(script, terminal_open)
+
+
+@pytest.mark.parametrize("split", ["below", "left"])
+def test_fresh_picker_extends_a_pair_already_tiled_on_screen(split):
+    script = PICKER_HARNESS + r"""
+area = (0, 0, 1200, 900)
+browser = Window(1, "Chrome", "Inbox")
+calc = Window(2, "LibreOffice Calc", "Budget", wm_class="libreoffice-calc")
+terminal = Window(3, "Alacritty", "dotfiles")
+overlay = Window(4, "Zoom", "Meeting")
+existing = {1: (0, 0, 600, 900), 2: (600, 0, 600, 900),
+            3: (200, 200, 500, 300), 4: (650, 200, 300, 240)}
+live.visible_layout = lambda xids, **_: {
+    xid: (100 + xid, SimpleNamespace(geometry=existing[xid])) for xid in xids}
+
+def check(path):
+    picker = make([overlay, calc, browser, terminal], area=area, recall_path=path)
+    assert [choice.window.xid for choice in picker.selection.choices] == [1, 2]
+    live.update.assert_not_called()
+    if sys.argv[1] == "left":
+        assert press(picker, "Right") and press(picker, "bar") and press(picker, "a")
+        expected = [(2, 0, 0, 400, 900), (1, 400, 0, 800, 450), (3, 400, 450, 800, 450)]
+    else:
+        assert press(picker, "a")
+        expected = [(1, 0, 0, 600, 450), (2, 600, 0, 600, 450), (3, 0, 450, 1200, 450)]
+    assert live.update.call_args.args[0] == expected
+    ui.launch_app.assert_not_called()
+    picker.destroy()
+
+with tempfile.TemporaryDirectory() as folder:
+    run(lambda: check(Path(folder) / "never-kept.json"))
+"""
+    run_gtk(script, split)
 
 
 def test_a_window_closing_while_another_launches_keeps_counts_and_recents_true():
@@ -1079,7 +1113,8 @@ screen = {}
 def update(placements):
     screen.update({xid: tuple(rect) for xid, *rect in placements})
 live.update.side_effect = update
-live.visible_layout = lambda xids: {xid: (100 + xid, SimpleNamespace(geometry=screen[xid])) for xid in xids}
+live.visible_layout = lambda xids, **_: {
+    xid: (100 + xid, SimpleNamespace(geometry=screen[xid])) for xid in xids if xid in screen}
 
 def keep_after_split(close_key, recalled=False):
     picker = make(windows, area=area, saved_path=saved_path, recall_path=recall_path,

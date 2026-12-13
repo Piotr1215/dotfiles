@@ -31,7 +31,7 @@ from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Pango
 from __layout_picker_apps import APPS, ApplicationKeys, app_definition, desktop_app, launch_app, window_app_key
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
-from __layout_picker_recall import load_layout, save_layout
+from __layout_picker_recall import detect_tiled_layout, load_layout, save_layout
 from __layout_picker_saved import SavedLayout, default_path, forget, load, name, put_back, remember
 from __layout_picker_view import (SHORTCUTS, context_hints, distinct_details, every_hint_set,
                                   strip_text,
@@ -415,6 +415,8 @@ class Picker(Gtk.Window):
         self.watch_handlers = self.live.watch(self.on_windows_changed)
         if recall_path is not None:
             recalled = load_layout(recall_path, self.live, area, windows, active_xid)
+            if recalled is None:
+                recalled = detect_tiled_layout(self.live, area, windows, active_xid)
             if recalled is not None:
                 self.selection, self.last_placements = recalled
                 self.placed = copied(self.selection)
