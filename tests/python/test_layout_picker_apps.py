@@ -18,6 +18,7 @@ def window(app, wm_class):
 @pytest.mark.parametrize(("key", "name"), [
     ("a", "Alacritty"), ("c", "Chrome"), ("l", "LibreWolf"), ("d", "Codex"),
     ("s", "Slack"), ("z", "Zoom"), ("p", "1Password"), ("b", "Bitwarden"), ("r", "Reply Desk"),
+    ("x", "Claude"),
 ])
 def test_requested_letters_are_assigned(key, name):
     assert apps.APPS[key].name == name
@@ -34,6 +35,7 @@ def test_requested_letters_are_assigned(key, name):
     (window("1Password", "com.onepassword.OnePassword"), "p"),
     (window("Bitwarden", "Bitwarden"), "b"),
     (window("reply-desk", "reply-desk"), "r"),
+    (window("com.anthropic.Claude", "com.anthropic.Claude"), "x"),
 ])
 def test_window_identity_uses_class_and_app_without_codex_chatgpt_collision(item, expected):
     assert apps.app_key(item) == expected

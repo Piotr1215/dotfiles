@@ -368,7 +368,7 @@ def check():
         time.sleep(0.005)
     cards = picker.cards.get_children()
     labels = list(names(picker.cards))
-    assert len(cards) == len(labels) == (10 if sys.argv[1] == "yes" else 9)
+    assert len(cards) == len(labels) == (11 if sys.argv[1] == "yes" else 10)
     assert {label.get_text() for label in labels} >= {"Alacritty", "Chrome", "LibreWolf", "Reply Desk"}
     assert all(not label.get_layout().is_ellipsized() for label in labels), [
         (label.get_text(), label.get_allocated_width()) for label in labels
@@ -396,7 +396,7 @@ def check():
     preferred = picker.get_preferred_size()[1]
     assert preferred.width <= area[2] - 2 * ui.SCREEN_MARGIN
     assert preferred.height <= area[3] - 2 * ui.SCREEN_MARGIN
-    assert len(picker.cards.get_children()) == 39
+    assert len(picker.cards.get_children()) == 40
     key = next(key for key, letter in picker.app_keys.letters.items() if letter is None)
     index = tuple(picker.app_keys.letters).index(key)
     picker.cards.get_children()[index].get_child().clicked()

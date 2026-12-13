@@ -38,6 +38,8 @@ APPS = {
     "b": App("Bitwarden", "bitwarden.desktop", ("bitwarden",), "bitwarden"),
     "r": App("Reply Desk", None, ("reply-desk",), "mail-reply-sender",
              ("~/.claude/scripts/__reply_desk.py",)),
+    "x": App("Claude", "com.anthropic.Claude.desktop", ("com.anthropic.claude",), "claude-desktop",
+             ("claude-desktop",)),
 }
 
 
