@@ -234,8 +234,15 @@ def test_flow():
 
     # Ctrl+number on an empty picker forgets a saved layout.
     assert press("c", control) and picker.saved_row.get_visible() and not picker.key_row.get_visible()
+    kept = load(saved_path)
     assert press("1", control) and load(saved_path) == []
     assert "Layouts you keep" in " ".join(texts(picker.saved_row))
+    # A press too many is undone like any edit: Ctrl+Z puts the layout back.
+    assert "Ctrl+Z brings it back" in picker.status.get_text()
+    assert "Undo" in hints()
+    assert press("z", control) and load(saved_path) == kept and picker.saved == kept
+    assert "Layouts you keep" not in " ".join(texts(picker.saved_row))
+    assert press("1", control) and load(saved_path) == []
 
     # a | l d reads as Alacritty left, LibreWolf over Codex right.
     assert press("a") and press("bar") and press("l") and press("d")

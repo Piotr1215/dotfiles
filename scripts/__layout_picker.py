@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from __layout_picker_apps import APPS, app_key, desktop_app, launch_app
 from __layout_picker_live import LiveLayout
 from __layout_picker_model import Selection, frames
 from __layout_picker_recall import load_layout, save_layout
-from __layout_picker_saved import SavedLayout, default_path, forget, load, name, remember
+from __layout_picker_saved import SavedLayout, default_path, forget, load, name, put_back, remember
 from __layout_picker_view import (SHORTCUTS, context_hints, distinct_details, strip_text,
                                   strip_tokens, window_detail)
 from __layout_picker_x11 import tile_xid
@@ -263,6 +264,13 @@ def server_time(gdk_window):
         return GdkX11.x11_get_server_time(gdk_window)
     except (TypeError, AttributeError):
         return 0
+
+
+@dataclass(frozen=True)
+class Forgotten:
+    """An undo step that puts a forgotten saved layout back in its place."""
+    index: int
+    layout: SavedLayout
 
 
 def copied(selection):
@@ -1064,8 +1072,14 @@ class Picker(Gtk.Window):
     def forget_saved(self, index):
         if not 0 <= index < len(self.saved) or self.saved_path is None:
             return False
+        layout = self.saved[index]
         self.saved = forget(self.saved_path, index)
+        # Ctrl+number also removes tiles, so a press too many lands here:
+        # forgetting is an undo step like any other edit.
+        self.history.append(Forgotten(index, layout))
         self.refresh()
+        what = layout.name or ", ".join(APPS[key].name for key in layout.keys)
+        self.message(f"Forgot {what}. Ctrl+Z brings it back")
         return True
 
     def start_naming(self):
@@ -1220,7 +1234,11 @@ class Picker(Gtk.Window):
                 return True
             current = self.selection.checkpoint()
             while self.history:
-                self.selection.restore(self.history.pop())
+                step = self.history.pop()
+                if isinstance(step, Forgotten):
+                    self.saved = put_back(self.saved_path, step.index, step.layout)
+                    break
+                self.selection.restore(step)
                 # History can hold a window that has closed since; a step that
                 # changes nothing once it is gone is skipped.
                 self.selection.sync_windows(self.windows, self.groups())

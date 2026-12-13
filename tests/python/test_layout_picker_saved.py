@@ -10,6 +10,7 @@ from __layout_picker_saved import (
     forget,
     load,
     name,
+    put_back,
     remember,
 )
 
@@ -61,6 +62,20 @@ def test_forget_removes_by_position(tmp_path):
     remember(path, SavedLayout("al"))
     assert forget(path, 5) == load(path)
     assert forget(path, 0) == [SavedLayout("ac")]
+
+
+def test_put_back_restores_the_old_place_once(tmp_path):
+    path = tmp_path / "layouts.json"
+    for keys in ("as", "ac", "al"):
+        remember(path, SavedLayout(keys))
+    name(path, SavedLayout("ald", 1), "Deep work")
+    kept = load(path)
+    forget(path, 2)
+    assert put_back(path, 2, kept[2]) == kept
+    # A shape saved again meanwhile is not doubled.
+    assert put_back(path, 0, kept[2]) == kept
+    forget(path, 0)
+    assert put_back(path, 0, kept[0]) == kept
 
 
 def test_store_lives_under_xdg_state(monkeypatch, tmp_path):

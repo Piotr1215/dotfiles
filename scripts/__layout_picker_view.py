@@ -160,7 +160,7 @@ SHORTCUTS = (
     ("Tab", "Swap two windows, or show an app's next window"),
     ("|", "Split around the selected window, or remove the split"),
     ("Backspace", "Clear the selection, or remove the last tile"),
-    ("Ctrl+Z", "Undo"),
+    ("Ctrl+Z", "Undo, including a forgotten layout"),
     ("Ctrl+C", "Clear every tile"),
     ("Ctrl+S", "Name this layout"),
     ("1-9", "Open a saved layout, when no tiles are placed"),

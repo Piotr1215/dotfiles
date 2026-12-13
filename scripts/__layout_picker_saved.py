@@ -102,3 +102,13 @@ def forget(path, index):
         del layouts[index]
         write(path, layouts)
     return layouts
+
+
+def put_back(path, index, layout):
+    """Return a forgotten layout to its old place, unless that shape is saved again."""
+    layouts = load(path)
+    if not valid(layout) or any(saved.same_shape(layout) for saved in layouts):
+        return layouts
+    layouts.insert(min(index, len(layouts)), layout)
+    write(path, layouts[:LIMIT])
+    return load(path)
