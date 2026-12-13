@@ -343,6 +343,46 @@ run(check)
     run_gtk(script)
 
 
+@pytest.mark.parametrize("with_calc", ["yes", "no"])
+def test_app_cards_show_full_names_without_stretching(with_calc):
+    script = PICKER_HARNESS + r"""
+import time
+
+windows = [Window(1, "Alacritty", "dotfiles")]
+if sys.argv[1] == "yes":
+    windows.append(Window(2, "LibreOffice Calc", "Budget", wm_class="libreoffice-calc"))
+
+def names(widget):
+    if isinstance(widget, ui.Gtk.Label) and widget.get_style_context().has_class("name"):
+        yield widget
+    elif isinstance(widget, ui.Gtk.Container):
+        for child in widget.get_children():
+            yield from names(child)
+
+def check():
+    picker = make(windows, area=(0, 0, 3840, 2160))
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        ui.Gtk.main_iteration_do(False)
+        time.sleep(0.005)
+    cards = picker.cards.get_children()
+    labels = list(names(picker.cards))
+    assert len(cards) == len(labels) == (10 if sys.argv[1] == "yes" else 9)
+    assert {label.get_text() for label in labels} >= {"Alacritty", "Chrome", "LibreWolf", "Reply Desk"}
+    assert all(not label.get_layout().is_ellipsized() for label in labels), [
+        (label.get_text(), label.get_allocated_width()) for label in labels
+        if label.get_layout().is_ellipsized()
+    ]
+    for card in cards:
+        size = card.get_allocation()
+        assert size.height <= size.width, (size.width, size.height)
+    picker.destroy()
+
+run(check)
+"""
+    run_gtk(script, with_calc)
+
+
 def test_excess_running_apps_are_clickable_within_a_small_popup():
     script = PICKER_HARNESS + r"""
 area = (0, 0, 1024, 640)

@@ -773,18 +773,19 @@ class Picker(Gtk.Window):
         self.saved_row.set_visible(not self.selection.choices)
 
     def app_grid(self, groups, width, height):
-        """The empty preview: every app with its key, name and open windows."""
+        """Center the app cards and scroll only when their rows don't fit."""
         outer = Gtk.Box()
         outer.set_size_request(width, height)
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
                          halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        column.pack_start(label("Type a letter to place its window", "heading"), False, False, 0)
+        heading = label("Type a letter to place its window", "heading")
+        column.pack_start(heading, False, False, 0)
         compact = height < 280
         app_count = len(self.app_keys.letters)
         cards = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                             column_spacing=10, row_spacing=10, min_children_per_line=3,
                             max_children_per_line=5 if not compact else min(9, app_count),
-                            halign=Gtk.Align.CENTER)
+                            halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
         self.cards = cards
         for key, letter in self.app_keys.letters.items():
             app = app_definition(key)
@@ -798,7 +799,7 @@ class Picker(Gtk.Window):
             line.pack_start(keycap(letter or "·"), False, False, 0)
             name = label(app.name, "name")
             name.set_ellipsize(Pango.EllipsizeMode.END)
-            name.set_max_width_chars(15)
+            name.set_max_width_chars(20)
             line.pack_start(name, False, False, 0)
             if compact:
                 # The count sits in the corner, beside the name: keep it clear.
@@ -813,16 +814,25 @@ class Picker(Gtk.Window):
             overlay.add_overlay(count)
             card.add(overlay)
             cards.add(card)
-        if app_count > len(APPS):
-            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
-            scroll.add(cards)
-            column.set_valign(Gtk.Align.FILL)
-            column.pack_start(scroll, True, True, 0)
-        else:
-            column.pack_start(cards, False, False, 0)
+        column.pack_start(cards, False, False, 0)
         outer.pack_start(column, True, True, 0)
-        return outer
+        # Measure in the popup for its font and card padding. Leave room for a
+        # scrollbar so the same columns fit if the rows turn out to overflow.
+        self.preview.put(outer, 0, 0)
+        outer.show_all()
+        while cards.get_preferred_width()[1] > width - 24 and cards.get_max_children_per_line() > 3:
+            cards.set_max_children_per_line(cards.get_max_children_per_line() - 1)
+        # Without a fixed column count, GTK can request more rows at minimum width.
+        cards.set_min_children_per_line(cards.get_max_children_per_line())
+        space = max(1, height - heading.get_preferred_height()[1] - column.get_spacing())
+        if cards.get_preferred_height()[1] > space:
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                        min_content_width=cards.get_preferred_width()[1],
+                                        min_content_height=space)
+            column.remove(cards)
+            scroll.add(cards)
+            column.pack_start(scroll, False, False, 0)
 
     def saved_layouts(self):
         """Saved layouts in up to three columns, each no wider than a third of the preview."""
@@ -921,17 +931,7 @@ class Picker(Gtk.Window):
             self.saved_row.show_all()
             height += self.bar_height + bar_extra - self.saved_row.get_preferred_height()[1]
             self.preview.set_size_request(width, height)
-            self.preview.put(self.app_grid(groups, width, height), 0, 0)
-            # Short screens put the cards on fewer lines; never wider than the preview.
-            self.cards.show_all()
-            width_limit = width - 24 if self.extra_chip_keys else width
-            while (self.cards.get_preferred_width()[1] > width_limit
-                   and self.cards.get_max_children_per_line() > 3):
-                self.cards.set_max_children_per_line(self.cards.get_max_children_per_line() - 1)
-            # Measured without a width, a flow box assumes its fewest cards per
-            # line and asks for extra rows; pin the count so the popup does not
-            # shrink on the first letter.
-            self.cards.set_min_children_per_line(self.cards.get_max_children_per_line())
+            self.app_grid(groups, width, height)
         self.show_bar_row()
         self.preview.show_all()
         self.animate(moves)
