@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Orchestrion
+Comment=Listen to your music library
+Exec=/home/decoder/dev/dotfiles/scripts/__orchestrion.sh
+Icon=audio-x-generic
+Terminal=false
+StartupWMClass=io.dotfiles.Orchestrion
+Categories=Audio;AudioVideo;Player;
+Actions=Search;
+
+[Desktop Action Search]
+Name=Search library
+Exec=/home/decoder/dev/dotfiles/scripts/__orchestrion.sh --search
