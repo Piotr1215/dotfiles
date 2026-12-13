@@ -528,6 +528,39 @@ EOF
   HELPER="${BATS_TEST_DIRNAME}/../../scripts/__classif_vm_toggle.py"
 }
 
+@test "classif auto-unload frees the model a minute after a call and hot pins it" {
+  export HOME="${BATS_TEST_TMPDIR}/keep-home"
+  unset XDG_CONFIG_HOME
+  mkdir -p "$HOME/.local/bin" "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\nexit 0\n' >"$HOME/.local/bin/classif"
+  printf '#!/bin/sh\nexit 22\n' >"$BATS_TEST_TMPDIR/bin/curl"
+  chmod +x "$HOME/.local/bin/classif" "$BATS_TEST_TMPDIR/bin/curl"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  export TOGGLES_CONF="${BATS_TEST_DIRNAME}/../../scripts/__toggles.conf"
+  keep="$HOME/.config/classif/keep_alive"
+
+  run "$SCRIPT" __preview classif-autounload
+  [[ "$output" == *"state:  unknown"* ]]
+  [[ "$output" == *"30 minutes"* ]]
+
+  run "$SCRIPT" __run classif-autounload on
+  [ "$status" -eq 0 ]
+  [ "$(cat "$keep")" = 60s ]
+  [ ! -L "$keep" ]
+  run "$SCRIPT" __preview classif-autounload
+  [[ "$output" == *"state:  auto-unload"* ]]
+
+  run "$SCRIPT" __run classif-autounload off
+  [ "$status" -eq 0 ]
+  [ "$(cat "$keep")" = -1 ]
+  run "$SCRIPT" __preview classif-autounload
+  [[ "$output" == *"state:  hot"* ]]
+
+  printf '30m\n' >"$keep"
+  run "$SCRIPT" __preview classif-autounload
+  [[ "$output" == *"state:  unknown"* ]]
+}
+
 @test "my classif toggle selects interactive VM or PC without changing automation" {
   setup_classif_toggle
   cp "$HOME/.claude/config/quick-decisions.json" "$BATS_TEST_TMPDIR/quick-decisions.json"
