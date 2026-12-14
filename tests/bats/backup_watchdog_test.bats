@@ -14,6 +14,9 @@ setup() {
   export BACKUP_SUCCESS_STAMP="${WORK}/backup-last-success"
   export BACKUP_HOLD_FILE="${WORK}/backup-hold"
   export CRON_STATE_DIR="${WORK}/state"
+  # The cron wrapper expands Taskwarrior recurrence first (cac3271); the real
+  # task binary hung for 33 min in the test cage on 14 Dec, so it is a no-op here.
+  export TASKWARRIOR_BIN=/bin/true
   unset MAX_AGE_HOURS
 
   # Stand-ins for the alert channels, so a test never mails or pops up anything.

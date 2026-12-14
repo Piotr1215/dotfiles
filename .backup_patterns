@@ -11,8 +11,8 @@
 + /Music/
 + /music/
 + /wallpapers/
-# Large media the 4TB drive used to hold alone (Piotr, 14 Dec: that drive is connected on demand).
-+ /Videos/
+# The 4TB drive used to hold the only full copy (Piotr, 14 Dec: it is for NOMAD only now).
+# ~/Videos goes to the NAS videos share instead (__backup.sh, "videos").
 + /models/
 + /.task/
 + /.aws/

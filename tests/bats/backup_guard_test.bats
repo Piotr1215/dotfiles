@@ -149,7 +149,10 @@ PY
 	mkdir -p "$HOME/.task"
 	python3 -I -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("CREATE TABLE tasks (id INTEGER)"); c.commit()' \
 		"$HOME/.task/taskchampion.sqlite3"
-	PATH="$stubs:$PATH" BACKUP_HOLD_FILE="$T/hold" BACKUP_TEST_ROOT="$T/nas" run bash "$BACKUP"
+	# Its own source home: the real one's restic excludes file is hidden in the test cage.
+	mkdir -p "$T/source"
+	: >"$T/source/.backup_restic_excludes"
+	PATH="$stubs:$PATH" BACKUP_TEST_HOME="$T/source" BACKUP_HOLD_FILE="$T/hold" BACKUP_TEST_ROOT="$T/nas" run bash "$BACKUP"
 	# 2: a held run is a hit, so cron shows it until the hold is lifted.
 	[ "$status" -eq 2 ]
 	grep -q '^restic backup ' "$T/calls"
@@ -545,4 +548,29 @@ PY
     home_line=$(grep -F "<$T/source/>" "$T/calls")
     [[ "$env_line" == *"<--exclude-file> <$decoys>"* ]]
     [[ "$home_line" == *"<--exclude-file> <$decoys>"* ]]
+}
+
+@test "~/Videos goes to the NAS videos share only on the LAN with that share mounted and writable" {
+	skip_if_encrypted "$BACKUP"
+	setup_backup_stubs
+	# mountpoint: the backup share is mounted, the videos share as VIDS_MOUNTED says.
+	printf '#!/usr/bin/env bash\nprintf "mountpoint <%%s>\\n" "$*" >>"%s/calls"\n[[ "$*" == *"%s/vids"* ]] && exit "${VIDS_MOUNTED:-1}"\nexit 0\n' "$T" "$T" >"$stubs/mountpoint"
+	mkdir -p "$HOME/Videos" "$T/vids" "$T/source"
+	: >"$T/source/.backup_restic_excludes"
+	videos_run() {
+		PATH="$stubs:$PATH" TMPDIR="$T" BACKUP_TEST_HOME="$T/source" BACKUP_HOLD_FILE="$T/none" BACKUP_TEST_ROOT="$T/nas" \
+			BACKUP_TEST_VIDEOS_ROOT="$T/vids" BACKUP_TEST_X11_DIR="$T/no-x11" run bash "$BACKUP"
+	}
+	BACKUP_TEST_LAN=off videos_run
+	[[ "$output" == *"videos: off LAN, the videos share is reachable only on the LAN; skipped"* ]]
+	! grep -Fq "<$T/vids/serval-videos/>" "$T/calls"
+	: >"$T/calls"
+	BACKUP_TEST_LAN=on videos_run
+	[[ "$output" == *"videos: $T/vids is not mounted or not writable; skipped"* ]]
+	! grep -Fq "<$T/vids/serval-videos/>" "$T/calls"
+	: >"$T/calls"
+	BACKUP_TEST_LAN=on VIDS_MOUNTED=0 videos_run
+	grep -q "^rsync.*<$HOME/Videos/> <$T/vids/serval-videos/>" "$T/calls"
+	[[ "$output" != *"is not mounted or not writable"* ]]
+	! ls "$T/vids" | grep -q backup-probe
 }
