@@ -101,7 +101,7 @@ capture_stage() {
 
 # Copy one common Git directory and write a snapshot using only a temporary index.
 capture_one() {
-  local repo=$1 gitdir common main_repo mirror mirror_git mirror_work_git name branch label stamp old_stamp common_stamp common_before work before after head tree commit msg f size rc
+  local repo=$1 gitdir common main_repo mirror mirror_git mirror_work_git name branch label stamp old_stamp common_stamp common_before work before after head tree commit msg f size rc packs
   local -A object_sources=()
   local primary_objects
   # Glob magic: **/ also matches the root, and git add -A exits 1 when a
@@ -201,8 +201,22 @@ capture_one() {
   done < "$work/untracked"
   export GIT_DIR=$mirror_work_git GIT_WORK_TREE=$repo GIT_INDEX_FILE=$work/index
   cd -- "$repo"
+  # Writing a loose object per changed file over NFS can exhaust the capture
+  # budget. Reuse existing mirror objects, but stage new objects locally.
   capture_stage "git add -A"
+  mkdir -p "$work/objects/info" "$work/pack"
+  printf '%s\n' "$mirror_git/objects" > "$work/objects/info/alternates"
+  export GIT_OBJECT_DIRECTORY=$work/objects
   git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A -- . "${excludes[@]}"
+  capture_stage "snapshot object transfer"
+  # Pack just the objects written by add, including any packed large blobs.
+  rm -- "$work/objects/info/alternates"
+  packs=$(git cat-file --batch-all-objects --unordered --batch-check='%(objectname)' |
+    git pack-objects --non-empty "$work/pack/pack")
+  unset GIT_OBJECT_DIRECTORY
+  if [[ -n $packs ]]; then
+    rsync -rt --omit-dir-times "$work/pack/" "$mirror_git/objects/pack/"
+  fi
   capture_stage "snapshot creation"
   # Partial clones intentionally omit unchanged blobs. Their IDs remain in the
   # tree; git add has already stored changed worktree content in the mirror.

@@ -392,6 +392,55 @@ blobless_fixture() {
   run ! mirror_show main .env 2>/dev/null
 }
 
+@test "transfers new snapshot objects in packs and reuses them on later captures" {
+  git -C "$REPO" config core.bigFileThreshold 1k
+  printf 'untracked\n' > "$REPO/new"
+  printf '%2048s\n' 'large blob' > "$REPO/large"
+  run capture
+  [ "$status" -eq 0 ]
+  [ "$(mirror_show main new)" = untracked ]
+  [ "$(git --git-dir="$MIRROR" cat-file -s refs/wip/main:large)" -eq 2049 ]
+  local blob packs
+  blob=$(git --git-dir="$MIRROR" rev-parse refs/wip/main:new)
+  [ ! -e "$MIRROR/objects/${blob:0:2}/${blob:2}" ]
+  packs=$(find "$MIRROR/objects/pack" -name '*.pack' -print)
+  [ -n "$packs" ]
+
+  rm -- "$REPO/tracked"
+  run capture
+  [ "$status" -eq 0 ]
+  [[ $output == *"captured $REPO"* ]]
+  [ "$(find "$MIRROR/objects/pack" -name '*.pack' -print)" = "$packs" ]
+  [ ! -e "$MIRROR/objects/info/alternates" ]
+  git --git-dir="$MIRROR" fsck --full
+}
+
+@test "a failed snapshot pack transfer keeps the previous ref and good time" {
+  WIP_CAPTURE_NOW=100 run capture
+  [ "$status" -eq 0 ]
+  local previous
+  previous=$(git --git-dir="$MIRROR" rev-parse refs/wip/main)
+  printf 'changed\n' > "$REPO/tracked"
+  export WIP_TEST_REAL_RSYNC
+  WIP_TEST_REAL_RSYNC=$(command -v rsync)
+  mkdir "$BATS_TEST_TMPDIR/bin"
+  cat > "$BATS_TEST_TMPDIR/bin/rsync" <<'RSYNC'
+#!/usr/bin/env bash
+if [[ ${!#} == */objects/pack/ ]]; then exit 23; fi
+exec "$WIP_TEST_REAL_RSYNC" "$@"
+RSYNC
+  chmod +x "$BATS_TEST_TMPDIR/bin/rsync"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" WIP_CAPTURE_NOW=200 run capture
+  [ "$status" -ne 0 ]
+  [ "$(git --git-dir="$MIRROR" rev-parse refs/wip/main)" = "$previous" ]
+  [ "$(cat "$WIP_CAPTURE_STATE/last-good.tsv")" = "$(printf '%s\t100' "$REPO")" ]
+
+  WIP_CAPTURE_NOW=300 run capture
+  [ "$status" -eq 0 ]
+  [ "$(mirror_show main tracked)" = changed ]
+  [ "$(cat "$WIP_CAPTURE_STATE/last-good.tsv")" = "$(printf '%s\t300' "$REPO")" ]
+}
+
 @test "does not modify live git metadata and works with index.lock" {
   printf 'changed\n' > "$REPO/tracked"
   touch "$REPO/.git/index.lock"
