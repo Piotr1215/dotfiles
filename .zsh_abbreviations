@@ -12,6 +12,7 @@ abbrevs=(
     "?rep" '__global_replace'       # rerun last command with :gs/NAME/
     "?fil" '__file_replace'         # replace NAME with a picked file
     "?filt" '__temp_file_replace'   # replace NAME with a picked /tmp file
+    "?bot" '__bot_list_expand'      # pick GitHub bot logins in fzf
     "_pad" '__pueue_add_expand'     # wrap the line in pueue add
     "_jq" '__jq_expand'             # pipe output through jq
     "_br" '__branch_expand'         # insert the current git branch
@@ -19,6 +20,17 @@ abbrevs=(
     "_sub" '__substitute_expand'    # wrap the line in command substitution
     "_for" '__for_expand'           # loop over selected arguments
 )
+
+# Insert the selected logins as one quoted argument for the bot PR snippet.
+__bot_list_expand() {
+    local selected
+    selected=$(printf '%s\n' 'ai-agents-rw[bot]' 'loft-bot' 'renovate[bot]' 'dependabot[bot]' \
+        'github-actions[bot]' 'ops-dependency-updater[bot]' 'vcluster-qa-bot[bot]' 'vcluster-security-bot[bot]' |
+        fzf --multi --prompt='bot> ' --header='Tab selects, Enter confirms') || return 1
+    [[ -n "$selected" ]] || return 1
+    local -a bots=("${(@f)selected}")
+    LBUFFER+="'${(j:,:)bots}'"
+}
 
 # Add a jq filter and put the cursor before its initial dot.
 __jq_expand() {
@@ -266,7 +278,7 @@ expand-abbrev() {
             return
         fi
         # Keep the cursor in place for rewrites that need further editing.
-        if [[ "$MATCH" != "?rep" && "$MATCH" != "?fil" && "$MATCH" != "?filt" && "$MATCH" != ";;abbr" && "$MATCH" != "_jq" && "$MATCH" != "_dup" && "$MATCH" != "_sub" && "$MATCH" != "_for" ]]; then
+        if [[ "$MATCH" != "?rep" && "$MATCH" != "?fil" && "$MATCH" != "?filt" && "$MATCH" != "?bot" && "$MATCH" != ";;abbr" && "$MATCH" != "_jq" && "$MATCH" != "_dup" && "$MATCH" != "_sub" && "$MATCH" != "_for" ]]; then
             zle self-insert
         fi
     else

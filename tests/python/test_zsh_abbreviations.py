@@ -104,6 +104,12 @@ class AbbreviationTest(unittest.TestCase):
         self.assertEqual(buf, r'!!:gs//\/tmp\/selected/')
         self.assertEqual(pos, len('!!:gs/'))
 
+    def test_bot_list_quotes_selected_logins_and_preserves_input_on_cancel(self):
+        line = 'echo ?bot'
+        chosen = "echo 'ai-agents-rw[bot],loft-bot'"
+        self.assertEqual(self.expand(line, pick='1p;2'), (chosen, len(chosen)))
+        self.assertEqual(self.expand(line, pick='cancel'), (line, len(line)))
+
 
 if __name__ == '__main__':
     unittest.main()
