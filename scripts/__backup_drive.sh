@@ -162,10 +162,12 @@ fi
 # at 09:03 and the nightly at 09:29, so the copy stayed a night behind and its
 # status row went stale. A nightly with no success for 26 h is broken; then the
 # media mirror falls back to once every 20 h rather than waiting on it.
+# BACKUP_DRIVE_NOW=1 (the on-demand run when Piotr plugs the drive in, 14 Dec)
+# skips this wait: the drive may be gone again before the next nightly.
 NIGHTLY_STAMP="${NIGHTLY_STAMP:-$HOME/.local/state/backup-last-success}"
 nightly_done=$(cat "$NIGHTLY_STAMP" 2>/dev/null || true)
 drive_done=$(cat "$DRIVE_STATE_DIR/last-success" 2>/dev/null || true)
-if [[ "$nightly_done" =~ ^[0-9]+$ && "$drive_done" =~ ^[0-9]+$ ]] && ((nightly_done <= drive_done)); then
+if [[ "${BACKUP_DRIVE_NOW:-}" != 1 && "$nightly_done" =~ ^[0-9]+$ && "$drive_done" =~ ^[0-9]+$ ]] && ((nightly_done <= drive_done)); then
 	now=$(date +%s)
 	if ((now - nightly_done < 26 * 3600 || now - drive_done < 20 * 3600)); then
 		log INFO "No nightly NAS backup since the last drive run; waiting for it"
@@ -174,7 +176,15 @@ if [[ "$nightly_done" =~ ^[0-9]+$ && "$drive_done" =~ ^[0-9]+$ ]] && ((nightly_d
 fi
 
 log INFO "Checking drive mount: $DRIVE_MOUNT"
-if [[ "$(findmnt -n -o UUID,FSTYPE --mountpoint "$DRIVE_MOUNT" 2>/dev/null || true)" != "$DRIVE_UUID btrfs" ]]; then
+drive_identity=$(findmnt -n -o UUID,FSTYPE --mountpoint "$DRIVE_MOUNT" 2>/dev/null || true)
+# Piotr, 14 Dec: the drive is connected on demand, so nothing mounted at the
+# mount point is the expected state: skip with 75, no page and no stamp.
+# Another filesystem mounted there is still an error.
+if [[ -z "$drive_identity" ]]; then
+	log INFO "drive not connected (on demand); skipped"
+	exit 75
+fi
+if [[ "$drive_identity" != "$DRIVE_UUID btrfs" ]]; then
 	log ERROR "drive not mounted at $DRIVE_MOUNT with the expected UUID $DRIVE_UUID"
 	alert_failure "drive not mounted"
 	exit 1

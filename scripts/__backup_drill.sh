@@ -333,6 +333,9 @@ def server_check():
 class Skipped(Exception):
     """A layer that is not installed yet: no result is recorded for it."""
 
+class Offline(Skipped):
+    """A drive layer whose drive is not connected: its earlier result stays."""
+
 # Run a probe command quietly; None when it cannot start.
 def quiet(*args):
     try:
@@ -340,16 +343,29 @@ def quiet(*args):
     except (OSError, subprocess.SubprocessError):
         return None
 
-# True when the backup drive is mounted at its mount point with the expected btrfs UUID.
-def drive_mounted():
+# 'mounted' when the backup drive is at its mount point with the expected btrfs
+# UUID, 'absent' when findmnt finds nothing mounted there, else 'foreign': another
+# filesystem, or findmnt could not run, so the drive cannot be shown absent.
+def drive_state():
     mount = quiet('findmnt', '-n', '-o', 'UUID,FSTYPE', '--mountpoint', str(drive_mount))
-    return bool(mount) and mount.returncode == 0 and mount.stdout.split() == [drive_uuid, 'btrfs']
+    if mount is None:
+        return 'foreign'
+    fields = mount.stdout.split()
+    if mount.returncode == 0 and fields == [drive_uuid, 'btrfs']:
+        return 'mounted'
+    return 'foreign' if fields else 'absent'
 
 # The media and drive restic layers exist once the drive job has succeeded once.
+# Piotr, 14 Dec: the drive is connected on demand, so an absent drive is the
+# expected state and leaves the layers' last proof in place; another filesystem
+# at the mount point still fails them.
 def drive_gate():
     if not drive_stamp.exists():
         raise Skipped('the drive job has not succeeded yet')
-    if not drive_mounted():
+    state = drive_state()
+    if state == 'absent':
+        raise Offline('drive not connected (on demand)')
+    if state != 'mounted':
         raise RuntimeError(f'drive not mounted at {drive_mount} with the expected UUID')
 
 # Restore up to five media files from the drive mirror and compare them with their sources.
@@ -400,6 +416,13 @@ for name in selected:
     try:
         detail = checks[name]()
         ok = True
+    except Offline as exc:
+        # The drive is away most weeks; dropping the result here would erase
+        # the last proof of its copies. Not counted as run.
+        previous = data['layers'].get(name, {}).get('last_run')
+        kept = f"keeping the result from {datetime.datetime.fromtimestamp(previous).strftime('%Y-%m-%d %H:%M')}" if previous else 'no earlier result to keep'
+        print(f'{name}: offline: {exc}; {kept}', flush=True)
+        continue
     except Skipped as exc:
         # Drop any earlier result so a removed layer cannot keep looking proven.
         data['layers'].pop(name, None)

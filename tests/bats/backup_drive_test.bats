@@ -60,17 +60,40 @@ STUB
   chmod +x "$BATS_TEST_TMPDIR/bin/findmnt" "$BATS_TEST_TMPDIR/bin/restic" "$BATS_TEST_TMPDIR/bin/sudo" "$BATS_TEST_TMPDIR/bin/curl"
 }
 
-@test "wrong UUID and empty mount identity stop before any backup activity" {
-  for identity in 'wrong-uuid btrfs' ''; do
+@test "a foreign filesystem at the mount point stops before any backup activity and pages" {
+  for identity in 'wrong-uuid btrfs' ' tmpfs'; do
+    rm -f "$CALLS_DIR/curl" "$DRIVE_STATE_DIR/alert"
     export FAKE_FINDMNT="$identity"
     run bash "$DRIVE_SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *ERROR* ]]
     [[ "$output" == *"drive not mounted at $DRIVE_MOUNT with the expected UUID d74106d0-1b12-4d65-873d-d69ed3a729e6"* ]]
+    grep -Fx 'serval: drive backup failed: drive not mounted' "$CALLS_DIR/curl"
     [ ! -e "$CALLS_DIR/restic" ]
     [ ! -e "$CALLS_DIR/sudo" ]
     [ -z "$(ls -A "$DRIVE_MOUNT/media")" ]
+    [ ! -e "$DRIVE_STATE_DIR/last-success" ]
   done
+}
+
+@test "an absent drive is an on-demand skip: 75, no page, no stamp, no backup activity" {
+  export FAKE_FINDMNT=''
+  run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 75 ]
+  [[ "$output" == *'[INFO] drive not connected (on demand); skipped'* ]]
+  [[ "$output" != *ERROR* ]]
+  [ ! -e "$CALLS_DIR/curl" ]
+  [ ! -e "$DRIVE_STATE_DIR/alert" ]
+  [ ! -e "$DRIVE_STATE_DIR/last-success" ]
+  [ ! -e "$CALLS_DIR/restic" ]
+  [ ! -e "$CALLS_DIR/sudo" ]
+  [ -z "$(ls -A "$DRIVE_MOUNT/media")" ]
+  # An earlier success stamp stays as it was, so the last success stays visible.
+  printf '123\n' > "$DRIVE_STATE_DIR/last-success"
+  run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 75 ]
+  [ "$(cat "$DRIVE_STATE_DIR/last-success")" = 123 ]
+  [ ! -e "$CALLS_DIR/curl" ]
 }
 
 @test "clean run mirrors sources, copies restic, snapshots both and stamps success" {
@@ -339,6 +362,11 @@ STUB
   [ "$status" -eq 75 ]
   [[ "$output" == *'waiting for it'* ]]
   [ ! -e "$CALLS_DIR/restic" ]
+  BACKUP_DRIVE_NOW=1 run bash "$DRIVE_SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'waiting for it'* ]]
+  rm -f "$CALLS_DIR/restic"
+  printf '%s\n' "$((now - 1800))" > "$DRIVE_STATE_DIR/last-success"
   printf '%s\n' "$((now - 600))" > "$NIGHTLY_STAMP"
   run bash "$DRIVE_SCRIPT"
   [ "$status" -eq 0 ]
@@ -354,7 +382,7 @@ STUB
 }
 
 @test "a failure pages ntfy once a day for the same cause" {
-  export FAKE_FINDMNT=''
+  export FAKE_FINDMNT='wrong-uuid btrfs'
   run bash "$DRIVE_SCRIPT"
   [ "$status" -eq 1 ]
   run bash "$DRIVE_SCRIPT"

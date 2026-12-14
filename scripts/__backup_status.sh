@@ -118,15 +118,27 @@ def quiet(*args):
     except (OSError, subprocess.SubprocessError):
         return None
 
-# True when the backup drive is mounted at its mount point with the expected btrfs UUID.
-def drive_mounted():
+# 'mounted' when the backup drive is at its mount point with the expected btrfs
+# UUID, 'absent' when findmnt finds nothing mounted there, else 'foreign': another
+# filesystem, or findmnt could not run, so the drive cannot be shown absent.
+def drive_state():
     mount = quiet('findmnt', '-n', '-o', 'UUID,FSTYPE', '--mountpoint', str(drive_mount))
-    return bool(mount) and mount.returncode == 0 and mount.stdout.split() == [drive_uuid, 'btrfs']
+    if mount is None:
+        return 'foreign'
+    fields = mount.stdout.split()
+    if mount.returncode == 0 and fields == [drive_uuid, 'btrfs']:
+        return 'mounted'
+    return 'foreign' if fields else 'absent'
 
 # The media and drive restic rows appear once the drive job has succeeded once.
 # Media freshness is that job's stamp; the copy's is its newest snapshot.
+# Piotr, 14 Dec: the drive is connected on demand, so an absent drive shows as
+# 'offline', the expected state, and keeps its last success times; another
+# filesystem at the mount point is 'unavailable'.
+connected = {}
 if drive_stamp.exists():
-    mounted = drive_mounted()
+    drive = drive_state()
+    mounted = drive == 'mounted'
     try:
         media_time = int(read(drive_stamp).strip())
     except ValueError:
@@ -157,9 +169,14 @@ if drive_stamp.exists():
             copy_cache.write_text(json.dumps({'stamp': stamp_text, 'read_at': now, 'copy_time': copy_time}) + '\n')
         except OSError:
             pass
+    elif drive == 'absent':
+        # The copy cannot be read while the drive is away; show the last one read.
+        copy_time = int(cached.get('copy_time', 0))
     for name, last, max_age in [('media', media_time, 26*3600), ('drive-restic', copy_time, 27*3600)]:
         result = results.get(name, {})
-        if not mounted:
+        if drive == 'absent':
+            status = 'offline'
+        elif not mounted:
             status = 'unavailable'
         elif result.get('ok') is False:
             status = 'failed'
@@ -170,6 +187,7 @@ if drive_stamp.exists():
         else:
             status = 'ok'
         rows.append((name, last, status, result))
+        connected[name] = mounted
 
 # Discover the actual textfile directory only when the running exporter enables it.
 try:
@@ -190,7 +208,11 @@ if len(sys.argv) > 1:
     with tempfile.NamedTemporaryFile(mode='w', dir=target.parent, prefix='.backup-prom-', delete=False) as f:
         for name, last, status, result in rows:
             f.write(f'backup_layer_last_success_timestamp_seconds{{layer="{name}"}} {last}\n')
-            f.write(f'backup_layer_ok{{layer="{name}"}} {int(status == "ok")}\n')
+            # An offline drive is connected on demand (Piotr, 14 Dec), not a fault;
+            # backup_layer_connected says whether it is plugged in.
+            f.write(f'backup_layer_ok{{layer="{name}"}} {int(status in ("ok", "offline"))}\n')
+            if name in connected:
+                f.write(f'backup_layer_connected{{layer="{name}"}} {int(connected[name])}\n')
             # A layer the drill does not cover has no drill result; 0 would read as a failed drill.
             if 'ok' in result:
                 f.write(f'backup_drill_ok{{layer="{name}"}} {int(result.get("ok") is True)}\n')
@@ -207,7 +229,7 @@ else:
         d = ('ok' if result.get('ok') is True else 'FAIL' if result.get('ok') is False else '-')
         if result.get('last_run'):
             d += ' ' + datetime.datetime.fromtimestamp(result['last_run']).strftime('%Y-%m-%d %H:%M')
-        color = {'ok': '\033[32m', 'failed': '\033[31m', 'unavailable': '\033[31m', 'held': '\033[33m', 'stale': '\033[33m', 'unknown': '\033[33m', 'inactive': '\033[33m'}
+        color = {'ok': '\033[32m', 'offline': '\033[36m', 'failed': '\033[31m', 'unavailable': '\033[31m', 'held': '\033[33m', 'stale': '\033[33m', 'unknown': '\033[33m', 'inactive': '\033[33m'}
         shown = color[status] + f'{status:11}' + '\033[0m' if sys.stdout.isatty() else f'{status:11}'
         print(f'{name:13} | {when:19} | {age:8} | {shown} | {d}')
 PY

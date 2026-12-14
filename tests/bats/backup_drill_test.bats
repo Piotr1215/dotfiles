@@ -500,14 +500,58 @@ media_drive() {
   jq -e '.layers.media.ok == false' "$HOME/.local/state/backup-drill/last.json"
 }
 
-@test "drive layers fail when the drive is gone after the job has run" {
+@test "drive layers fail when another filesystem is at the mount point" {
+  media_drive
+  export DRIVE_FINDMNT='other-uuid ext4'
+  run "$DRILL_SCRIPT" --layer media
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"expected UUID"* ]]
+  run "$DRILL_SCRIPT" --layer drive-restic
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"expected UUID"* ]]
+  run "$DRILL_SCRIPT"
+  [ "$status" -eq 1 ]
+  [ "${lines[-1]}" = "SUMMARY: ran=9 ok=7 failed=media,drive-restic" ]
+  jq -e '.layers.media.ok == false and .layers["drive-restic"].ok == false' "$HOME/.local/state/backup-drill/last.json"
+}
+
+@test "an absent drive leaves the drive layers offline and the drill passes" {
+  media_drive
+  export DRIVE_FINDMNT='' CRON_COUNT_FILE="$BATS_TEST_TMPDIR/cron-count"
+  run "$DRILL_SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"media: offline: drive not connected (on demand); no earlier result to keep"* ]]
+  [[ "$output" == *"drive-restic: offline: drive not connected (on demand); no earlier result to keep"* ]]
+  [ "${lines[-1]}" = "SUMMARY: ran=7 ok=7 failed=none" ]
+  [ "$(cat "$CRON_COUNT_FILE")" -eq 7 ]
+  jq -e '.layers | has("media") or has("drive-restic") | not' "$HOME/.local/state/backup-drill/last.json"
+  ! grep -F -- "-r $DRIVE_MOUNT" "$BATS_TEST_TMPDIR/restic-calls"
+}
+
+@test "an absent drive keeps the earlier drive results; a drive job never stamped drops them" {
+  local proved=1700000000
+  mkdir -p "$(dirname "$BACKUP_DRILL_STATE")"
+  printf '{"last_run":%s,"layers":{"media":{"ok":true,"detail":"5 restored media files match","seconds":1,"last_run":%s,"last_success":%s},"drive-restic":{"ok":true,"detail":"check ok","seconds":1,"last_run":%s,"last_success":%s}}}\n' \
+    "$proved" "$proved" "$proved" "$proved" "$proved" > "$BACKUP_DRILL_STATE"
+  jq -S .layers "$BACKUP_DRILL_STATE" > "$BATS_TEST_TMPDIR/before.json"
   media_drive
   DRIVE_FINDMNT='' run "$DRILL_SCRIPT" --layer media
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"expected UUID"* ]]
-  DRIVE_FINDMNT='' run "$DRILL_SCRIPT" --layer drive-restic
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"expected UUID"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"media: offline: drive not connected (on demand); keeping the result from $(date -d "@$proved" '+%Y-%m-%d %H:%M')"* ]]
+  [ "${lines[-1]}" = "SUMMARY: ran=0 ok=0 failed=none" ]
+  # Nothing ran, so the drill time stays too.
+  jq -e --argjson t "$proved" '.last_run == $t' "$BACKUP_DRILL_STATE"
+  DRIVE_FINDMNT='' run "$DRILL_SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"drive-restic: offline: drive not connected (on demand); keeping the result from"* ]]
+  jq -S '.layers | {media: .media, "drive-restic": .["drive-restic"]}' "$BACKUP_DRILL_STATE" > "$BATS_TEST_TMPDIR/after.json"
+  diff "$BATS_TEST_TMPDIR/before.json" "$BATS_TEST_TMPDIR/after.json"
+  rm "$DRIVE_STATE_DIR/last-success"
+  run "$DRILL_SCRIPT" --layer media
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"media: skipped: the drive job has not succeeded yet"* ]]
+  jq -e '.layers | has("media") | not' "$BACKUP_DRILL_STATE"
+  jq -e '.layers["drive-restic"].ok == true' "$BACKUP_DRILL_STATE"
 }
 
 @test "drive restic drill checks and restores from the drive repo, not the NAS" {

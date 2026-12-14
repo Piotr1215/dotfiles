@@ -125,20 +125,84 @@ layer_state() {
   grep -Fx 'backup_layer_ok{layer="taskchampion"} 0' "$BATS_TEST_TMPDIR/metrics.prom"
 }
 
-@test "drive rows appear after the drive job succeeds and show a missing drive" {
+@test "drive rows appear after the drive job succeeds; absent is offline, a foreign mount unavailable" {
+  local prom="$BATS_TEST_TMPDIR/metrics.prom" stamp layer
   run "$STATUS_SCRIPT"
   [ -z "$(layer_state media)" ]
   [ -z "$(layer_state drive-restic)" ]
+  run "$STATUS_SCRIPT" --prom "$prom"
+  run grep -F 'backup_layer_connected' "$prom"
+  [ "$status" -eq 1 ]
   mkdir -p "$DRIVE_STATE_DIR"
-  date +%s > "$DRIVE_STATE_DIR/last-success"
+  stamp=$(date +%s)
+  printf '%s\n' "$stamp" > "$DRIVE_STATE_DIR/last-success"
   run "$STATUS_SCRIPT"
   [ "$(layer_state media)" = ok ]
   [ "$(layer_state drive-restic)" = ok ]
-  DRIVE_FINDMNT='' run "$STATUS_SCRIPT" --prom "$BATS_TEST_TMPDIR/metrics.prom"
-  grep -Fx 'backup_layer_ok{layer="media"} 0' "$BATS_TEST_TMPDIR/metrics.prom"
+  run "$STATUS_SCRIPT" --prom "$prom"
+  [ "$status" -eq 0 ]
+  for layer in media drive-restic; do
+    grep -Fx "backup_layer_ok{layer=\"$layer\"} 1" "$prom"
+    grep -Fx "backup_layer_connected{layer=\"$layer\"} 1" "$prom"
+  done
+  # The gauge is written for the two drive layers only.
+  [ "$(grep -c '^backup_layer_connected' "$prom")" -eq 2 ]
   DRIVE_FINDMNT='' run "$STATUS_SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(layer_state media)" = offline ]
+  [ "$(layer_state drive-restic)" = offline ]
+  DRIVE_FINDMNT='' run "$STATUS_SCRIPT" --prom "$prom"
+  [ "$status" -eq 0 ]
+  for layer in media drive-restic; do
+    grep -Fx "backup_layer_ok{layer=\"$layer\"} 1" "$prom"
+    grep -Fx "backup_layer_connected{layer=\"$layer\"} 0" "$prom"
+  done
+  grep -Fx "backup_layer_last_success_timestamp_seconds{layer=\"media\"} $stamp" "$prom"
+  DRIVE_FINDMNT='other-uuid ext4' run "$STATUS_SCRIPT"
   [ "$(layer_state media)" = unavailable ]
   [ "$(layer_state drive-restic)" = unavailable ]
+  DRIVE_FINDMNT='other-uuid ext4' run "$STATUS_SCRIPT" --prom "$prom"
+  [ "$status" -eq 0 ]
+  for layer in media drive-restic; do
+    grep -Fx "backup_layer_ok{layer=\"$layer\"} 0" "$prom"
+    grep -Fx "backup_layer_connected{layer=\"$layer\"} 0" "$prom"
+  done
+}
+
+@test "an offline drive keeps the last copy time read and does not read the drive" {
+  local prom="$BATS_TEST_TMPDIR/metrics.prom" copy_time
+  mkdir -p "$DRIVE_STATE_DIR"
+  date +%s > "$DRIVE_STATE_DIR/last-success"
+  cat > "$BATS_TEST_TMPDIR/bin/restic" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == -r ]] && echo drive >> "$TMPDIR/drive-reads"
+printf '[{"id":"x","time":"%s","paths":["%s/.local/share/task-backups"]}]\n' "$(date -Is)" "$HOME"
+STUB
+  run "$STATUS_SCRIPT"
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/drive-reads")" -eq 1 ]
+  copy_time=$(jq -r .copy_time "$DRIVE_STATE_DIR/restic-copy-time.json")
+  [ "$copy_time" -gt 0 ]
+  # A cache past its TTL would be re-read if the drive were there.
+  jq '.read_at -= 90000' "$DRIVE_STATE_DIR/restic-copy-time.json" > "$BATS_TEST_TMPDIR/c" && mv "$BATS_TEST_TMPDIR/c" "$DRIVE_STATE_DIR/restic-copy-time.json"
+  DRIVE_FINDMNT='' run "$STATUS_SCRIPT" --prom "$prom"
+  [ "$status" -eq 0 ]
+  grep -Fx "backup_layer_last_success_timestamp_seconds{layer=\"drive-restic\"} $copy_time" "$prom"
+  grep -Fx 'backup_layer_ok{layer="drive-restic"} 1' "$prom"
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/drive-reads")" -eq 1 ]
+  DRIVE_FINDMNT='' run "$STATUS_SCRIPT"
+  [ "$(layer_state drive-restic)" = offline ]
+  [[ "$output" == *"drive-restic  | $(date -d "@$copy_time" '+%Y-%m-%d %H:%M:%S')"* ]]
+}
+
+@test "on a terminal offline is not coloured as a failure" {
+  command -v script >/dev/null || skip 'script(1) is not installed'
+  mkdir -p "$DRIVE_STATE_DIR"
+  date +%s > "$DRIVE_STATE_DIR/last-success"
+  DRIVE_FINDMNT='' run script -qec "$STATUS_SCRIPT" /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\033[36moffline'* ]]
+  [[ "$output" != *$'\033[31moffline'* ]]
+  [[ "$output" != *Traceback* ]]
 }
 
 @test "the drive copy is read once per drive job success, not every run" {
