@@ -1,5 +1,8 @@
 setup() {
     SCRIPT="${CRON_NUDGE_TEST_SCRIPT:-$BATS_TEST_DIRNAME/../../scripts/__cron_error_nudge.sh}"
+    # The wrapper sources its Taskwarrior retry lib from HOME, so pin it
+    # before HOME moves into the fixture.
+    export TASK_RETRY_LIB="${TASK_RETRY_LIB:-$HOME/.claude/scripts/__task_read_retry.sh}"
     export HOME="$BATS_TEST_TMPDIR/home"
     mkdir -p "$HOME"
     export CRON_STATE_DIR="$BATS_TEST_TMPDIR/jobs"
@@ -392,6 +395,34 @@ S
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
     [ ! -e "$SENT" ]
+}
+
+@test "a job with its own floor is not an overrun below that floor" {
+    seeded
+    wrapper slow
+    running slow 3700 100
+    CRON_OVERRUN_JOB_MIN="other=60 slow=7200" run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$SENT" ]
+    [ "$(jq -c . "$CRON_OVERRUN_NUDGE_STATE")" = '[]' ]
+}
+
+@test "a job past its own floor is an overrun" {
+    seeded
+    wrapper slow
+    running slow 7300 100
+    CRON_OVERRUN_JOB_MIN="slow=7200" STUB_ROUTE=intake run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$SENT")" == "intake cron-overrun: slow running 121m (previous run 100s)"* ]]
+}
+
+@test "a floor for another job leaves the default limit alone" {
+    seeded
+    wrapper slow
+    running slow 3700 100
+    CRON_OVERRUN_JOB_MIN="other=21600" run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(wc -l <"$SENT")" -eq 1 ]
 }
 
 @test "a running marker whose process is gone is not an overrun" {

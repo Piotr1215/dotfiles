@@ -70,6 +70,12 @@ SELF_JOB="${CRON_ERROR_NUDGE_SELF:-__cron_error_nudge}"
 OVERRUN_STATE="${CRON_OVERRUN_NUDGE_STATE:-$HOME/.claude/data/cron-overrun-nudged.json}"
 OVERRUN_MIN_S="${CRON_OVERRUN_MIN_S:-1800}"
 OVERRUN_FACTOR="${CRON_OVERRUN_FACTOR:-4}"
+# Per-job floors, "job=seconds" pairs, for jobs whose clean runs reach hours.
+# The R2R sha sweep re-ingests every repo whose main moved, one after another,
+# so its run time follows how much moved: a big ~/.claude move ran 4.3 h clean
+# on 13 Dec, and all seven of its overruns from 3 to 15 Dec ended exit 0.
+# 6 h still catches a sweep that never finishes, which nothing else pages on.
+OVERRUN_JOB_MIN="${CRON_OVERRUN_JOB_MIN:-__r2r_repo_sha_sweep=21600}"
 BLIND_STATE="${CRON_BLIND_NUDGE_STATE:-$HOME/.claude/data/cron-blind-nudged.json}"
 VOLUME_BIN="${CRON_VOLUME_BIN:-$(dirname "${BASH_SOURCE[0]}")/__cron_volume.py}"
 TIMER_STATE="${CRON_TIMER_NUDGE_STATE:-$HOME/.claude/data/cron-timer-nudged.json}"
@@ -186,9 +192,21 @@ run_alive() {
     return 1
 }
 
+# Prints the job's floor from OVERRUN_JOB_MIN, nothing when it has none.
+overrun_job_min() {
+    local pair
+    for pair in $OVERRUN_JOB_MIN; do
+        if [ "${pair%%=*}" = "$1" ]; then
+            printf '%s\n' "${pair#*=}"
+            return 0
+        fi
+    done
+    return 0
+}
+
 # Runs past their overrun limit, one "<job>@<start ts><TAB><notice>" per line.
 overrunning_runs() {
-    local now job st ts pid prev log limit age
+    local now job st ts pid prev log limit age job_min
     now=$(date +%s)
     while IFS=$'\t' read -r job st ts pid prev log; do
         [ "$st" = running ] || continue
@@ -197,6 +215,11 @@ overrunning_runs() {
         run_alive "$pid" "$job" || continue
         limit=$((prev * OVERRUN_FACTOR))
         [ "$limit" -ge "$OVERRUN_MIN_S" ] || limit="$OVERRUN_MIN_S"
+        job_min=$(overrun_job_min "$job")
+        case "$job_min" in
+            ''|*[!0-9]*) ;;
+            *) [ "$limit" -ge "$job_min" ] || limit="$job_min" ;;
+        esac
         age=$((now - ts))
         [ "$age" -gt "$limit" ] || continue
         printf '%s@%s\tcron-overrun: %s running %sm (previous run %ss) pid %s :: log %s\n' \
