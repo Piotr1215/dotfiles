@@ -23,6 +23,14 @@
 # cron-error nudge then tells Kendra once per failure streak). A failed read
 # leaves the state untouched, so nothing is lost.
 #
+# It reports no input count to the wrapper's volume check. Spacelift keeps a
+# notification visible for about a day, so an empty answer is the normal
+# state on a quiet day (all of 13 Dec), and a count cannot tell that from a
+# blind read: it fired false blind alerts on 5 and 15 Dec and caught none.
+# The blind reads that exist fail loudly instead: a revoked key or a changed
+# API exits 1, and so does a key that is no longer an account admin, since
+# the bell is account-level and such a key would read an empty list.
+#
 # Usage: __spacelift_notifications.sh
 #
 # Env: SPACELIFT_EVENTS_STATE (state dir), SPACELIFT_EVENTS_LOG (event log),
@@ -41,7 +49,7 @@ APP_URL="${SPACELIFT_EVENTS_URL:-https://loft.app.spacelift.io}"
 FIRST_HOURS="${SPACELIFT_EVENTS_FIRST_HOURS:-24}"
 KEEP_DAYS="${SPACELIFT_EVENTS_KEEP_DAYS:-30}"
 
-QUERY='query { searchNotifications(input: {first: 50, orderBy: {field: "lastOccurrenceAt", direction: DESC}}) { edges { node { id title body dismissed severity lastOccurrenceAt occurrencesCount target groupingKey } } } }'
+QUERY='query { viewer { admin } searchNotifications(input: {first: 50, orderBy: {field: "lastOccurrenceAt", direction: DESC}}) { edges { node { id title body dismissed severity lastOccurrenceAt occurrencesCount target groupingKey } } } }'
 
 # One TSV row per notification: id, count, last occurrence, dismissed,
 # severity, kind, target, title, body. Text fields lose tabs and line breaks.
@@ -72,7 +80,7 @@ append_record() {
 }
 
 main() {
-    local out rows row_count now first=0 hits=0 id count last dismissed severity kind target title body
+    local out rows now first=0 hits=0 id count last dismissed severity kind target title body
     local -A seen=()
     mkdir -p "$STATE_DIR"
     exec 8>"$STATE_DIR/lock"
@@ -90,7 +98,10 @@ main() {
         echo "ERROR: unexpected searchNotifications answer: ${out:0:300}" >&2
         exit 1
     fi
-    row_count="$(jq -r '.data.searchNotifications.edges | length' <<<"$out")"
+    if ! jq -e '.data.viewer.admin == true' <<<"$out" >/dev/null 2>&1; then
+        echo "ERROR: the spacectl key is not an account admin, so account notifications would read empty: ${out:0:300}" >&2
+        exit 1
+    fi
     now="$(date +%s)"
     if [[ -f "$STATE_DIR/seen" ]]; then
         while IFS=$'\t' read -r id count _; do
@@ -126,9 +137,6 @@ main() {
     rm -f "$STATE_DIR/seen.new"
 
     echo "SUMMARY: records=$hits"
-    if [[ -n "${CRON_COUNT_FILE:-}" ]]; then
-        printf '%s\n' "$row_count" >"$CRON_COUNT_FILE"
-    fi
     ((hits == 0)) || exit 2
 }
 

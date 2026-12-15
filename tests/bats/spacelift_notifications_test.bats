@@ -49,7 +49,8 @@ serve() {
   local edges
   edges="$(printf '%s\n' "${NODES[@]}" | jq -sc .)"
   [[ "${#NODES[@]}" -gt 0 ]] || edges='[]'
-  jq -nc --argjson e "$edges" '{data: {searchNotifications: {edges: $e}}}' >"$SL_FIXTURE"
+  jq -nc --argjson e "$edges" --argjson admin "${SL_ADMIN:-true}" \
+    '{data: {viewer: {admin: $admin}, searchNotifications: {edges: $e}}}' >"$SL_FIXTURE"
 }
 
 records() {
@@ -69,7 +70,7 @@ record_count() {
   run "$SCRIPT"
   [ "$status" -eq 2 ]
   [ "$(record_count)" -eq 1 ]
-  [ "$(cat "$CRON_COUNT_FILE")" -eq 2 ]
+  [ ! -e "$CRON_COUNT_FILE" ]
   line="$(records)"
   [ "$(awk -F'\t' '{print NF}' <<<"$line")" -eq 4 ]
   [ "$(cut -f2,3 <<<"$line")" = $'spacelift\tCould not notify VCS:' ]
@@ -141,12 +142,14 @@ record_count() {
   cmp "${SPACELIFT_EVENTS_STATE}/seen" "${WORK}/seen.before"
 }
 
-@test "an empty notification list is a clean run" {
+@test "an empty notification list is a clean run that reports no count" {
+  # Spacelift keeps a notification about a day, so empty is a normal quiet
+  # day; a count of 0 would read as blind to the volume check.
   serve
   run "$SCRIPT"
   [ "$status" -eq 0 ]
   [[ "$output" == "SUMMARY: records=0" ]]
-  [ "$(cat "$CRON_COUNT_FILE")" -eq 0 ]
+  [ ! -e "$CRON_COUNT_FILE" ]
 }
 
 
@@ -171,4 +174,27 @@ record_count() {
   [ "$status" -eq 2 ]
   [ "$(record_count)" -eq 1 ]
   [ ! -e "${WORK}/count" ]
+}
+
+@test "a key that lost account admin exits 1 instead of reading an empty bell" {
+  node n1 1 60 false ERROR vcs-failure stack/s1 "Could not notify VCS" "500"
+  serve
+  run "$SCRIPT"
+  [ "$status" -eq 2 ]
+  cp "${SPACELIFT_EVENTS_STATE}/seen" "${WORK}/seen.before"
+  NODES=()
+  SL_ADMIN=false serve
+  run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not an account admin"* ]]
+  [ "$(record_count)" -eq 1 ]
+  cmp "${SPACELIFT_EVENTS_STATE}/seen" "${WORK}/seen.before"
+}
+
+@test "an answer without the viewer exits 1" {
+  serve
+  jq -c 'del(.data.viewer)' "$SL_FIXTURE" >"${WORK}/a" && mv "${WORK}/a" "$SL_FIXTURE"
+  run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not an account admin"* ]]
 }
