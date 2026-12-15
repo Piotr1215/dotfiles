@@ -260,13 +260,22 @@
         - cargo-update
         - agg
         - tealdeer
-        - taskwarrior-tui
         - zoxide
         - git-delta
         - llmfit
         - grex
       register: cargo_install
       changed_when: "'already exists' not in cargo_install.stderr"
+
+    - name: Install Taskwarrior TUI from the fork
+      become: false
+      command: "{{ playbook_dir }}/../scripts/__build_taskwarrior_tui.sh --install"
+      register: tui_install
+      changed_when: "'Installed ' in tui_install.stdout"
+
+    - name: Enable the Taskwarrior TUI updater
+      become: false
+      command: "{{ playbook_dir }}/../scripts/__build_taskwarrior_tui.sh --setup"
 
     # tealdeer needs a page cache before it will render anything, including
     # the custom cheat pages in tealdeer-pages/ used by __config_bindings_help.sh.

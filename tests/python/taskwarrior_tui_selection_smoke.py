@@ -67,6 +67,8 @@ def main():
     for index, kind in enumerate(("draft", "command", "page", "agent"), start=2):
         tasks[index]["tags"] = ["piotr", "started", kind]
         tasks[index]["start"] = "20260102T000000Z"
+        if kind == "agent":
+            tasks[index]["annotations"] = [{"entry": "20260102T000000Z", "description": "cmd: ~/.claude/scripts/__spawn_agent.sh --name worker"}]
     run("task", "import", "-", input=json.dumps(tasks), env=env)
     ordered = sorted(json.loads(run("task", "export", env=env)), key=lambda t: t["id"])
     name = f"twoy-selection-test-{os.getpid()}"
@@ -138,6 +140,8 @@ def main():
             keys("s")
             wait_for(lambda: nav_log.read_text() == first + f"start {first_id}\n", "s start hook opens handoff once")
             wait_for(lambda: "start" in json.loads(run("task", ordered[0]["uuid"], "export", env=env))[0], "s starts task")
+            keys("C-r")
+            time.sleep(1)
             keys("s")
             wait_for(lambda: "start" not in json.loads(run("task", ordered[0]["uuid"], "export", env=env))[0], "s stops task")
             wait_for(lambda: stop_log.exists() and f"{first_id} 1\n" in stop_log.read_text(), "s stop sets HANDOFF_SWITCH=1")
