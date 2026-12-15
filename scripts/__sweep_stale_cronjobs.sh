@@ -20,8 +20,21 @@
 # --sweep-stale is its batch entry point, kept in the wrapper because that is
 # where the per-marker logic already lives).
 #
-# Usage (crontab):
-#   @reboot /path/__sweep_stale_cronjobs.sh
+# Healing a marker is routine work, not a finding: each healed job already
+# shows its own amber `interrupted` state. So the batch exit 2 ("swept one or
+# more") becomes 0 here, and a SUMMARY line names the count for the wrapper.
+#
+# Usage (crontab, wrapped so the run has state like every other job):
+#   @reboot /path/__cron_run.sh __sweep_stale_cronjobs -- /path/__sweep_stale_cronjobs.sh
 set -eo pipefail
 
-exec "$(dirname "${BASH_SOURCE[0]}")/__cron_run.sh" --sweep-stale
+rc=0
+out=$("$(dirname "${BASH_SOURCE[0]}")/__cron_run.sh" --sweep-stale) || rc=$?
+[ -n "$out" ] && printf '%s\n' "$out"
+case "$rc" in
+    0|2) ;;
+    *) echo "SUMMARY: sweep failed (exit ${rc})"; exit "$rc" ;;
+esac
+swept=0
+[ -n "$out" ] && swept=$(grep -c '^swept stale running marker:' <<<"$out" || true)
+echo "SUMMARY: healed=${swept} stale running marker(s)"
