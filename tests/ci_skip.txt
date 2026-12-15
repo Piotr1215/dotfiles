@@ -25,6 +25,7 @@ tests/bats/tripwire_test.bats                  # undiagnosed: "the first run arm
 tests/shell/kctx_zsh_hook_test.sh              # sources the hook by its /home/decoder path
 tests/shell/secret_zsh_test.sh                 # undiagnosed: secadd prompts come back empty
 tests/shell/taskwarrior_issue_ready_colors_test.sh # git-crypt: reads .taskrc
+tests/shell/taskwarrior_opsbot_report_test.sh  # git-crypt: reads .taskrc
 tests/shell/tmux_float_binding_test.sh         # builds the .tmux.conf path as "$0/../../.tmux.conf", not a directory
 tests/shell/tmux_pane_cycle_binding_test.sh    # builds the .tmux.conf path as "$0/../../.tmux.conf", not a directory
 tests/python/test_pane_text_candidates.py      # asserts 'explain unique-target', gets 'explain uni'

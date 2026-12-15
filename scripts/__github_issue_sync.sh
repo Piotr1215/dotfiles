@@ -14,6 +14,9 @@
 # 4. Include Triage issues assigned to me or in a team queue I cover.
 # 5. Outside those queues, a Triage issue I assigned myself can still move to
 #    Todo after Linear finishes its triage pass (PHASE 2a).
+# 6. An issue delegated to Ops Bot syncs like the rest, tagged +opsbot and
+#    hidden with a far wait. It gets no prep, +fresh, +updated or Linear write.
+#    `task opsbot` lists these, open and recently done.
 #
 # Note: GitHub issue sync was removed in v1.0-with-github-sync (no GitHub issues assigned)
 
@@ -33,6 +36,11 @@ IFS=$'\n\t'
 # delete, uses this filter instead. Updates never touch `wait:`, so a waiting
 # task stays hidden.
 TASK_LIVE_FILTER=( '(status:pending or status:waiting)' )
+
+# Linear user id of Ops Bot. An issue delegated to it keeps Piotr as assignee,
+# so it stays in his feed. Its task syncs like his own work, tagged +opsbot and
+# hidden from his board; the opsbot report in .taskrc shows it.
+LINEAR_OPSBOT_ID=84848f62-ed6d-4081-9c60-669edde86913
 
 # Retry transient database contention while preserving the final command output.
 task_with_retry() { task_retry_command task "$@"; }
@@ -1345,14 +1353,15 @@ create_and_annotate_task() {
     local issue_slack_urls="${12}"
     local issue_link_urls="${13}"
     local full_title="${14:-$issue_description}"
-    local is_triage="${15:-false}" team="${16:-}"
+    local is_triage="${15:-false}" team="${16:-}" is_opsbot="${17:-false}"
 
     log "Creating new task for issue: $issue_description"
     
     # Determine if fresh tag should be added based on status
-    # Fresh tag should be added for statuses where work hasn't started yet
+    # Fresh tag should be added for statuses where work hasn't started yet.
+    # Ops Bot's work is not Piotr's to triage, so it never starts fresh.
     local fresh_tag=""
-    if [[ "$is_triage" != true && ! "$issue_status" =~ ^(In\ Progress|Investigating|In\ Review)$ ]]; then
+    if [[ "$is_triage" != true && "$is_opsbot" != true && ! "$issue_status" =~ ^(In\ Progress|Investigating|In\ Review)$ ]]; then
         fresh_tag="+fresh"
     fi
     
@@ -1364,6 +1373,8 @@ create_and_annotate_task() {
     if [[ "$is_triage" == true ]]; then
         tag_args+=(+linear_triage "linear_team:$team")
     fi
+    # Created hidden, so a delegated issue never reaches Piotr's board.
+    [[ "$is_opsbot" == true ]] && tag_args+=(+opsbot wait:2099-01-01 "linear_status:$issue_status")
     [[ "${SELECTED_SYNC:-0}" == 1 ]] && tag_args+=("+work")
     task_uuid=$(create_task "$issue_description" "${tag_args[@]}" "project:$project_name" "linear_issue_id:$issue_number")
     
@@ -1548,22 +1559,22 @@ PY
     done
 }
 
-# Hide a delegated pending task without losing its notes, and restore only a
-# wait installed by this sync when the delegation is removed.
+# Keep a delegated task off Piotr's board without losing its notes: +opsbot and
+# a far wait. Restore only a wait this sync installed when delegation ends.
 sync_opsbot_wait() {
     local uuid="$1" delegate="$2" row
     [[ -n "$uuid" && "$uuid" != null ]] || return 0
     row=$(sync_task_export "$uuid") || return 1
     row=$(jq -ce 'if length == 1 then .[0] else error("expected one task") end' <<<"$row") || return 1
-    if [[ "$delegate" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
+    if [[ "$delegate" == "$LINEAR_OPSBOT_ID" ]]; then
         # Taskwarrior 3 exports a hidden task as pending with a future wait, so
-        # status alone cannot tell a suspended task from one still to hide. A
+        # status alone cannot tell a hidden task from one still to hide. A
         # repeat mod changed nothing yet cost __tw.sh 10 to 50 s per task per run.
-        if jq -e '.status == "pending" and ((((.tags // []) | index("opsbot_suspended")) == null) or ((.wait // "") == ""))' <<<"$row" >/dev/null; then
-            "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" +opsbot_suspended wait:2099-01-01 || return 1
+        if jq -e '.status == "pending" and ((((.tags // []) | index("opsbot")) == null) or ((.wait // "") == ""))' <<<"$row" >/dev/null; then
+            "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" +opsbot wait:2099-01-01 || return 1
         fi
-    elif jq -e '(.tags // []) | index("opsbot_suspended") != null' <<<"$row" >/dev/null; then
-        "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" -opsbot_suspended wait: || return 1
+    elif jq -e '(.tags // []) | index("opsbot") != null' <<<"$row" >/dev/null; then
+        "${LINEAR_SYNC_TW:-$HOME/.claude/scripts/__tw.sh}" mod "$uuid" -opsbot wait: || return 1
     fi
 }
 
@@ -1615,6 +1626,10 @@ sync_to_taskwarrior() {
     # space-joined list would arrive at the callee as one unsplittable token.
     slack_urls=$(echo "$issue_line" | jq -r '(.slack_urls // []) | .[]')
     link_urls=$(echo "$issue_line" | jq -r '(.link_urls // []) | .[]')
+    # Every stage needs this: Ops Bot's tasks skip prep, +fresh, +updated and
+    # Linear writes, and carry the Linear status for the opsbot report.
+    local is_opsbot
+    is_opsbot=$(jq -r --arg bot "$LINEAR_OPSBOT_ID" '.delegate_id == $bot' <<<"$issue_line")
 
     if [[ -z "${sync_stage:-}" || "$sync_stage" == identity ]]; then
         log "Processing Issue ID: $issue_id, Description: $issue_description"
@@ -1688,17 +1703,6 @@ sync_to_taskwarrior() {
                 fi
             done < <(jq -r '.previous_identifiers[]?' <<<"$issue_line")
         fi
-        if [[ "$(jq -r '.delegate_known // false' <<<"$issue_line")" == true ]]; then
-            local delegate_id
-            delegate_id=$(jq -r '.delegate_id // empty' <<<"$issue_line")
-            if [[ "${triage_dry_run:-false}" != true ]]; then
-                sync_opsbot_wait "$existing_task_uuid" "$delegate_id" || return 1
-            fi
-            if [[ "$delegate_id" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
-                log "Skipping $issue_number: delegated to Ops Bot"
-                return 0
-            fi
-        fi
         if [[ "${triage_dry_run:-false}" != true && -n "$existing_task_uuid" && "$existing_task_uuid" != null && -n "$issue_number" ]]; then
             local old_identifier
             old_identifier=$(sync_task_field "$existing_task_uuid" linear_issue_id) || return
@@ -1734,7 +1738,8 @@ sync_to_taskwarrior() {
         fi
 
         # Keep the existing self-assignment transition outside owned queues.
-        if [[ "$is_triage" == true && "$triage_queue" != true && "${SELECTED_SYNC:-0}" != 1 && "${triage_only:-false}" != true ]] &&
+        # Ops Bot owns a delegated issue's Linear state, so leave it alone.
+        if [[ "$is_triage" == true && "$triage_queue" != true && "$is_opsbot" != true && "${SELECTED_SYNC:-0}" != 1 && "${triage_only:-false}" != true ]] &&
             move_triage_issue_to_todo "$issue_number"; then
             issue_status="Todo"
             is_triage=false
@@ -1769,6 +1774,12 @@ sync_to_taskwarrior() {
             return 0
         fi
 
+        # Hide or restore an existing task as delegation changes. A new task for
+        # a delegated issue is created hidden, in create_and_annotate_task.
+        if [[ "$(jq -r '.delegate_known // false' <<<"$issue_line")" == true ]]; then
+            sync_opsbot_wait "$task_uuid" "$(jq -r '.delegate_id // empty' <<<"$issue_line")" || return 1
+        fi
+
         # Carry a Linear title rename onto the task, so its description keeps
         # matching the feed. Only for a match by linear_issue_id: that match is
         # authoritative, while a description match already means the titles agree.
@@ -1800,7 +1811,7 @@ sync_to_taskwarrior() {
 
     if [[ -z "$task_uuid" || "$task_uuid" == "null" ]]; then
         log "No valid existing task found - creating new task"
-        create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title" "$is_triage" "$team" || return
+        create_and_annotate_task "$issue_description" "$issue_repo_name" "$issue_url" "$issue_number" "$project_name" "$issue_status" "$issue_due_date" "$issue_priority" "$cycle_number" "$issue_updated_at" "$pr_url" "$slack_urls" "$link_urls" "$full_title" "$is_triage" "$team" "$is_opsbot" || return
         if [[ -n "$issue_number" ]]; then
             local created_task_uuid created_export added_marker=""
             if [[ "${sync_stage:-}" == identity ]]; then
@@ -1830,6 +1841,8 @@ sync_to_taskwarrior() {
                     sync_latest[sync_index]=""
                     if [[ "$is_triage" == true ]]; then
                         log "TRIAGE ADDED $team $issue_number"
+                    elif [[ "$is_opsbot" == true ]]; then
+                        log "OPSBOT ADDED $issue_number (hidden, no prep)"
                     else
                         SYNC_NEW_ISSUE_IDS+=("$issue_number")
                     fi
@@ -1838,6 +1851,8 @@ sync_to_taskwarrior() {
                 if [[ "$is_triage" == true ]]; then
                     update_linear_triage_details "$created_task_uuid" "$issue_line" "$(sanitize_description "$full_title")" || return
                     log "TRIAGE ADDED $team $issue_number"
+                elif [[ "$is_opsbot" == true ]]; then
+                    log "OPSBOT ADDED $issue_number (hidden, no prep)"
                 else
                     SYNC_NEW_ISSUE_IDS+=("$issue_number")
                 fi
@@ -1903,7 +1918,7 @@ sync_to_taskwarrior() {
                 #   +triaged is the durable "already seen" marker, so it vetoes here.
                 # - Issue status indicates work hasn't actually started (Todo is still fresh)
                 elif [[ "$has_fresh" == "false" && "$has_started" == "false" && "$has_review" == "false" && -z "$has_start_time" ]] &&
-                    [[ "$has_triaged" == "false" && "$is_triage" != true ]] &&
+                    [[ "$has_triaged" == "false" && "$is_triage" != true && "$is_opsbot" != true ]] &&
                     [[ ! "$issue_status" =~ ^(In\ Progress|Investigating|In\ Review)$ ]]; then
                     log "Adding missing +fresh tag to existing task"
                     task rc.confirmation=no modify "$task_uuid" +fresh
@@ -1912,6 +1927,11 @@ sync_to_taskwarrior() {
 
             # Update task status based on current Linear issue status
             update_task_status "$task_uuid" "$issue_status" "$issue_priority" "$is_triage" "$team" || return
+            # The project view refresh writes linear_status only for visible
+            # tasks, so the sync keeps it for the hidden ones the opsbot report lists.
+            if [[ "$is_opsbot" == true && "$(jq -r '.[0].linear_status // empty' <<<"$task_json")" != "$issue_status" ]]; then
+                task rc.confirmation=no modify "$task_uuid" "linear_status:$issue_status" || return
+            fi
             if [[ "$is_triage" == true ]]; then
                 update_linear_triage_details "$task_uuid" "$issue_line" "$(sanitize_description "$full_title")" || return
             fi
@@ -1991,6 +2011,8 @@ sync_to_taskwarrior() {
                             log "Task annotation covers Linear activity ($latest_annotation), watermark bumped without +updated"
                         elif [[ -n "$last_actor_id" && "$last_actor_id" == "$LINEAR_USER_ID" && "$actor_epoch" -gt "$stored_epoch" ]]; then
                             log "Newest activity in this window is our own write ($last_actor_at), watermark bumped without +updated"
+                        elif [[ "$is_opsbot" == true ]]; then
+                            log "Issue is delegated to Ops Bot, watermark bumped without +updated"
                         else
                             has_fresh_tag=$(sync_task_export "$task_uuid" | jq -r '.[0].tags | if . then contains(["fresh"]) else false end') || return
                             if [[ "$has_fresh_tag" != "true" && "$is_triage" != true ]]; then
@@ -2350,13 +2372,6 @@ selected_sync() {
     current_row=$(task "$uuid" export) || return 1
     current_identity=$(jq -ce --arg uuid "$uuid" 'if type == "array" and length == 1 and .[0].uuid == $uuid then .[0] else error("task not found") end | select(.status == "pending" or .status == "waiting") | {uuid,status,linear_issue_id,view_issue,view_key,is_view: ((.tags // []) | index("view") != null)}' <<<"$current_row") || { echo "Selected task is no longer live" >&2; return 1; }
     [[ "$row_identity" == "$current_identity" ]] || { echo "Selected task changed during refresh" >&2; return 1; }
-    if [[ "$(jq -r '.delegate.id // empty' <<<"$issue")" == 84848f62-ed6d-4081-9c60-669edde86913 ]]; then
-        if ! jq -e '((.tags // []) | index("view")) != null' <<<"$row" >/dev/null; then
-            sync_opsbot_wait "$uuid" 84848f62-ed6d-4081-9c60-669edde86913 || return 1
-        fi
-        log "Skipping $key: delegated to Ops Bot"
-        return 0
-    fi
     state=$(jq -r '.state.name' <<<"$issue")
     assignee=$(jq -r '.assignee.id // empty' <<<"$issue")
     is_triage=$(jq -r '.is_triage' <<<"$normalized")

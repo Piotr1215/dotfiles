@@ -107,7 +107,7 @@ teardown() {
 # ENVIRONMENT VALIDATION TESTS
 # ====================================================
 
-@test "ops bot delegation hides and restores only sync-suspended tasks" {
+@test "ops bot delegation hides and restores only sync-hidden tasks" {
     export LINEAR_SYNC_TW="$TEST_DIR/tw"
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$TEST_DIR/tw_calls"\n' > "$LINEAR_SYNC_TW"
     chmod +x "$LINEAR_SYNC_TW"
@@ -115,43 +115,54 @@ teardown() {
     printf '%s\n' '[{"uuid":"u1","status":"pending","tags":[]}]' > "$TEST_DIR/row"
     run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
     [ "$status" -eq 0 ]
-    grep -Fx 'mod u1 +opsbot_suspended wait:2099-01-01' "$TEST_DIR/tw_calls"
-    printf '%s\n' '[{"uuid":"u1","status":"waiting","tags":["opsbot_suspended"]}]' > "$TEST_DIR/row"
+    grep -Fx 'mod u1 +opsbot wait:2099-01-01' "$TEST_DIR/tw_calls"
+    printf '%s\n' '[{"uuid":"u1","status":"pending","wait":"20981231T230000Z","tags":["opsbot"]}]' > "$TEST_DIR/row"
     run sync_opsbot_wait u1 ''
     [ "$status" -eq 0 ]
-    grep -Fx 'mod u1 -opsbot_suspended wait:' "$TEST_DIR/tw_calls"
+    grep -Fx 'mod u1 -opsbot wait:' "$TEST_DIR/tw_calls"
     : > "$TEST_DIR/tw_calls"
-    printf '%s\n' '[{"uuid":"u1","status":"waiting","tags":[]}]' > "$TEST_DIR/row"
-    run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
+    # A wait Piotr set himself, with no +opsbot, survives a delegate change.
+    printf '%s\n' '[{"uuid":"u1","status":"pending","wait":"20300101T000000Z","tags":[]}]' > "$TEST_DIR/row"
+    run sync_opsbot_wait u1 ''
     [ "$status" -eq 0 ]
     [ ! -s "$TEST_DIR/tw_calls" ]
 }
 
-@test "ops bot delegation leaves an already suspended taskwarrior 3 task alone" {
+@test "ops bot delegation leaves an already hidden taskwarrior 3 task alone" {
     # Taskwarrior 3 exports a hidden task as pending with a future wait. Each
     # sync run re-modded all 17 such tasks on 12 Dec, 10 to 50 s apiece.
     export LINEAR_SYNC_TW="$TEST_DIR/tw"
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$TEST_DIR/tw_calls"\n' > "$LINEAR_SYNC_TW"
     chmod +x "$LINEAR_SYNC_TW"
     task() { cat "$TEST_DIR/row"; }
-    printf '%s\n' '[{"uuid":"u1","status":"pending","wait":"20981231T230000Z","tags":["opsbot_suspended"]}]' > "$TEST_DIR/row"
+    printf '%s\n' '[{"uuid":"u1","status":"pending","wait":"20981231T230000Z","tags":["opsbot"]}]' > "$TEST_DIR/row"
     run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
     [ "$status" -eq 0 ]
     [ ! -s "$TEST_DIR/tw_calls" ]
-    # A suspended tag whose wait someone cleared is hidden again.
-    printf '%s\n' '[{"uuid":"u1","status":"pending","tags":["opsbot_suspended"]}]' > "$TEST_DIR/row"
+    # A +opsbot task whose wait someone cleared is hidden again.
+    printf '%s\n' '[{"uuid":"u1","status":"pending","tags":["opsbot"]}]' > "$TEST_DIR/row"
     run sync_opsbot_wait u1 84848f62-ed6d-4081-9c60-669edde86913
     [ "$status" -eq 0 ]
-    grep -Fx 'mod u1 +opsbot_suspended wait:2099-01-01' "$TEST_DIR/tw_calls"
+    grep -Fx 'mod u1 +opsbot wait:2099-01-01' "$TEST_DIR/tw_calls"
 }
 
-@test "ops bot delegated issue does not create a task" {
+@test "ops bot delegated issue is created hidden, with no prep and no linear write" {
     task() { echo '[]'; }
-    create_and_annotate_task() { echo created > "$TEST_DIR/created"; }
-    run sync_to_taskwarrior '{"id":"x","description":"test","repository":"linear","html_url":"https://linear.app/x","issue_id":"ENGAI-559","project":"ai","status":"Todo","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
-    [ "$status" -eq 0 ]
-    [ ! -e "$TEST_DIR/created" ]
-    [[ "$output" == *'delegated to Ops Bot'* ]]
+    create_and_annotate_task() { printf '%s\n' "$@" > "$TEST_DIR/created_args"; SYNC_CREATED_UUID="u-$4"; }
+    move_triage_issue_to_todo() { echo moved > "$TEST_DIR/moved"; }
+    sync_live_snapshot='[]' sync_stage_snapshot='[]' sync_deleted_snapshot='[]' sync_stage=identity
+    sync_uuids=() sync_statuses=() sync_triages=() sync_latest=() SYNC_NEW_ISSUE_IDS=()
+    sync_index=0
+    sync_to_taskwarrior '{"id":"x","description":"test","repository":"linear","html_url":"https://linear.app/x","issue_id":"ENGAI-559","project":"ai","status":"Parked","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+    # The 17th argument tells creation to hide the task.
+    [ "$(sed -n 17p "$TEST_DIR/created_args")" = true ]
+    [ "${sync_uuids[0]}" = u-ENGAI-559 ]
+    [ "${#SYNC_NEW_ISSUE_IDS[@]}" -eq 0 ]
+    # Ops Bot owns the Linear state of a delegated Triage issue.
+    sync_index=1
+    sync_to_taskwarrior '{"id":"y","description":"other","repository":"linear","html_url":"https://linear.app/y","issue_id":"ENGAI-560","project":"ai","status":"Triage","is_triage":true,"delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+    [ "${sync_uuids[1]}" = u-ENGAI-560 ]
+    [ ! -e "$TEST_DIR/moved" ]
 }
 
 @test "overlapping linear sync skips without failing" {
@@ -5505,9 +5516,11 @@ SH
     [ "$(task linear_issue_id:DEVOPS-4 count)" = 1 ]
 }
 
-@test "bulk sync skips an existing ops bot delegated issue" {
+# Real Taskwarrior with the UDAs the opsbot report reads; __tw.sh is replaced by
+# a plain modify so the test stays in the sandbox.
+use_opsbot_sandbox() {
     use_real_task_in_sandbox
-    task add 'delegated issue' linear_issue_id:DEVOPS-4 +triaged >/dev/null
+    printf 'uda.linear_status.type=string\nuda.new_activity.type=date\n' >> "$TASKRC"
     export LINEAR_SYNC_TW="$TEST_DIR/tw"
     cat > "$LINEAR_SYNC_TW" <<'SH'
 #!/bin/bash
@@ -5517,11 +5530,48 @@ shift
 exec "$REAL_TASK_BIN" rc.confirmation=no "$uuid" modify "$@"
 SH
     chmod +x "$LINEAR_SYNC_TW"
-    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"DEVOPS-4","description":"delegated issue","repository":"linear","project":"p","status":"In Review","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+}
+
+@test "bulk sync keeps an existing ops bot delegated issue in step with linear, hidden" {
+    use_opsbot_sandbox
+    task add 'delegated issue' linear_issue_id:DEVOPS-4 +triaged new_activity:2026-12-01T00:00:00Z >/dev/null
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"DEVOPS-4","description":"renamed by the bot","repository":"linear","project":"p","status":"In Review","updated_at":"2026-12-14T10:00:00Z","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
     [ "$status" -eq 0 ]
-    [[ "$output" == *'delegated to Ops Bot'* ]]
-    [ "$(task +opsbot_suspended status:waiting count)" = 1 ]
-    [ "$(task +review status:waiting count)" = 0 ]
+    run task +opsbot status:waiting export
+    [ "$(jq length <<<"$output")" -eq 1 ]
+    [ "$(jq -r '.[0].description' <<<"$output")" = 'renamed by the bot' ]
+    [ "$(jq -r '.[0].linear_status' <<<"$output")" = 'In Review' ]
+    [ "$(jq -r '.[0].new_activity' <<<"$output")" = 20261214T100000Z ]
+    # Status tags follow Linear, but nothing asks Piotr or Gordon to look.
+    [ "$(jq -r '.[0].tags | index("review") != null' <<<"$output")" = true ]
+    [ "$(jq -r '.[0].tags | (index("updated") // index("fresh")) == null' <<<"$output")" = true ]
+    [ "$(task status:pending count)" = 0 ]
+}
+
+@test "bulk sync creates a delegated parked issue hidden, and a rerun changes nothing" {
+    use_opsbot_sandbox
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"ENGAI-571","description":"bot work","repository":"linear","project":"p","status":"Parked","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+    [ "$status" -eq 0 ]
+    [ "${#SYNC_NEW_ISSUE_IDS[@]}" -eq 0 ]
+    [ "$(task status:pending count)" = 0 ]
+    run task +opsbot status:waiting export
+    [ "$(jq length <<<"$output")" -eq 1 ]
+    [ "$(jq -r '.[0].linear_status' <<<"$output")" = Parked ]
+    [ "$(jq -r '.[0].tags | index("fresh") == null' <<<"$output")" = true ]
+    # A second run changes nothing it already wrote.
+    local before
+    before=$(task +opsbot export | jq -c '.[0] | del(.modified, .urgency)')
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"ENGAI-571","description":"bot work","repository":"linear","project":"p","status":"Parked","delegate_known":true,"delegate_id":"84848f62-ed6d-4081-9c60-669edde86913"}'
+    [ "$status" -eq 0 ]
+    [ "$(task +opsbot export | jq -c '.[0] | del(.modified, .urgency)')" = "$before" ]
+}
+
+@test "bulk sync returns a task to the board when ops bot delegation ends" {
+    use_opsbot_sandbox
+    task add 'was delegated' linear_issue_id:DEVOPS-5 +triaged +opsbot wait:2099-01-01 >/dev/null
+    run sync_issues_to_taskwarrior '{"id":"one","issue_id":"DEVOPS-5","description":"was delegated","repository":"linear","project":"p","status":"Todo","delegate_known":true,"delegate_id":null}'
+    [ "$status" -eq 0 ]
+    [ "$(task status:pending linear_issue_id:DEVOPS-5 -opsbot count)" = 1 ]
 }
 
 @test "bulk sync applies the last status when a task appears twice" {
