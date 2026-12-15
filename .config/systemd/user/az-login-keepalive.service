@@ -8,5 +8,4 @@ Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/dev/dotfiles/scripts/__az_login_keepalive.sh
 SyslogIdentifier=az-login-keepalive
-Nice=10
 TimeoutStartSec=5min

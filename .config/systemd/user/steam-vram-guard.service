@@ -7,7 +7,6 @@ Type=simple
 ExecStart=%h/dev/dotfiles/scripts/__steam_vram_guard.sh
 Restart=always
 RestartSec=5
-Nice=10
 StandardOutput=journal
 StandardError=journal
 

@@ -63,8 +63,8 @@ def pace(argv, state_dir, *, now=time.time, sleep=time.sleep, launch=subprocess.
             claims.write(str(now()))
             claims.flush()
         result = launch(['systemd-run', '--user', '--scope', '--quiet',
-                         '--slice=background-automation.slice', '-p', 'CPUQuota=30%',
-                         '/usr/bin/nice', '-n', '10', wrapper, *argv[1:]], env=env)
+                         '--slice=background-automation.slice',
+                         wrapper, *argv[1:]], env=env)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 

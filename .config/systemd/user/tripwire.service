@@ -9,5 +9,4 @@ Type=oneshot
 # classif in ~/.local/bin, yq in /usr/local/bin.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/dev/dotfiles/scripts/__tripwire.sh run
-Nice=10
 TimeoutStartSec=10min

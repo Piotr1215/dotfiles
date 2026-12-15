@@ -50,9 +50,10 @@ class PacingTest(unittest.TestCase):
             self.assertGreaterEqual(calls[1][0] - calls[0][0], 5)
             self.assertEqual(calls[0][1][-5:], ['/wrapper', 'a', '--', 'echo', 'a b'])
             self.assertEqual(calls[0][2]['CRON_PACED_ACTIVE'], '1')
-            self.assertEqual(calls[0][1][:11], ['systemd-run', '--user', '--scope', '--quiet',
-                '--slice=background-automation.slice', '-p', 'CPUQuota=30%',
-                '/usr/bin/nice', '-n', '10', '/wrapper'])
+            self.assertEqual(calls[0][1][:6], ['systemd-run', '--user', '--scope', '--quiet',
+                '--slice=background-automation.slice', '/wrapper'])
+            self.assertNotIn('CPUQuota=30%', calls[0][1])
+            self.assertNotIn('/usr/bin/nice', calls[0][1])
 
     def test_duplicate_skips_while_lock_held(self):
         import fcntl, hashlib
@@ -72,7 +73,7 @@ class PacingTest(unittest.TestCase):
                 for code, expected, state in [(0, 0, 'no-hit'), (2, 0, 'hit'), (7, 7, 'error'), (143, 143, 'interrupted')]:
                     command = 'kill -TERM $$' if code == 143 else f'exit {code}'
                     def launch(args, env):
-                        return subprocess.run(args[10:], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return subprocess.run(args[5:], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     result = pace.pace([wrapper, f'job{code}', '--', 'bash', '-c', command], Path(d) / 'locks',
                                        now=lambda: 1000, sleep=lambda _: None, launch=launch)
                     self.assertEqual(result, expected)

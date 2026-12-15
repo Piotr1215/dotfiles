@@ -8,7 +8,6 @@ Type=simple
 ExecStart=/usr/bin/python3 %h/dev/dotfiles/scripts/__notification_logger.py
 Restart=always
 RestartSec=2
-Nice=10
 StandardOutput=null
 StandardError=journal
 

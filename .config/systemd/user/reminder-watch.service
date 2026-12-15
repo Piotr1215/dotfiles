@@ -8,7 +8,6 @@ Type=simple
 ExecStart=%h/.local/bin/__reminder.sh watch
 Restart=always
 RestartSec=2
-Nice=10
 StandardOutput=journal
 StandardError=journal
 
