@@ -848,12 +848,13 @@ handle_task_completion() {
         return
     fi
 
-    # We should only handle pending tasks
+    # Handle live tasks only. Taskwarrior 3 export calls a hidden task pending,
+    # but `_get status` calls it waiting, so checking pending alone left every
+    # hidden Ops Bot task open after its issue finished (ENGAI-558, 15 Dec).
     local status
     status=$(task_get_optional "$task_uuid".status) || return
 
-    if [[ "$status" != "pending" ]]; then
-        # Skip non-pending tasks entirely
+    if [[ "$status" != "pending" && "$status" != "waiting" ]]; then
         return
     fi
 

@@ -5574,6 +5574,18 @@ SH
     [ "$(task status:pending linear_issue_id:DEVOPS-5 -opsbot count)" = 1 ]
 }
 
+@test "a hidden ops bot task completes when its issue finishes in linear" {
+    # Taskwarrior 3 export says pending for a hidden task, but _get status says
+    # waiting. A pending-only check left ENGAI-558 open after Ready for Release.
+    use_opsbot_sandbox
+    task add 'finished by the bot' linear_issue_id:ENGAI-558 +opsbot wait:2099-01-01 >/dev/null
+    [ "$(task _get 1.status)" = waiting ]
+    check_linear_issue_status() { echo completed; }
+    run reconcile_absent_linear_task "$(task linear_issue_id:ENGAI-558 export | jq -c '.[0]')"
+    [ "$status" -eq 0 ]
+    [ "$(task +opsbot status:completed count)" = 1 ]
+}
+
 @test "bulk sync applies the last status when a task appears twice" {
     use_real_task_in_sandbox
     task add 'duplicate issue' linear_issue_id:DEVOPS-42 +triaged >/dev/null
