@@ -5,7 +5,6 @@ Description=Keep Piotr's per-project taskwarrior-tui view live every 10 minutes
 OnBootSec=2min
 OnUnitActiveSec=10min
 RandomizedDelaySec=30s
-Persistent=true
 Unit=project-view.service
 
 [Install]
