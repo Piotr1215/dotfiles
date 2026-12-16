@@ -75,7 +75,11 @@ OVERRUN_FACTOR="${CRON_OVERRUN_FACTOR:-4}"
 # so its run time follows how much moved: a big ~/.claude move ran 4.3 h clean
 # on 13 Dec, and all seven of its overruns from 3 to 15 Dec ended exit 0.
 # 6 h still catches a sweep that never finishes, which nothing else pages on.
-OVERRUN_JOB_MIN="${CRON_OVERRUN_JOB_MIN:-__r2r_repo_sha_sweep=21600}"
+# The weekly forced re-walk of all 54 repos is the same shape: clean runs took
+# 20, 30 and 85 min in November and about 50 min on 16 Dec, but its previous
+# run read 170 s because that run deferred 53 repos on a busy store, so 4x it
+# fell under the 30 min default and woke an agent at 30 min.
+OVERRUN_JOB_MIN="${CRON_OVERRUN_JOB_MIN:-__r2r_repo_sha_sweep=21600 __r2r_repo_periodic_resync=21600}"
 BLIND_STATE="${CRON_BLIND_NUDGE_STATE:-$HOME/.claude/data/cron-blind-nudged.json}"
 VOLUME_BIN="${CRON_VOLUME_BIN:-$(dirname "${BASH_SOURCE[0]}")/__cron_volume.py}"
 TIMER_STATE="${CRON_TIMER_NUDGE_STATE:-$HOME/.claude/data/cron-timer-nudged.json}"
@@ -364,6 +368,8 @@ timer_doc() {
 # Start the service of each lost timer in $1, counting starts in HEALED_N.
 heal_lost() {
     local job svc
+    # The check writes "lost" only on a lost timer, so most runs need no jq here.
+    case "$1" in *'"lost"'*) ;; *) return 0 ;; esac
     while IFS=$'\t' read -r job svc; do
         if [ -z "$job" ] || [ -z "$svc" ]; then continue; fi
         if [ "$DRY_RUN" -eq 1 ]; then

@@ -416,6 +416,20 @@ S
     [[ "$(cat "$SENT")" == "intake cron-overrun: slow running 121m (previous run 100s)"* ]]
 }
 
+@test "the weekly R2R re-walk has a 6 h floor by default" {
+    seeded
+    wrapper __r2r_repo_periodic_resync
+    running __r2r_repo_periodic_resync 3000 170
+    unset CRON_OVERRUN_JOB_MIN
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$SENT" ]
+    running __r2r_repo_periodic_resync 21700 170
+    STUB_ROUTE=intake run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$SENT")" == "intake cron-overrun: __r2r_repo_periodic_resync running 361m (previous run 170s)"* ]]
+}
+
 @test "a floor for another job leaves the default limit alone" {
     seeded
     wrapper slow
