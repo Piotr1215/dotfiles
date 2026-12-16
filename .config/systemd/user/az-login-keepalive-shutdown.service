@@ -1,0 +1,25 @@
+[Unit]
+Description=Refresh the Azure CLI token when the user session stops, so a night off counts from shutdown
+Documentation=file:///home/decoder/dev/dotfiles/scripts/__az_login_keepalive.sh
+# The 4-hour timer leaves up to 4 hours of idle before a shutdown, and Entra
+# expires the refresh token after 12 idle hours (AADSTS700082). Nights off of
+# about 9 hours still expired it on 12, 15 and 16 Dec 2026: the last refresh
+# came 3 to 4 hours before shutdown. This unit does nothing at start and
+# refreshes once in ExecStop, so the idle clock starts at shutdown. Ordering
+# after network-online.target at start means it stops before it, and the user
+# manager stops before the system network goes down.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AZ_KEEPALIVE_TIMEOUT=30
+ExecStart=/bin/true
+ExecStop=%h/dev/dotfiles/scripts/__az_login_keepalive.sh
+SyslogIdentifier=az-login-keepalive-shutdown
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=default.target
