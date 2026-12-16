@@ -24,7 +24,7 @@ windows:
         - sampler -c ~/.claude/dashboards/claude-dashboard-resources.yml
   - sysadmin:
       panes:
-        - __claude_with_monitor.sh --system-prompt-file ~/.claude/system-prompts/sysadmin-agent-system-prompt.md -- "/ops-sysadmin-agent"
+        - ~/.claude/scripts/__stable_agent_launch.sh sysadmin
   # The sysadmin's intake rules (its runbooks) and which are in effect, refreshed
   # every minute; hit counts refresh every 10 minutes (Piotr, 13 Dec 2026).
   - rules:
