@@ -63,6 +63,26 @@ class TimerRules(unittest.TestCase):
         late['RandomizedDelayUSec'] = ['1min']
         self.assertEqual(timer_check.verdict(timer(NOW - 660), late, {}, NOW)[0], 'ok')
 
+    def test_service_started_by_hand_counts_as_a_run(self):
+        healed = {'ActiveState': ['inactive'], 'InactiveExitTimestamp': [str(int((NOW - 60) * 1_000_000))]}
+        stale = prop(monotonic='OnUnitActiveUSec=5min', activated=NOW - 1080)
+        self.assertEqual(timer_check.verdict(timer(NOW - 34000), stale, {}, NOW)[0], 'overdue')
+        self.assertEqual(timer_check.verdict(timer(NOW - 34000), stale, {}, NOW, healed)[0], 'ok')
+
+    def test_lost_boot_trigger(self):
+        # Live signature of agent-session-metrics.timer on 16 Dec 2026 after a reload at boot+5min+1s.
+        dead = dict(prop(monotonic='OnUnitActiveUSec=5min'), SubState=['elapsed'], NextElapseUSecMonotonic=['infinity'])
+        idle = {'ActiveState': ['inactive']}
+        self.assertTrue(timer_check.lost(dead, idle))
+        self.assertTrue(timer_check.lost(dead))
+        self.assertFalse(timer_check.lost(dead, {'ActiveState': ['activating']}))
+        self.assertFalse(timer_check.lost(dict(dead, SubState=['waiting']), idle))
+        self.assertFalse(timer_check.lost(dict(dead, NextElapseUSecMonotonic=['4min 3s']), idle))
+        self.assertFalse(timer_check.lost(dict(dead, ActiveState=['inactive']), idle))
+        self.assertFalse(timer_check.lost(dict(dead, TimersMonotonic=['{ OnBootUSec=5min ; next_elapse=5min }']), idle))
+        calendar = dict(dead, TimersCalendar=['{ OnCalendar=*-*-* 10:00:00 ; next_elapse=x }'])
+        self.assertFalse(timer_check.lost(calendar, idle))
+
     def test_recent_activation_after_reboot(self):
         self.assertEqual(self.judge(NOW - 86400, prop(activated=NOW - 600))[0], 'ok')
 
@@ -125,6 +145,19 @@ class TimerCLI(unittest.TestCase):
             self.assertEqual(replace.call_count, 1)
             self.assertEqual(Path(replace.call_args.args[0]).parent, state)
 
+    def test_lost_timer_is_marked_in_snapshot(self):
+        self.write_fixture('Id=demo.timer\nActiveState=active\nSubState=elapsed\nNextElapseUSecMonotonic=infinity\n'
+                           'TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=0 }\n'
+                           'TimersMonotonic={ OnBootUSec=5min ; next_elapse=5min }\n'
+                           'ActiveEnterTimestamp=Mon 2026-01-05 00:00:00 UTC\n\n'
+                           'Id=demo.service\nActiveState=inactive\n', last=0)
+        result = self.run_check('--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry = json.loads(result.stdout)['timers']['demo.timer']
+        self.assertEqual(entry, {'verdict': 'ok', 'detail': 'not due yet; lost its boot trigger, no next elapse',
+                                 'service': 'demo.service', 'lost': True})
+        self.assertIn('ok demo.timer: not due yet; lost its boot trigger', self.run_check().stdout)
+
     def test_cache_reused_with_analyze_stub(self):
         bin_dir = self.root / 'bin'
         bin_dir.mkdir()
@@ -157,7 +190,7 @@ class TimerCLI(unittest.TestCase):
             self.assertEqual(timer_check.read_timers(), (rows, 'Id=a.timer\n\nId=b.timer\n'))
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'show', 'a.timer', 'b.timer', '-p',
-                                                'Id,ActiveState,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp,RandomizedDelayUSec,InactiveExitTimestamp'])
+                                                'Id,ActiveState,SubState,NextElapseUSecMonotonic,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp,RandomizedDelayUSec,InactiveExitTimestamp'])
 
     def test_systemctl_show_includes_each_service_once(self):
         rows = [{'unit': 'a.timer', 'activates': 'a.service'}, {'unit': 'b.timer', 'activates': 'a.service'}]

@@ -829,3 +829,63 @@ S
     [[ "$output" == *'timer check failed: invalid JSON document'* ]]
     [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '["backup.timer"]' ]
 }
+
+# lost_timer <verdict>: a timer that lost its boot trigger. A fake systemctl
+# records its argv; with HEAL_TAKES=1 it rewrites the document to a healed timer.
+lost_timer() {
+    jq -n --arg verdict "$1" '{timers:{"metrics.timer":{verdict:$verdict,detail:"no trigger for 11m against a 5m cadence; lost its boot trigger, no next elapse",service:"metrics.service",lost:true}}}' >"$TIMER_DOCUMENT"
+    export CRON_SYSTEMCTL_BIN="$BATS_TEST_TMPDIR/bin/systemctl" CRON_TIMER_HEAL_SETTLE_S=0
+    SYSTEMCTL_CALLS="$BATS_TEST_TMPDIR/systemctl_calls"
+    export SYSTEMCTL_CALLS
+    cat >"$CRON_SYSTEMCTL_BIN" <<'S'
+#!/usr/bin/env bash
+echo "$*" >>"$SYSTEMCTL_CALLS"
+[ "${HEAL_FAIL:-0}" != 1 ] || exit 5
+[ "${HEAL_TAKES:-0}" != 1 ] || jq -n '{timers:{"metrics.timer":{verdict:"ok",detail:"last ran 0s ago",service:"metrics.service"}}}' >"$TIMER_DOCUMENT"
+S
+    chmod +x "$CRON_SYSTEMCTL_BIN"
+}
+
+@test "lost timer is healed by starting its service, nothing announced" {
+    seeded
+    lost_timer overdue
+    HEAL_TAKES=1 FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(cat "$SYSTEMCTL_CALLS")" = '--user start --no-block metrics.service' ]
+    [[ "$output" == *'healed: metrics.timer lost its boot trigger, started metrics.service'* ]]
+    [[ "$output" == *'timers=0 healed=1'* ]]
+    [ ! -e "$EMITTED" ]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '[]' ]
+}
+
+@test "lost timer the heal does not fix is announced with its cause" {
+    seeded
+    lost_timer overdue
+    FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$EMITTED")" == *'timer-stuck: metrics.timer: no trigger for 11m against a 5m cadence; lost its boot trigger, no next elapse; find why'* ]]
+    [ "$(jq -c . "$CRON_TIMER_NUDGE_STATE")" = '["metrics.timer"]' ]
+}
+
+@test "failed heal start is logged and the overdue timer announced" {
+    seeded
+    lost_timer overdue
+    HEAL_FAIL=1 FAKE_EMIT_RC=0 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'ERROR: heal failed: metrics.timer, could not start metrics.service'* ]]
+    [[ "$output" == *'healed=0'* ]]
+    [[ "$(cat "$EMITTED")" == *'timer-stuck: metrics.timer:'* ]]
+}
+
+@test "lost timer not yet overdue is healed quietly; dry run starts nothing" {
+    seeded
+    lost_timer ok
+    run bash "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'would heal: metrics.timer lost its boot trigger, start metrics.service'* ]]
+    [ ! -e "$SYSTEMCTL_CALLS" ]
+    HEAL_TAKES=1 run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+    [ "$(wc -l <"$SYSTEMCTL_CALLS")" -eq 1 ]
+    [ ! -e "$EMITTED" ]
+}

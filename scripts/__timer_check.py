@@ -8,6 +8,13 @@ delay, since the later of its last trigger and activation. While its service
 is still running the timer cannot fire again, so that is ok until the run
 outlasts twice the cadence or an hour, whichever is longer. Calendar cadence is the largest of 32 elapse
 gaps per spec; multiple calendar and monotonic cadences use the smallest.
+
+A timer is also marked lost when systemd will never fire it again this boot:
+elapsed, no next elapse, a repeating OnUnit*Sec trigger, no calendar and an
+idle service. Persistent=true loads the stamp file as a last trigger, so a
+daemon-reload or restart that finds OnBootSec already past drops it as a spent
+one-time trigger (systemd timer.c), and OnUnitActiveSec has no base until the
+service runs. The cron-watch nudge heals it by starting the service once.
 """
 
 import argparse
@@ -37,7 +44,7 @@ def read_timers():
     units = [t['unit'] for t in timers]
     units += sorted({t['activates'] for t in timers if t.get('activates')})
     show = subprocess.run(['systemctl', '--user', 'show', *units, '-p',
-                           'Id,ActiveState,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp,RandomizedDelayUSec,InactiveExitTimestamp'],
+                           'Id,ActiveState,SubState,NextElapseUSecMonotonic,TimersCalendar,TimersMonotonic,ActiveEnterTimestamp,RandomizedDelayUSec,InactiveExitTimestamp'],
                           check=True, capture_output=True, text=True, env=env).stdout
     return timers, show
 
@@ -112,6 +119,22 @@ def activation(value):
     return datetime.strptime(match.group(1), '%Y-%m-%d %H:%M:%S').astimezone().timestamp()
 
 
+RUNNING = ('active', 'activating', 'reloading', 'deactivating')
+
+
+# True when the timer has no trigger left this boot although it should repeat.
+def lost(properties, service=None):
+    if properties.get('ActiveState', [''])[0] != 'active' or properties.get('SubState', [''])[0] != 'elapsed':
+        return False
+    if properties.get('NextElapseUSecMonotonic', [''])[0] != 'infinity':
+        return False
+    if any('OnCalendar=' in value for value in properties.get('TimersCalendar', [])):
+        return False
+    if not any(re.search(r'OnUnit(?:Active|Inactive)USec=', value) for value in properties.get('TimersMonotonic', [])):
+        return False
+    return (service or {}).get('ActiveState', [''])[0] not in RUNNING
+
+
 # Decide one timer's health, in priority order.
 def verdict(timer, properties, cache, now, service=None):
     state = properties['ActiveState'][0]
@@ -121,10 +144,12 @@ def verdict(timer, properties, cache, now, service=None):
     if cadence is None:
         return 'ok', 'no repeating schedule'
     last = int(timer.get('last') or 0) / 1_000_000
-    reference = max(last, activation(properties.get('ActiveEnterTimestamp', [''])[0]))
+    # A service started by hand resets OnUnitActiveSec too, so its last start counts as a run.
+    started = activation((service or {}).get('InactiveExitTimestamp', [''])[0])
+    reference = max(last, started, activation(properties.get('ActiveEnterTimestamp', [''])[0]))
     age = max(0, now - reference)
     service_state = (service or {}).get('ActiveState', [''])[0]
-    if service_state in ('active', 'activating', 'reloading', 'deactivating'):
+    if service_state in RUNNING:
         # A oneshot never enters active; it left inactive when this run began.
         start = activation(service.get('InactiveExitTimestamp', [''])[0]) or activation(service.get('ActiveEnterTimestamp', [''])[0])
         running = max(0, now - start) if start else 0
@@ -168,8 +193,11 @@ def check(as_json=False):
     results = {}
     for timer in timers:
         unit = timer['unit']
-        result, detail = verdict(timer, properties[unit], cache, now.timestamp(), properties.get(timer.get('activates')))
+        service = properties.get(timer.get('activates'))
+        result, detail = verdict(timer, properties[unit], cache, now.timestamp(), service)
         results[unit] = {'verdict': result, 'detail': detail, 'service': timer['activates']}
+        if lost(properties[unit], service):
+            results[unit].update(lost=True, detail=f'{detail}; lost its boot trigger, no next elapse')
         totals[result] += 1
     snapshot = {'at': now.astimezone(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'), 'timers': results, 'totals': totals}
     if cache != before: write_json(cache_path, cache)
@@ -179,7 +207,7 @@ def check(as_json=False):
     else:
         print('timers: {ok} ok, {stopped} stopped, {overdue} overdue'.format(**totals))
         for unit, result in results.items():
-            if result['verdict'] != 'ok': print(f"{result['verdict']} {unit}: {result['detail']}")
+            if result['verdict'] != 'ok' or result.get('lost'): print(f"{result['verdict']} {unit}: {result['detail']}")
 
 
 def main():

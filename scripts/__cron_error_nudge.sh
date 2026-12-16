@@ -80,6 +80,10 @@ BLIND_STATE="${CRON_BLIND_NUDGE_STATE:-$HOME/.claude/data/cron-blind-nudged.json
 VOLUME_BIN="${CRON_VOLUME_BIN:-$(dirname "${BASH_SOURCE[0]}")/__cron_volume.py}"
 TIMER_STATE="${CRON_TIMER_NUDGE_STATE:-$HOME/.claude/data/cron-timer-nudged.json}"
 TIMER_BIN="${CRON_TIMER_BIN:-$(dirname "${BASH_SOURCE[0]}")/__timer_check.py}"
+# A lost timer (see __timer_check.py) is healed by starting its service once,
+# then checked again; only a timer still stuck after that is announced.
+SYSTEMCTL_BIN="${CRON_SYSTEMCTL_BIN:-systemctl}"
+HEAL_SETTLE_S="${CRON_TIMER_HEAL_SETTLE_S:-2}"
 
 # Delivery: the Node snd binary publishing to the NATS agents comms bus, the
 # same transport __auto_triage_nudge.sh and __pr_movement_nudge.sh use to reach
@@ -345,19 +349,48 @@ announce_blind() {
     fi
 }
 
+# Run the timer check into TIMER_DOC; log and return 1 on failure.
+timer_doc() {
+    local err
+    err=$(mktemp) || { log "timer check failed: cannot create stderr file"; return 1; }
+    if ! TIMER_DOC=$(timeout 60 python3 "$TIMER_BIN" check --json 2>"$err"); then
+        log "timer check failed: $(head -n 1 "$err")"
+        rm -f "$err"
+        return 1
+    fi
+    rm -f "$err"
+}
+
+# Start the service of each lost timer in $1, counting starts in HEALED_N.
+heal_lost() {
+    local job svc
+    while IFS=$'\t' read -r job svc; do
+        if [ -z "$job" ] || [ -z "$svc" ]; then continue; fi
+        if [ "$DRY_RUN" -eq 1 ]; then
+            log "would heal: $job lost its boot trigger, start $svc"
+        elif XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" timeout 30 "$SYSTEMCTL_BIN" --user start --no-block "$svc" 2>/dev/null; then
+            log "healed: $job lost its boot trigger, started $svc"
+            HEALED_N=$((HEALED_N + 1))
+        else
+            log "ERROR: heal failed: $job, could not start $svc"
+        fi
+    done < <(jq -r '.timers | to_entries[] | select(.value.lost == true) | "\(.key)\t\(.value.service // "")"' <<<"$1" 2>/dev/null)
+}
+
 # Check timer and announce each transition into stuck, retrying failed sends.
 announce_stuck() {
     TIMER_N=0
     TIMER_FAILED=0
-    local err doc stuck told keep final job detail line where sent='[]' tmp cold=0
-    err=$(mktemp) || { log "timer check failed: cannot create stderr file"; TIMER_FAILED=1; return; }
-    if ! doc=$(timeout 60 python3 "$TIMER_BIN" check --json 2>"$err"); then
-        log "timer check failed: $(head -n 1 "$err")"
-        rm -f "$err"
-        TIMER_FAILED=1
-        return
+    HEALED_N=0
+    local doc stuck told keep final job detail line where sent='[]' tmp cold=0
+    timer_doc || { TIMER_FAILED=1; return; }
+    doc="$TIMER_DOC"
+    heal_lost "$doc"
+    if [ "$HEALED_N" -gt 0 ]; then
+        sleep "$HEAL_SETTLE_S"
+        timer_doc || { TIMER_FAILED=1; return; }
+        doc="$TIMER_DOC"
     fi
-    rm -f "$err"
     if ! stuck=$(jq -ce 'if type == "object" and (.timers | type == "object") and all(.timers[]; type == "object" and (.verdict | type == "string") and (.detail | type == "string")) then [.timers | to_entries[] | select((.value.verdict == "stopped" or .value.verdict == "overdue")) | .key] else error("invalid document") end' <<<"$doc" 2>/dev/null); then
         log "timer check failed: invalid JSON document"
         TIMER_FAILED=1
@@ -565,13 +598,13 @@ main() {
     # Unconditional summary: the wrapper lifts the last non-blank line into the
     # JSON `message` the dashboard shows, and a tally printed only when
     # something happened is indistinguishable from a job that never ran.
-    echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n blind=$BLIND_N timers=$TIMER_N"
+    echo "SUMMARY: mode=$mode errors=$errors_n announced=$announced_n cleared=$cleared_n overruns=$OVERRUN_N graced=$graced_n blind=$BLIND_N timers=$TIMER_N healed=${HEALED_N:-0}"
 
     [ "$rc" -ne 0 ] && return 1
     if [ -n "${CRON_COUNT_FILE:-}" ]; then
         printf '%s\n' "$count" >"$CRON_COUNT_FILE"
     fi
-    [ "$((announced_n + OVERRUN_N + BLIND_N + TIMER_N))" -gt 0 ] && return 2
+    [ "$((announced_n + OVERRUN_N + BLIND_N + TIMER_N + ${HEALED_N:-0}))" -gt 0 ] && return 2
     return 0
 }
 
