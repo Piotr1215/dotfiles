@@ -1,5 +1,9 @@
 [Unit]
 Description=Install verified Taskwarrior TUI updates
+# The timer is Persistent, so its catch-up run fires at boot; without this it
+# ran 19s after boot on 16 Dec, before DNS answered, and failed on github.com.
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
