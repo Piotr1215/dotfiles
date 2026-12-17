@@ -46,6 +46,16 @@ case "$REVIEW_TYPE" in
     *) error_exit $E_INVALID_TYPE "Invalid review type: $REVIEW_TYPE. Must be COMMENT, APPROVE, or REQUEST_CHANGES" ;;
 esac
 
+# commit_id pins the review to the SHA the reviewer checked; without it GitHub uses the latest commit at submission.
+# Review workers (AGENT_PR_REVIEW=1) must supply it.
+COMMIT_ID=$(jq -r '.commit_id // empty' "$JSON_FILE" 2>/dev/null)
+if [[ -n "$COMMIT_ID" && ! "$COMMIT_ID" =~ ^[a-fA-F0-9]{40}$ ]]; then
+    error_exit $E_INVALID_JSON "Invalid commit_id: $COMMIT_ID"
+fi
+if [[ -z "$COMMIT_ID" && "${AGENT_PR_REVIEW:-}" == 1 ]]; then
+    error_exit $E_INVALID_JSON "commit_id (the reviewed head SHA) is required for review workers"
+fi
+
 # Check gh CLI authentication
 if ! gh auth status >/dev/null 2>&1; then
     error_exit $E_GH_AUTH "GitHub CLI not authenticated. Run: gh auth login"
@@ -101,8 +111,9 @@ build_review_json() {
     jq -n \
         --arg body "$REVIEW_BODY" \
         --arg event "$REVIEW_TYPE" \
+        --arg commit_id "$COMMIT_ID" \
         --argjson comments "$comments_array" \
-        '{body: $body, event: $event, comments: $comments}'
+        '{body: $body, event: $event, comments: $comments} + (if $commit_id != "" then {commit_id: $commit_id} else {} end)'
 }
 
 # Build the review JSON
@@ -118,6 +129,12 @@ if [[ "$DRY_RUN" == "--dry-run" ]]; then
     echo "DRY_RUN:"
     echo "$REVIEW_JSON" | jq -c '.'
     exit 0
+fi
+
+# The live head must still be the reviewed SHA right before submitting.
+if [[ -n "$COMMIT_ID" ]]; then
+    LIVE_HEAD=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid -q .headRefOid 2>/dev/null || echo "")
+    [[ "${LIVE_HEAD,,}" == "${COMMIT_ID,,}" ]] || error_exit $E_API_FAIL "PR head moved: reviewed $COMMIT_ID, live ${LIVE_HEAD:-unknown}"
 fi
 
 # Submit review to GitHub with retries
@@ -163,6 +180,10 @@ REVIEW_STATE=$(echo "$RESPONSE" | jq -r '.state // empty' 2>/dev/null)
 COMMENT_COUNT=$(jq '.comments | length' "$JSON_FILE" 2>/dev/null || echo "0")
 
 [[ -z "$REVIEW_ID" ]] && error_exit $E_API_FAIL "No review ID in response"
+REVIEW_COMMIT=$(echo "$RESPONSE" | jq -r '.commit_id // empty' 2>/dev/null)
+if [[ -n "$COMMIT_ID" && "${REVIEW_COMMIT,,}" != "${COMMIT_ID,,}" ]]; then
+    error_exit $E_API_FAIL "Review $REVIEW_ID was submitted on ${REVIEW_COMMIT:-unknown}, not the reviewed $COMMIT_ID"
+fi
 
 # Output success in structured format 
 echo "SUCCESS"
@@ -170,6 +191,7 @@ echo "ID:$REVIEW_ID"
 echo "URL:$REVIEW_URL"
 echo "STATE:$REVIEW_STATE"
 echo "COMMENTS:$COMMENT_COUNT"
+echo "COMMIT:$REVIEW_COMMIT"
 echo "PR:$PR_NUMBER"
 echo "REPO:$REPO"
 
