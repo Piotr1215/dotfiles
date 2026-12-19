@@ -111,6 +111,18 @@ fake_restic() {
 	[ "$status" -eq 0 ]
 }
 
+@test "a day-old snapshot waits out the first hour after boot, then pages" {
+	bash "$SCRIPT" mirror
+	fake_restic "$(date -Iseconds -d '-27 hours')"
+	TASK_BACKUP_UPTIME=840 run bash "$SCRIPT" check
+	[ "$status" -eq 0 ]
+	! grep -q '^curl' "$T/calls"
+	TASK_BACKUP_UPTIME=3700 run bash "$SCRIPT" check
+	[ "$status" -eq 2 ]
+	[[ "$output" == *"task DB is 27 h old"* ]]
+	grep -q '^curl.*Priority: high' "$T/calls"
+}
+
 @test "a new kind of problem pages at once, inside the re-page window" {
 	bash "$SCRIPT" mirror
 	fake_sync "$(date -d '-20 minutes' '+%F %T')"

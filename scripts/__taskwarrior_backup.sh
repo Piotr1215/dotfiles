@@ -13,7 +13,8 @@
 #   daily     __backup.sh at 20:00: a restic snapshot of the DB, briefs and state.
 #   check     every 5 minutes: ntfy page when the NAS is gone, the last good sync
 #             is over 15 minutes old, the state dirs over 30, or the daily
-#             snapshot over 26 hours. Exits 2 on an alert, the cron wrapper's hit.
+#             snapshot over 26 hours, once the box has been up an hour. Exits 2
+#             on an alert, the cron wrapper's hit.
 #
 # Restore, never in place:
 #   tasks:  a scratch TASKDATA plus the sync settings, then `task sync`
@@ -37,6 +38,10 @@ DIRS_MAX_AGE="${TASK_DIRS_MAX_AGE:-1800}"
 # The path __backup.sh puts the daily DB copy under; it marks the snapshots.
 SNAPSHOT_PATH="${TASK_SNAPSHOT_PATH:-$HOME/.local/share/task-backups}"
 SNAPSHOT_MAX_AGE="${TASK_SNAPSHOT_MAX_AGE:-93600}"
+# After a night off and a late boot the last snapshot is already about 26 h old,
+# and the daily backup has not had its turn yet. It ticks every 20 minutes, so
+# an hour of uptime gives it three tries before a page.
+SNAPSHOT_BOOT_GRACE="${TASK_SNAPSHOT_BOOT_GRACE:-3600}"
 REALERT_AFTER="${TASK_REALERT_AFTER:-21600}"
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-$NAS/secure-store}"
 [[ -n "$RESTIC_PASSWORD" ]] || export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$HOME/.config/restic/password}"
@@ -239,7 +244,7 @@ cmd_check() {
 		if [[ -z "$snap" ]]; then
 			problems+=("cannot list snapshots in $RESTIC_REPOSITORY")
 			kinds+=(restic)
-		elif ((now - snap > SNAPSHOT_MAX_AGE)); then
+		elif ((now - snap > SNAPSHOT_MAX_AGE && up > SNAPSHOT_BOOT_GRACE)); then
 			problems+=("newest daily restic snapshot of the task DB is $(((now - snap) / 3600)) h old")
 			kinds+=(daily)
 		fi
