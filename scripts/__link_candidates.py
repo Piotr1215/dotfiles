@@ -179,6 +179,9 @@ ANY_SCHEME = re.compile(r"^[a-z][a-z+-]*://", re.IGNORECASE)
 
 # Vimium C keeps its marks in extension storage, which Firefox names after a
 # per-profile uuid. prefs.js holds that uuid inside an escaped json string.
+VIMIUM_CHROME_ID = "hfjbmagddngcpeloejdejnfgbamkjaeg"
+CHROME_STORE = "Local Extension Settings/%s"
+LOG_BLOCK = 32768
 VIMIUM_UUID = re.compile(r'vimium-c@gdh1995\.cn\\":\\"([0-9a-f-]{36})')
 VIMIUM_STORE = "storage/default/moz-extension+++%s*/idb/*.sqlite"
 LOCAL_MARK = "vimiumMark|"
@@ -607,9 +610,108 @@ def mark_position(stored):
     return packed & 0x1FFF, packed >> 13
 
 
-# Everything Vimium C stored in one profile, as (key, compressed value).
+# A LevelDB number: seven bits a byte, low ones first. Returns where it ends too.
+def varint(raw, at):
+    number = shift = 0
+    while True:
+        byte = raw[at]
+        at += 1
+        number |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return number, at
+
+
+# The writes in a LevelDB log. Each is one batch, cut into pieces where it would
+# cross a 32 KiB block. The last one can be half written, as Chrome has it open.
+def log_batches(raw):
+    at, batch = 0, b""
+    while at + 7 <= len(raw):
+        room = LOG_BLOCK - at % LOG_BLOCK
+        if room < 7:
+            at += room
+            continue
+        size, piece = struct.unpack_from("<HB", raw, at + 4)
+        at += 7
+        if not piece or at + size > len(raw):
+            return
+        batch = raw[at : at + size] if piece in (1, 2) else batch + raw[at : at + size]
+        at += size
+        if piece in (1, 4):
+            yield batch
+
+
+# The rows of one block of a LevelDB table. A key leaves out what it shares with
+# the key before it.
+def block_rows(raw, offset, size):
+    block = raw[offset : offset + size]
+    if raw[offset + size] == 1:
+        block = unsnappy(block)
+    end = len(block) - 4 - 4 * struct.unpack("<I", block[-4:])[0]
+    at, key = 0, b""
+    while at < end:
+        shared, at = varint(block, at)
+        fresh, at = varint(block, at)
+        length, at = varint(block, at)
+        key = key[:shared] + block[at : at + fresh]
+        at += fresh
+        yield key, block[at : at + length]
+        at += length
+
+
+# A LevelDB folder as {key: value}, which is how Chrome keeps an extension's
+# storage. New writes sit in a log and older ones in tables, and the same key can
+# be in several: the highest sequence number is the current one.
+def read_leveldb(folder):
+    newest = {}
+
+    def keep(sequence, live, key, value):
+        if sequence >= newest.get(key, (0,))[0]:
+            newest[key] = (sequence, live, value)
+
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith((".log", ".ldb", ".sst")):
+            continue
+        with open(os.path.join(folder, name), "rb") as handle:
+            raw = handle.read()
+        if name.endswith(".log"):
+            for batch in log_batches(raw):
+                first, count = struct.unpack_from("<QI", batch)
+                at = 12
+                for sequence in range(first, first + count):
+                    live, value = batch[at], b""
+                    size, at = varint(batch, at + 1)
+                    key = batch[at : at + size]
+                    at += size
+                    if live:
+                        size, at = varint(batch, at)
+                        value = batch[at : at + size]
+                        at += size
+                    keep(sequence, live, key, value)
+            continue
+        # The footer names the index block, after the one for metadata.
+        at = len(raw) - 48
+        for _ in range(2):
+            _, at = varint(raw, at)
+        for _, handle in block_rows(raw, *index_handle(raw, at)):
+            for key, value in block_rows(raw, *index_handle(handle, 0)):
+                tail = int.from_bytes(key[-8:], "little")
+                keep(tail >> 8, tail & 1, key[:-8], value)
+    return {key.decode(): value for key, (_, live, value) in newest.items() if live}
+
+
+# Where a block is, as its offset and size.
+def index_handle(raw, at):
+    offset, at = varint(raw, at)
+    return offset, varint(raw, at)[0]
+
+
+# Everything about marks that Vimium C stored in one profile, as (key, value).
 def read_vimium(places, workdir):
     profile = os.path.dirname(places)
+    store = os.path.join(profile, CHROME_STORE % VIMIUM_CHROME_ID)
+    if os.path.isdir(store):
+        return decoded(read_leveldb(store).items(), json.loads)
     with open(os.path.join(profile, "prefs.js")) as handle:
         uuid = VIMIUM_UUID.search(handle.read())
     if not uuid:
@@ -619,11 +721,26 @@ def read_vimium(places, workdir):
     for index, store in enumerate(glob.glob(pattern)):
         conn = sqlite3.connect(copy_db(store, workdir, index))
         try:
-            for key, value in conn.execute("select key, data from object_data"):
-                records.append((idb_key(key), value))
+            rows = conn.execute("select key, data from object_data")
+            named = ((idb_key(key), value) for key, value in rows)
+            records += decoded(named, lambda value: read_clone(unsnappy(value)))
         finally:
             conn.close()
     return records
+
+
+# The records that matter here with their values read. One that cannot be read
+# costs itself only.
+def decoded(records, decode):
+    found = []
+    for key, value in records:
+        if not key.startswith((LOCAL_MARK, GLOBAL_MARK)) and key != "keyMappings":
+            continue
+        try:
+            found.append((key, decode(value)))
+        except (LookupError, TypeError, ValueError, struct.error) as err:
+            print("link candidates: vimium record: %s" % err, file=sys.stderr)
+    return found
 
 
 # The marks among those records as (local, letter, page, x, y, tab). A local mark
@@ -633,13 +750,12 @@ def vim_marks(records):
     for key, value in records:
         try:
             if key.startswith(LOCAL_MARK):
-                place = mark_position(read_clone(unsnappy(value)))
+                place = mark_position(value)
                 marks.append((True, key[-1], key[len(LOCAL_MARK) : -2], *place, -1))
             elif key.startswith(GLOBAL_MARK):
-                mark = read_clone(unsnappy(value))
-                place = mark_position(mark.get("s"))
-                marks.append((False, key[-1], mark["u"], *place, mark.get("t", -1)))
-        except (AttributeError, LookupError, TypeError, ValueError, struct.error) as err:
+                place = mark_position(value.get("s"))
+                marks.append((False, key[-1], value["u"], *place, value.get("t", -1)))
+        except (AttributeError, LookupError, TypeError, ValueError) as err:
             print("link candidates: vimium mark: %s" % err, file=sys.stderr)
     return marks
 
@@ -649,7 +765,7 @@ def vim_marks(records):
 def marks_swapped(records):
     for key, value in records:
         if key == "keyMappings":
-            return bool(SWAPPED_JUMP.search(read_clone(unsnappy(value))))
+            return bool(SWAPPED_JUMP.search(value))
     return False
 
 
@@ -668,9 +784,10 @@ def name_pages(places, pages):
             named[page] = (url, "")
     conn = sqlite3.connect("file:%s?immutable=1" % quote(places), uri=True)
     try:
-        query = "select url, title from moz_places where url in (%s)"
+        table = "urls" if db_flavour(conn) == "chrome" else "moz_places"
+        query = "select url, title from %s where url in (%s)"
         marks = ",".join("?" * len(urls))
-        for url, title in conn.execute(query % marks, list(urls)):
+        for url, title in conn.execute(query % (table, marks), list(urls)):
             for page in urls[url]:
                 if title or not named[page][1]:
                     named[page] = (url, clean_title(title or ""))
@@ -713,7 +830,7 @@ def load_vim_marks(profiles):
             with tempfile.TemporaryDirectory(prefix="link-marks-") as workdir:
                 marks += profile_vim_marks(places, workdir)
         except FileNotFoundError:
-            # Chrome profiles have no prefs.js.
+            # A Chrome profile without Vimium C has neither store.
             continue
         except (OSError, sqlite3.Error) as err:
             print("link candidates: %s: %s" % (places, err), file=sys.stderr)

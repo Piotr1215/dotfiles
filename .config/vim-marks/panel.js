@@ -4,6 +4,7 @@
 (() => {
   window.vimMarksClose?.();
 
+  const api = globalThis.browser ?? chrome;
   const LIFETIME = 5000;
   const events = ["scroll", "keydown", "mousedown", "blur", "pagehide", "visibilitychange"];
   const box = document.createElement("div");
@@ -11,7 +12,7 @@
   function close() {
     clearTimeout(timer);
     for (const name of events) window.removeEventListener(name, close, true);
-    browser.runtime.onMessage.removeListener(show);
+    api.runtime.onMessage.removeListener(show);
     box.remove();
   }
 
@@ -46,6 +47,6 @@
 
   const timer = setTimeout(close, LIFETIME);
   for (const name of events) window.addEventListener(name, close, true);
-  browser.runtime.onMessage.addListener(show);
+  api.runtime.onMessage.addListener(show);
   window.vimMarksClose = close;
 })();

@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Vim Marks",
+  "version": "1.2.0",
+  "description": "Lists the Vimium C marks while it waits for a letter, and shows the place you land on.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArBiVgDfVRGAlu5DN06GC6xwM5/drErdnLN1hrAhtd45DFlrFE/9/8pBK8DeFNf+Zmrl8d+sLbLPpVvvB6vgKqoS8wKNr/suyTszQ7o2ZhrdUyM6L34tG6n7oxczdlk/2MwLQEBYjiCCXFecTPd/GuxVmX+LEH5VEBLBe1sn+Q5jwAbnbW1juSvzKv1jWWuBQTDpnOKul7QbIuiXbLwtLgEIB+tmFzIqCc9VuYElyQFnggeFTOUSzSUdzp9WCh7JC05V5ins4vPcciSdURtt5EsOm07H6meoU7bAJuQr134cOQ/fo1U3ooA9mMZoJ8zSBFQxbX95BfQSW7sm/PhXNpQIDAQAB",
+  "minimum_chrome_version": "121",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "vim-marks@dotfiles",
+      "strict_min_version": "140.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "landing.js"
+      ],
+      "css": [
+        "landing.css"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

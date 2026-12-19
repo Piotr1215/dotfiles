@@ -191,6 +191,55 @@ def vimium_store(profile, records):
     return db
 
 
+def varint(number):
+    out = bytearray()
+    while number >= 0x80:
+        out.append(number & 0x7F | 0x80)
+        number >>= 7
+    return bytes(out) + bytes([number])
+
+
+def sized(raw):
+    return varint(len(raw)) + raw
+
+
+# What Chrome keeps for one extension: a LevelDB folder with older writes in a
+# table and newer ones in a log. A value of None is a delete.
+def chrome_store(profile, extension, old, new):
+    folder = Path(profile, "Local Extension Settings", extension)
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = {key: None if value is None else json.dumps(value).encode() for key, value in new.items()}
+    batch = struct.pack("<QI", len(old) + 1, len(raw))
+    for key, value in raw.items():
+        batch += b"\0" + sized(key.encode()) if value is None else b"\1" + sized(key.encode()) + sized(value)
+    log = b""
+    pieces = [batch[:32761]] + [batch[at : at + 32761] for at in range(32761, len(batch), 32761)]
+    for index, piece in enumerate(pieces):
+        first, last = index == 0, index == len(pieces) - 1
+        kind = 1 if first and last else 2 if first else 4 if last else 3
+        log += struct.pack("<IHB", 0, len(piece), kind) + piece
+    # A write that Chrome is in the middle of.
+    (folder / "000005.log").write_bytes(log + struct.pack("<IHB", 0, 500, 1) + b"half")
+
+    def block(rows, packed):
+        data, before = b"", b""
+        for key, value in rows:
+            shared = len(os.path.commonprefix([key, before]))
+            data += varint(shared) + varint(len(key) - shared) + varint(len(value)) + key[shared:] + value
+            before = key
+        data += struct.pack("<II", 0, 1)
+        return (snappy(data) + b"\1" if packed else data + b"\0") + b"crc."
+
+    rows = [
+        (key.encode() + struct.pack("<Q", sequence << 8 | 1), json.dumps(value).encode())
+        for sequence, (key, value) in enumerate(sorted(old.items()), 1)
+    ]
+    data = block(rows, packed=True)
+    index = block([(b"~", varint(0) + varint(len(data) - 5))], packed=False)
+    footer = varint(0) + varint(0) + varint(len(data)) + varint(len(index) - 5)
+    (folder / "000004.ldb").write_bytes(data + index + footer.ljust(40, b"\0") + b"magic...")
+
+
 def pins_file(workdir):
     return Path(workdir) / "pins"
 
@@ -677,6 +726,81 @@ class VimMarkTest(unittest.TestCase):
         conn.close()
         rows = run_script(self.workdir.name, dbs=[self.db])
         self.assertEqual([r[2] for r in rows if tag_of(r) == "#vim"], ["`a (local) The guide"])
+
+
+class ChromeMarkTest(unittest.TestCase):
+    """Chrome has the same marks in another store, and one extension id in
+    every profile, so there the extension keeps a uuid of its own."""
+
+    VIMIUM = "hfjbmagddngcpeloejdejnfgbamkjaeg"
+    OURS = "abcdefghijklmnopabcdefghijklmnop"
+    PAGE = "https://app.example.com/stacks"
+
+    def setUp(self):
+        self.workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.workdir.cleanup)
+        self.dbs = []
+        for name in ("home", "work"):
+            profile = Path(self.workdir.name, name)
+            profile.mkdir()
+            chrome_db(profile / "History", [(self.PAGE, "Stacks", 1)])
+            chrome_store(profile, self.OURS, {}, {"uuid": "uuid-of-" + name})
+            self.dbs.append(str(profile / "History"))
+
+    def ask(self, uuid):
+        data = json.dumps({"uuid": uuid}).encode()
+        result = subprocess.run(
+            [str(SCRIPT.with_name("__vim_marks_host.py")), "chrome-extension://%s/" % self.OURS],
+            input=struct.pack("<I", len(data)) + data,
+            capture_output=True,
+            env={**os.environ, "LINK_HISTORY_DBS": ":".join(self.dbs)},
+            check=True,
+        )
+        marks = json.loads(result.stdout[4:])["marks"]
+        return [(m["local"], m["letter"], m["title"], m["url"], m["y"], m["tab"]) for m in marks]
+
+    def test_the_newest_write_of_the_asking_profile_counts(self):
+        work, home = Path(self.workdir.name, "work"), Path(self.workdir.name, "home")
+        mark = {"s": 100 << 13, "t": 7, "u": self.PAGE}
+        chrome_store(
+            work,
+            self.VIMIUM,
+            {"vimiumGlobalMark|A": mark, "vimiumGlobalMark|B": mark, "vimiumGlobalMark|C": mark},
+            {
+                "vimiumGlobalMark|B": {**mark, "s": [0, 2500], "t": 8},
+                "vimiumGlobalMark|C": None,
+                "vimiumMark|app.example.com/stacks|d": 40 << 13,
+            },
+        )
+        chrome_store(home, self.VIMIUM, {"vimiumGlobalMark|H": mark}, {})
+        self.assertEqual(
+            self.ask("uuid-of-work"),
+            [
+                (False, "A", "Stacks", self.PAGE, 100, 7),
+                (False, "B", "Stacks", self.PAGE, 2500, 8),
+                (True, "d", "Stacks", self.PAGE, 40, -1),
+            ],
+        )
+        self.assertEqual([row[1] for row in self.ask("uuid-of-home")], ["H"])
+        self.assertEqual(self.ask("uuid-of-nobody"), [])
+
+    def test_a_write_longer_than_a_log_block_is_read_whole(self):
+        work = Path(self.workdir.name, "work")
+        mark = {"s": 0, "t": 7, "u": self.PAGE}
+        chrome_store(
+            work,
+            self.VIMIUM,
+            {},
+            {"keyMappings": "# " + "x" * 90000 + "\nmap ` Marks.activate swap", "vimiumGlobalMark|t": mark, "vimiumGlobalMark|T": mark},
+        )
+        self.assertEqual([row[1] for row in self.ask("uuid-of-work")], ["t"])
+
+    def test_the_picker_lists_them_too(self):
+        chrome_store(
+            Path(self.workdir.name, "work"), self.VIMIUM, {"vimiumGlobalMark|S": {"s": 0, "t": 1, "u": self.PAGE}}, {}
+        )
+        rows = run_script(self.workdir.name, dbs=self.dbs)
+        self.assertEqual([title_of(row) for row in rows if tag_of(row) == "#vim"], ["`S Stacks"])
 
 
 class VimMarkHostTest(unittest.TestCase):

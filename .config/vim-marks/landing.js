@@ -2,8 +2,9 @@
 // the place itself has to be found again by eye. This remembers the text that
 // was selected when a mark was set and lights it up on arrival, or else the first
 // text on the screen.
+const api = globalThis.browser ?? chrome;
 const FLASH_MS = 2000;
-const ARRIVE_MS = 4000;
+const ARRIVE_MS = 8000;
 const REMEMBERED = 200;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -11,27 +12,47 @@ const spotKey = (x, y) => `${location.href.split("#")[0]}|${x},${y}`;
 
 // Vimium C sends this event to the page with an empty element when it asks for
 // the current position, and with "x,y" in it just before it scrolls there.
+// It takes a position written there in place of its own.
 window.addEventListener("vimiumMark", async (event) => {
   const place = event.relatedTarget?.textContent;
-  if (!place) return remember();
+  const box = scroller();
+  if (!place) {
+    const [x, y] = [box.scrollLeft | 0, box.scrollTop | 0];
+    if (event.relatedTarget && box !== document.scrollingElement) event.relatedTarget.textContent = `${x},${y}`;
+    return remember(x, y);
+  }
   const [x, y] = place.split(",").map(Number);
+  if (box !== document.scrollingElement) box.scrollTo({ left: x, top: y, behavior: "instant" });
   await sleep(150);
   return flash(x, y);
 }, true);
 
+// What a mark's position is measured in. Apps such as Linear keep the page still
+// and scroll a box inside it: there it is the box in the middle of the screen.
+function scroller() {
+  const page = document.scrollingElement ?? document.documentElement;
+  const scrolls = (at, modes) =>
+    at.scrollHeight > at.clientHeight + 1 && modes.includes(getComputedStyle(at).overflowY);
+  const still = [document.documentElement, document.body].some((at) => at && getComputedStyle(at).overflowY === "hidden");
+  if (!still && page.scrollHeight > page.clientHeight + 1) return page;
+  let at = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  while (at && !scrolls(at, ["auto", "scroll", "overlay"])) at = at.parentElement;
+  return at ?? page;
+}
+
 // A page that Vimium C had to reopen is left at the top, so the background
 // script sends the position here once the page has loaded.
-browser.runtime.onMessage.addListener(({ land }) => {
+api.runtime.onMessage.addListener(({ land }) => {
   if (land) arrive(...land);
 });
 
-async function remember() {
+async function remember(x, y) {
   const text = getSelection().toString().trim();
-  if (text.length < 2 || browser.extension.inIncognitoContext) return;
-  const key = spotKey(scrollX | 0, scrollY | 0);
-  const { spots = [] } = await browser.storage.local.get("spots");
+  if (text.length < 2 || api.extension.inIncognitoContext) return;
+  const key = spotKey(x, y);
+  const { spots = [] } = await api.storage.local.get("spots");
   const kept = spots.filter((spot) => spot.key !== key).slice(1 - REMEMBERED);
-  await browser.storage.local.set({ spots: [...kept, { key, text: text.slice(0, 2000) }] });
+  await api.storage.local.set({ spots: [...kept, { key, text: text.slice(0, 2000) }] });
 }
 
 // Pages grow and move while they load, so hold the position until it has stayed
@@ -43,8 +64,9 @@ async function arrive(x, y) {
   }
   const end = Date.now() + ARRIVE_MS;
   for (let steady = 0; steady < 4 && Date.now() < end && !touched.signal.aborted; ) {
-    steady = Math.abs(scrollY - y) < 2 ? steady + 1 : 0;
-    if (!steady) scrollTo({ left: x, top: y, behavior: "instant" });
+    const box = scroller();
+    steady = Math.abs(box.scrollTop - y) < 2 ? steady + 1 : 0;
+    if (!steady) box.scrollTo({ left: x, top: y, behavior: "instant" });
     await sleep(100);
   }
   if (touched.signal.aborted) return;
@@ -53,15 +75,20 @@ async function arrive(x, y) {
 }
 
 async function flash(x, y) {
-  const { spots = [] } = await browser.storage.local.get("spots");
+  const { spots = [] } = await api.storage.local.get("spots");
   const spot = spots.find(({ key }) => key === spotKey(x, y));
   const marked = spot && findText(spot.text);
+  // Lists move on between visits, and then the text counts for more than the place.
+  if (marked) {
+    const { top, bottom } = marked.getBoundingClientRect();
+    if (bottom < 0 || top > innerHeight) marked.startContainer.parentElement.scrollIntoView({ block: "center" });
+  }
   const range = marked || firstText();
   if (range) light(range, Boolean(marked));
 }
 
-function textNodes() {
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, (node) =>
+function textNodes(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, (node) =>
     /\S/.test(node.data) && !node.parentElement.closest("script,style,noscript")
       ? NodeFilter.FILTER_ACCEPT
       : NodeFilter.FILTER_REJECT);
@@ -74,7 +101,7 @@ function textNodes() {
 // breaks the page does not hold. Of several matches the nearest to the screen.
 function findText(text) {
   const wanted = text.replace(/\s+/g, "");
-  const nodes = textNodes();
+  const nodes = textNodes(document.body);
   const starts = [];
   let page = "";
   for (const node of nodes) {
@@ -107,7 +134,7 @@ function findText(text) {
 function firstText() {
   let best = null;
   let top = innerHeight;
-  for (const node of textNodes()) {
+  for (const node of textNodes(scroller())) {
     const range = document.createRange();
     range.selectNodeContents(node);
     const line = [...range.getClientRects()].find((rect) => rect.top >= 0 && rect.width > 20);

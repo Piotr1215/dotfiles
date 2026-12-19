@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Native messaging host: the Vimium C marks of the profile that asks.
 
-The vim-marks browser extension sends its own uuid, which Firefox makes up per
-profile, and the profile whose prefs.js holds that uuid is the one to read. The
-reading itself is the link picker's, in __link_candidates.py. Marks no key can
-reach are left out: the list is there to be jumped from.
+The vim-marks browser extension sends a uuid that only one profile holds:
+LibreWolf lists it in prefs.js, and in Chrome the extension keeps it in its own
+storage. The reading itself is the link picker's, in __link_candidates.py. Marks
+no key can reach are left out: the list is there to be jumped from.
 """
 
 import json
@@ -12,6 +12,7 @@ import os
 import struct
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 import __link_candidates as links
 
@@ -29,13 +30,25 @@ def write_message(message):
     sys.stdout.buffer.flush()
 
 
+# Chrome starts a host with the origin of the extension that asks, and Firefox
+# with the path of the host manifest.
+def holds(profile, uuid):
+    origin = urlsplit(sys.argv[1] if len(sys.argv) > 1 else "")
+    if origin.scheme == "chrome-extension":
+        store = links.read_leveldb(os.path.join(profile, links.CHROME_STORE % origin.netloc))
+        return store.get("uuid") == json.dumps(uuid).encode()
+    with open(os.path.join(profile, "prefs.js")) as handle:
+        return uuid in handle.read()
+
+
 def marks_for(uuid):
+    if not uuid:
+        return []
     _, profiles = links.load_conf()
     for _, places in links.history_dbs(profiles):
         try:
-            with open(os.path.join(os.path.dirname(places), "prefs.js")) as handle:
-                if not uuid or uuid not in handle.read():
-                    continue
+            if not holds(os.path.dirname(places), uuid):
+                continue
         except FileNotFoundError:
             continue
         with tempfile.TemporaryDirectory(prefix="vim-marks-") as workdir:
