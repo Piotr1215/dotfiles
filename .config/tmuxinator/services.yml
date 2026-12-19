@@ -2,7 +2,7 @@ name: services
 root: ~/.claude
 on_project_start:
   - >-
-    for w in services:resources services:resources-metrics services:rules services:work-mode; do tmux show-options -gqv @reading_margin_skip_windows | tr " " "\n" | grep -Fxq "$w" || tmux set-option -ag @reading_margin_skip_windows " $w"; done
+    for w in services:resources services:resources-metrics services:rules; do tmux show-options -gqv @reading_margin_skip_windows | tr " " "\n" | grep -Fxq "$w" || tmux set-option -ag @reading_margin_skip_windows " $w"; done
 
 # Custom user services (regular files in ~/.config/systemd/user/)
 # Excludes: pueued, system-provided (at-spi, evolution, org.gnome, dconf)
@@ -25,13 +25,12 @@ windows:
   - sysadmin:
       panes:
         - ~/.claude/scripts/__stable_agent_launch.sh sysadmin
-  # The sysadmin's intake rules (its runbooks) and which are in effect, refreshed
-  # every minute; hit counts refresh every 10 minutes (Piotr, 13 Dec 2026).
+  # Left: the sysadmin's intake rules (its runbooks), and when each was last used
+  # (Piotr, 13 Dec 2026). Right: the computer mode, everything ufp home and ufp
+  # work switch, desktop and work automation, and any error in it (19 Dec: "I
+  # don't really remember all the rules it would be nice to see them somewhere").
   - rules:
+      layout: even-horizontal
       panes:
         - command viddy -n 1m -t '~/.claude/scripts/__sysadmin_rules.py'
-  # What ufp home or PTO suspends (cron jobs, timers, intake), what waits for
-  # work, and anything that breaks the list (Piotr, 19 Dec 2026).
-  - work-mode:
-      panes:
-        - command viddy -n 30s -t '~/.claude/scripts/__work_mode.py show'
+        - command viddy -n 30s -t '~/.claude/scripts/__ufp.py show'

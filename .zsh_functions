@@ -179,6 +179,7 @@ function ufp() {
         else
             echo "Current: work (Chrome)"
         fi
+        echo "Everything it switches: ~/.claude/scripts/__ufp.py show, or window rules of the services session"
         return 0
     fi
 
