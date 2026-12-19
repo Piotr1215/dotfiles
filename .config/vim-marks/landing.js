@@ -7,6 +7,10 @@ const FLASH_MS = 2000;
 const ARRIVE_MS = 8000;
 const REMEMBERED = 200;
 
+// The panel takes its letters here, ahead of the page: this runs before any of
+// the page's own scripts, so their shortcuts never see them.
+window.addEventListener("keydown", (event) => window.vimMarksKey?.(event), true);
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const spotKey = (x, y) => `${location.href.split("#")[0]}|${x},${y}`;
 
@@ -14,11 +18,15 @@ const spotKey = (x, y) => `${location.href.split("#")[0]}|${x},${y}`;
 // the current position, and with "x,y" in it just before it scrolls there.
 // It takes a position written there in place of its own.
 window.addEventListener("vimiumMark", async (event) => {
-  const place = event.relatedTarget?.textContent;
+  if (!event.relatedTarget) return;
+  const place = event.relatedTarget.textContent;
   const box = scroller();
   if (!place) {
     const [x, y] = [box.scrollLeft | 0, box.scrollTop | 0];
-    if (event.relatedTarget && box !== document.scrollingElement) event.relatedTarget.textContent = `${x},${y}`;
+    if (box !== document.scrollingElement) event.relatedTarget.textContent = `${x},${y}`;
+    // Only a mark for every page comes without this flag. Setting one again
+    // brings it back to the list after it was deleted there.
+    if (!("local" in event.relatedTarget.dataset)) api.runtime.sendMessage({ made: { url: location.href, x, y } });
     return remember(x, y);
   }
   const [x, y] = place.split(",").map(Number);

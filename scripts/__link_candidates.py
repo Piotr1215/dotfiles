@@ -81,6 +81,7 @@ CONF_FILE = os.environ.get(
 # dotfiles tree: a file in the repo would leave the working tree permanently
 # dirty, and the working tree is what cron and stow read.
 DEFAULT_PINS_FILE = "~/.local/state/link-picker/pins"
+DEFAULT_FORGOTTEN_FILE = "~/.local/state/link-picker/forgotten-marks.json"
 
 # The long tail is derived state, so it sits next to the pins rather than in
 # the repo, for the same reason.
@@ -798,6 +799,21 @@ def name_pages(places, pages):
     return named
 
 
+# The marks deleted from the lists, as [profile, local, letter, url, x, y].
+# Vimium C has no way to delete one mark and keeps its own copy, so here it is
+# only left out, until it is set again.
+def forgotten_path():
+    return os.path.expanduser(os.environ.get("LINK_FORGOTTEN_FILE") or DEFAULT_FORGOTTEN_FILE)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
 # One profile's marks as (local, letter, title, url, x, y, tab), global ones
 # first. The title is empty when history does not know the page. reachable_only drops the
 # marks left behind when the swap option changed, whose keys now mean the other
@@ -813,10 +829,13 @@ def profile_vim_marks(places, workdir, reachable_only=False):
             if mark[1].upper() == mark[1].lower() or mark[1].isupper() == (mark[0] == swapped)
         ]
     named = name_pages(places, {mark[2] for mark in marks})
+    profile = os.path.dirname(places)
+    forgotten = read_json(forgotten_path(), [])
     rows = []
     for local, letter, page, *place in marks:
         url, title = named[page]
-        rows.append((local, letter, title, url, *place))
+        if [profile, local, letter, url, *place[:2]] not in forgotten:
+            rows.append((local, letter, title, url, *place))
     return sorted(rows)
 
 

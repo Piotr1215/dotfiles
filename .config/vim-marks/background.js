@@ -1,6 +1,7 @@
 // Vimium C has no view of its marks and no extension can read another's
 // storage, so a native host reads them from the profile on disk. Vimium C calls
-// this with its sendToExtension command and goes on to wait for the letter.
+// this with its sendToExtension command, and for a jump it goes on to wait for
+// the letter.
 const VIMIUM = ["vimium-c@gdh1995.cn", "hfjbmagddngcpeloejdejnfgbamkjaeg"];
 const HOST = "vim_marks";
 const api = globalThis.browser ?? chrome;
@@ -16,30 +17,62 @@ async function profileId() {
   return uuid;
 }
 
-async function readMarks() {
-  return (await api.runtime.sendNativeMessage(HOST, { uuid: await profileId() })).marks;
+async function ask(request) {
+  return api.runtime.sendNativeMessage(HOST, { uuid: await profileId(), ...request });
 }
 
-async function list() {
+async function readMarks() {
+  return (await ask({})).marks;
+}
+
+async function open(mode) {
   const [tab] = await api.tabs.query({ active: true, lastFocusedWindow: true });
   // The panel goes in before the marks are read, so it can notice a jump that
   // was faster than the read and stay closed.
-  await api.scripting.executeScript({ target: { tabId: tab.id }, files: ["panel.js"] });
-  const marks = await readMarks();
-  const page = tab.url.split("#")[0];
-  // History on disk lags behind, so a page opened a moment ago is named by its tab.
-  const titles = new Map((await api.tabs.query({})).map(({ url, title }) => [url, title]));
-  const shown = marks
-    .filter((mark) => !mark.local || mark.url === page)
-    .map((mark) => ({ ...mark, title: mark.title || titles.get(mark.url) || "" }));
+  const target = { tabId: tab.id };
+  await api.scripting.executeScript({ target, func: (wanted) => { window.vimMarksMode = wanted; }, args: [mode] });
+  await api.scripting.executeScript({ target, files: ["panel.js"] });
+  const shown = mode === "pins" ? await readPins() : await marksFor(tab);
   // After a jump that beat the read, the panel has closed and nobody listens.
   await api.tabs.sendMessage(tab.id, { marks: shown }).catch(() => {});
 }
 
+// Firefox lets no extension open a local file.
+async function readPins() {
+  const { pins } = await ask({ pins: true });
+  return api.runtime.getURL("").startsWith("moz-") ? pins.filter(({ url }) => !url.startsWith("file:")) : pins;
+}
+
+async function marksFor(tab) {
+  const marks = await readMarks();
+  const page = tab.url.split("#")[0];
+  // History on disk lags behind, so a page opened a moment ago is named by its tab.
+  const titles = new Map((await api.tabs.query({})).map(({ url, title }) => [url, title]));
+  return marks
+    .filter((mark) => !mark.local || mark.url === page)
+    .map((mark) => ({ ...mark, title: mark.title || titles.get(mark.url) || "" }));
+}
+
+async function openPin(url) {
+  const page = url.split("#")[0];
+  const there = (await api.tabs.query({})).find((tab) => tab.url?.split("#")[0] === page);
+  if (!there) return api.tabs.create({ url });
+  await api.tabs.update(there.id, { active: true });
+  return api.windows.update(there.windowId, { focused: true });
+}
+
+// From the panel: the pin to open or the mark to forget. From any page: where a
+// mark was just set.
+api.runtime.onMessage.addListener(({ pins, forget, made }) => {
+  const work = pins ? openPin(pins.url) : ask(forget ? { forget } : { made });
+  work.catch((error) => console.error("vim marks:", error));
+});
+
 api.runtime.onMessageExternal.addListener((message, sender, respond) => {
   if (!VIMIUM.includes(sender.id)) return;
-  expecting = true;
-  list().catch((error) => console.error("vim marks:", error));
+  const { data } = message;
+  expecting = data === "list";
+  open(data).catch((error) => console.error("vim marks:", error));
   // Answered at once: Vimium C starts waiting for the letter on this reply.
   respond(true);
 });

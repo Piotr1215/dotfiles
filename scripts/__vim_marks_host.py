@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Native messaging host: the Vimium C marks of the profile that asks.
+"""Native messaging host: the Vimium C marks of the profile that asks, and the
+pins of the link picker.
 
 The vim-marks browser extension sends a uuid that only one profile holds:
 LibreWolf lists it in prefs.js, and in Chrome the extension keeps it in its own
@@ -9,9 +10,11 @@ no key can reach are left out: the list is there to be jumped from.
 
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
+from string import ascii_lowercase, ascii_uppercase, digits
 from urllib.parse import urlsplit
 
 import __link_candidates as links
@@ -41,9 +44,17 @@ def holds(profile, uuid):
         return uuid in handle.read()
 
 
-def marks_for(uuid):
+def write_json(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), delete=False) as handle:
+        json.dump(value, handle, indent=1)
+    os.replace(handle.name, path)
+
+
+# The history database of the profile that asks.
+def places_of(uuid):
     if not uuid:
-        return []
+        return None
     _, profiles = links.load_conf()
     for _, places in links.history_dbs(profiles):
         try:
@@ -51,21 +62,74 @@ def marks_for(uuid):
                 continue
         except FileNotFoundError:
             continue
-        with tempfile.TemporaryDirectory(prefix="vim-marks-") as workdir:
-            return links.profile_vim_marks(places, workdir, reachable_only=True)
-    return []
+        return places
+    return None
+
+
+def marks_in(places):
+    with tempfile.TemporaryDirectory(prefix="vim-marks-") as workdir:
+        marks = links.profile_vim_marks(places, workdir, reachable_only=True)
+    return [dict(zip(("local", "letter", "title", "url", "x", "y", "tab"), mark)) for mark in marks]
+
+
+def forget(places, mark):
+    path = links.forgotten_path()
+    entry = [os.path.dirname(places), *(mark[name] for name in ("local", "letter", "url", "x", "y"))]
+    write_json(path, [each for each in links.read_json(path, []) if each != entry] + [entry])
+
+
+# A mark was set here. Vimium C does not say which letter, so every deleted one
+# for this place comes back.
+def made(places, mark):
+    path = links.forgotten_path()
+    entries = links.read_json(path, [])
+    place = [mark["url"], mark["x"], mark["y"]]
+    kept = [each for each in entries if each[:2] != [os.path.dirname(places), False] or each[3:] != place]
+    if len(kept) < len(entries):
+        write_json(path, kept)
+
+
+# Every pin with a letter that stays its own while others come and go, taken
+# from its title where one is free.
+def pins():
+    conf, _ = links.load_conf()
+    path = os.path.expanduser(
+        os.environ.get("LINK_PIN_LETTERS_FILE") or "~/.local/state/link-picker/pin-letters.json"
+    )
+    pinned = [(url, title) for url, title, _ in links.load_pins(links.pins_path(conf)) if url]
+    known = links.read_json(path, {})
+    letters = {url: known[url] for url, _ in pinned if url in known}
+    # First the titles that can have their own first letter, then the rest.
+    for wide in (False, True):
+        for url, title in pinned:
+            words = re.findall("[a-z]+", title.lower())
+            wanted = [word[0] for word in words[: None if wide else 1]]
+            if wide:
+                wanted += list("".join(words) + ascii_lowercase + digits + ascii_uppercase)
+            free = [letter for letter in wanted if letter not in letters.values()]
+            if url not in letters and free:
+                letters[url] = free[0]
+    if letters != known:
+        write_json(path, letters)
+    return [{"letter": letters[url], "title": title, "url": url} for url, title in pinned if url in letters]
 
 
 def main():
-    marks = marks_for(read_message().get("uuid"))
-    write_message(
-        {
-            "marks": [
-                dict(zip(("local", "letter", "title", "url", "x", "y", "tab"), mark))
-                for mark in marks
-            ]
-        }
-    )
+    message = read_message()
+    if message.get("pins"):
+        write_message({"pins": pins()})
+        return
+    places = places_of(message.get("uuid"))
+    if not places:
+        write_message({"marks": []})
+    elif "forget" in message:
+        forget(places, message["forget"])
+        write_message({})
+    elif "made" in message:
+        made(places, message["made"])
+        write_message({})
+    else:
+        write_message({"marks": marks_in(places)})
 
 
 if __name__ == "__main__":

@@ -244,6 +244,23 @@ def pins_file(workdir):
     return Path(workdir) / "pins"
 
 
+# Ask the native host of the vim-marks extension, as the browser does.
+def ask_host(workdir, dbs, message, *args):
+    data = json.dumps(message).encode()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LINK_")}
+    for name in ("FORGOTTEN_FILE", "PIN_LETTERS_FILE", "PICKER_CONF"):
+        env["LINK_" + name] = str(Path(workdir) / "state" / name.lower())
+    result = subprocess.run(
+        [str(SCRIPT.with_name("__vim_marks_host.py")), *args],
+        input=struct.pack("<I", len(data)) + data,
+        capture_output=True,
+        env={**env, "LINK_HISTORY_DBS": ":".join(dbs), "LINK_PINS_FILE": str(pins_file(workdir))},
+        check=True,
+    )
+    assert struct.unpack("<I", result.stdout[:4])[0] == len(result.stdout) - 4
+    return json.loads(result.stdout[4:])
+
+
 def run_script(workdir, dbs=(), conf_text=None, args=(), **env_overrides):
     snippet_file = Path(workdir) / "pet-links.toml"
     snippet_file.write_text(SNIPPETS)
@@ -261,6 +278,7 @@ def run_script(workdir, dbs=(), conf_text=None, args=(), **env_overrides):
     # the stream would carry this machine's own browser history.
     env["LINK_PINS_FILE"] = str(pins_file(workdir))
     env["LINK_CORPUS_FILE"] = str(Path(workdir) / "corpus")
+    env["LINK_FORGOTTEN_FILE"] = str(Path(workdir) / "forgotten.json")
     # The tail is built once per run rather than reused between them.
     env["LINK_CORPUS_TTL"] = "0"
     if dbs:
@@ -748,15 +766,8 @@ class ChromeMarkTest(unittest.TestCase):
             self.dbs.append(str(profile / "History"))
 
     def ask(self, uuid):
-        data = json.dumps({"uuid": uuid}).encode()
-        result = subprocess.run(
-            [str(SCRIPT.with_name("__vim_marks_host.py")), "chrome-extension://%s/" % self.OURS],
-            input=struct.pack("<I", len(data)) + data,
-            capture_output=True,
-            env={**os.environ, "LINK_HISTORY_DBS": ":".join(self.dbs)},
-            check=True,
-        )
-        marks = json.loads(result.stdout[4:])["marks"]
+        origin = "chrome-extension://%s/" % self.OURS
+        marks = ask_host(self.workdir.name, self.dbs, {"uuid": uuid}, origin)["marks"]
         return [(m["local"], m["letter"], m["title"], m["url"], m["y"], m["tab"]) for m in marks]
 
     def test_the_newest_write_of_the_asking_profile_counts(self):
@@ -823,17 +834,7 @@ class VimMarkHostTest(unittest.TestCase):
             self.dbs.append(str(profile / "places.sqlite"))
 
     def ask(self, message):
-        data = json.dumps(message).encode()
-        result = subprocess.run(
-            [str(SCRIPT.with_name("__vim_marks_host.py"))],
-            input=struct.pack("<I", len(data)) + data,
-            capture_output=True,
-            env={**os.environ, "LINK_HISTORY_DBS": ":".join(self.dbs)},
-            check=True,
-        )
-        size = struct.unpack("<I", result.stdout[:4])[0]
-        self.assertEqual(len(result.stdout), size + 4)
-        return json.loads(result.stdout[4:])["marks"]
+        return ask_host(self.workdir.name, self.dbs, message)["marks"]
 
     def test_it_returns_the_marks_of_the_asking_profile_only(self):
         self.assertEqual(
@@ -897,6 +898,61 @@ class VimMarkHostTest(unittest.TestCase):
             [(m["letter"], m["x"], m["y"], m["tab"]) for m in self.ask({"uuid": "uuid-of-work"})],
             [("A", 12, 2500, 7), ("B", 9000, 600000, 8), ("C", 0, 262144, 9), ("d", 0, 40, -1)],
         )
+
+    def test_a_deleted_mark_stays_off_the_lists_until_it_is_set_again(self):
+        url = "https://docs.example.com/"
+        work = Path(self.workdir.name, "work")
+        mark = {"s": 40 << 13, "t": 7, "u": url}
+        vimium_store(work, {"vimiumGlobalMark|A": mark, "vimiumGlobalMark|B": mark})
+        with open(work / "prefs.js", "a") as handle:
+            handle.write("// vim-marks uuid-of-work\n")
+        me = {"uuid": "uuid-of-work"}
+        letters = lambda: [found["letter"] for found in self.ask(me)]
+        (first, _) = self.ask(me)
+        for _ in range(2):
+            ask_host(self.workdir.name, self.dbs, {**me, "forget": first})
+        self.assertEqual(letters(), ["B"])
+        # Another profile's mark on the same spot is not this one.
+        ask_host(self.workdir.name, self.dbs, {"uuid": "uuid-of-home", "made": {"url": url, "x": 0, "y": 40}})
+        ask_host(self.workdir.name, self.dbs, {**me, "made": {"url": url, "x": 0, "y": 41}})
+        self.assertEqual(letters(), ["B"])
+        rows = run_script(
+            self.workdir.name, self.dbs, LINK_FORGOTTEN_FILE=str(Path(self.workdir.name, "state/forgotten_file"))
+        )
+        self.assertEqual([title_of(row) for row in rows if tag_of(row) == "#vim"], ["`B Docs", "`H Docs"])
+        ask_host(self.workdir.name, self.dbs, {**me, "made": {"url": url, "x": 0, "y": 40}})
+        self.assertEqual(letters(), ["A", "B"])
+
+    def test_a_deleted_letter_set_elsewhere_is_a_new_mark(self):
+        work = Path(self.workdir.name, "work")
+        (mark,) = self.ask({"uuid": "uuid-of-work"})
+        ask_host(self.workdir.name, self.dbs, {"uuid": "uuid-of-work", "forget": mark})
+        self.assertEqual(self.ask({"uuid": "uuid-of-work"}), [])
+        vimium_store(work, {"vimiumGlobalMark|W": {"t": 1, "u": "https://else.example.com/"}})
+        with open(work / "prefs.js", "a") as handle:
+            handle.write("// vim-marks uuid-of-work\n")
+        self.assertEqual([m["url"] for m in self.ask({"uuid": "uuid-of-work"})], ["https://else.example.com/"])
+
+    def pins(self, *rows):
+        pins_file(self.workdir.name).write_text("".join("%s\t%s\txdg-open x\n" % row for row in rows))
+        return {pin["title"]: pin["letter"] for pin in ask_host(self.workdir.name, [], {"pins": True})["pins"]}
+
+    def test_a_pin_keeps_its_letter_while_others_come_and_go(self):
+        stacks, slack, home = ("https://s.example/", "Stacks"), ("https://k.example/", "Slack apps"), ("https://h.example/", "1 日本")
+        self.assertEqual(self.pins(stacks, slack, home), {"Stacks": "s", "Slack apps": "a", "1 日本": "b"})
+        self.assertEqual(self.pins(slack, home), {"Slack apps": "a", "1 日本": "b"})
+        # The letter of a removed pin is free again.
+        late = ("https://n.example/", "Sandbox")
+        self.assertEqual(self.pins(late, slack, home), {"Sandbox": "s", "Slack apps": "a", "1 日本": "b"})
+
+    def test_the_first_letter_of_a_title_goes_before_an_earlier_pins_other_words(self):
+        rows = [("https://%d.example/" % n, title) for n, title in enumerate(["Peter Vine", "Peter self-hosted", "Stacks"])]
+        self.assertEqual(self.pins(*rows), {"Peter Vine": "p", "Peter self-hosted": "h", "Stacks": "s"})
+
+    def test_many_pins_get_a_letter_each(self):
+        letters = self.pins(*(("https://p%d.example/" % n, "Page %d" % n) for n in range(70)))
+        self.assertEqual(len(letters), 62)
+        self.assertEqual(len(set(letters.values())), 62)
 
     def test_an_unknown_or_missing_profile_has_no_marks(self):
         self.assertEqual(self.ask({"uuid": "uuid-of-nobody"}), [])
