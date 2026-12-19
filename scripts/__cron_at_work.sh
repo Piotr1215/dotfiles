@@ -4,8 +4,8 @@
 # Run a cron job only while Piotr is at work. Some jobs exist only for his work
 # day or hand their result to Gordon, who is off when Piotr is (Piotr, 19 Dec
 # 2026: "gordon will not come back", "2 weeks off"). Away means `ufp home` or
-# pto-mode home, as __kendra_fn.py away reads them; `ufp work` brings the jobs
-# back with nothing to undo.
+# pto-mode home, as __kendra_fn.py away reads them. The jobs come back once both
+# are at work, with nothing to undo here.
 #
 # Usage in crontab, inside the state wrapper:
 #   ... __cron_run.sh <job> -- __cron_at_work.sh <command...>
@@ -21,7 +21,7 @@ if [ $# -eq 0 ]; then
 fi
 
 if reason=$("${AWAY_BIN:-$HOME/.claude/scripts/__kendra_fn.py}" away 2>/dev/null); then
-    echo "away (${reason}): runs again at ufp work"
+    echo "away (${reason}): runs again once ufp and pto-mode are at work"
     exit 75
 fi
 exec "$@"

@@ -24,7 +24,7 @@ away_says() {
 	[ ! -e "$RAN" ]
 	[ ! -e "$CRON_EVERY_STAMP_DIR/s" ]
 	[ "$(jq -r .state "$CRON_STATE_DIR/j.json")" = skipped ]
-	[ "$(jq -r .message "$CRON_STATE_DIR/j.json")" = "away (ufp home): runs again at ufp work" ]
+	[ "$(jq -r .message "$CRON_STATE_DIR/j.json")" = "away (ufp home): runs again once ufp and pto-mode are at work" ]
 }
 
 @test "at work: the job runs with its arguments and its exit code passes through" {
