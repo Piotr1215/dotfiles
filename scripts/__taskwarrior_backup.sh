@@ -217,6 +217,15 @@ page() {
 		"Task backup on $(hostname)" "$3" 2>/dev/null || true
 }
 
+# mirror_resuming <now>: the mirror is paused by ufp home, or its first run after
+# the pause is still going. This check and the mirror tick in the same minute, so
+# without it every return to ufp work could page "last mirrored 3 days ago".
+mirror_resuming() {
+	jq -e --argjson now "$1" --argjson max "$DIRS_MAX_AGE" \
+		'(.state == "skipped" and ((.message // "") | startswith("away ("))) or (.state == "running" and $now - .ts < $max)' \
+		"${CRON_STATE_DIR:-$HOME/.local/state/cron-jobs}/__task_mirror.json" >/dev/null 2>&1
+}
+
 cmd_check() {
 	local problems=() kinds=() now up sync_at dirs_at snap msg alerted="$STAGE/alerted"
 	now=$(date +%s)
@@ -236,7 +245,7 @@ cmd_check() {
 		kinds+=(nas)
 	else
 		dirs_at=$(cat "$MIRROR/.dirs-ok-at" 2>/dev/null || echo 0)
-		if ((now - dirs_at > DIRS_MAX_AGE && up > DIRS_MAX_AGE)); then
+		if ((now - dirs_at > DIRS_MAX_AGE && up > DIRS_MAX_AGE)) && ! mirror_resuming "$now"; then
 			problems+=("briefs and Gordon state last mirrored $(((now - dirs_at) / 60)) min ago: $([[ -s "$MIRROR/.dirs-error" ]] && cat "$MIRROR/.dirs-error" || echo 'no error recorded')")
 			kinds+=(dirs)
 		fi

@@ -159,6 +159,21 @@ fake_restic() {
 	[[ "$output" != *"mirror last succeeded"* ]]
 }
 
+@test "back from ufp home, an old mirror does not page until its first run ends" {
+	bash "$SCRIPT" mirror
+	echo "$(($(date +%s) - 3 * 86400))" >"$M/.dirs-ok-at"
+	fake_restic "$(date -Iseconds)"
+	echo '{"state": "skipped", "message": "away (ufp home): runs again at ufp work"}' >"$CRON_STATE_DIR/__task_mirror.json"
+	run bash "$SCRIPT" check
+	[ "$status" -eq 0 ]
+	printf '{"state": "running", "ts": %s}' "$(date +%s)" >"$CRON_STATE_DIR/__task_mirror.json"
+	run bash "$SCRIPT" check
+	[ "$status" -eq 0 ]
+	echo '{"state": "error", "message": "rsync failed"}' >"$CRON_STATE_DIR/__task_mirror.json"
+	run bash "$SCRIPT" check
+	[ "$status" -eq 2 ]
+}
+
 # fake_relay: an ssh stub that runs the remote rsync inside $T/share, the way
 # rrsync on nomad confines it to the NAS share. Like nomad's rsync 3.1.2 it
 # refuses --mkpath, which the first nomad run hit on 18 Nov.
