@@ -611,7 +611,7 @@ class VimMarkTest(unittest.TestCase):
 
     def test_a_local_mark_shows_its_keys_and_the_title_of_its_page(self):
         (row,) = self.marks({"vimiumMark|docs.example.com/guide|a": 11362304})
-        self.assertEqual(row[2], "`a The guide")
+        self.assertEqual(row[2], "`a (local) The guide")
         self.assertEqual(row[3], "https://docs.example.com/guide")
         self.assertEqual(row[1], "xdg-open https://docs.example.com/guide")
 
@@ -631,6 +631,16 @@ class VimMarkTest(unittest.TestCase):
         # No history for the page, so its address stands in for the title.
         self.assertEqual(rows[0][2], "`A far.example.com/far.example.com/far.example.com/page")
 
+    def test_global_marks_come_first_whatever_their_letter(self):
+        url = "https://docs.example.com/guide"
+        rows = self.marks(
+            {
+                "vimiumMark|docs.example.com/guide|a": 0,
+                "vimiumGlobalMark|r": {"s": 0, "t": 5, "u": url},
+            }
+        )
+        self.assertEqual([row[2] for row in rows], ["`r The guide", "`a (local) The guide"])
+
     def test_every_mark_on_a_page_is_listed_and_other_settings_are_not(self):
         rows = self.marks(
             {
@@ -639,7 +649,7 @@ class VimMarkTest(unittest.TestCase):
                 "findModeRawQueryList": "vimiumMark",
             }
         )
-        self.assertEqual([row[2] for row in rows], ["`a The guide", "`b The guide"])
+        self.assertEqual([row[2] for row in rows], ["`a (local) The guide", "`b (local) The guide"])
 
     def test_marks_sit_under_the_pins_and_leave_history_alone(self):
         pins_file(self.workdir.name).write_text(
@@ -665,7 +675,7 @@ class VimMarkTest(unittest.TestCase):
         conn.commit()
         conn.close()
         rows = run_script(self.workdir.name, dbs=[self.db])
-        self.assertEqual([r[2] for r in rows if tag_of(r) == "#vim"], ["`a The guide"])
+        self.assertEqual([r[2] for r in rows if tag_of(r) == "#vim"], ["`a (local) The guide"])
 
 
 class StreamTest(unittest.TestCase):

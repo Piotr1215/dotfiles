@@ -575,8 +575,8 @@ def clone_strings(raw):
     return found
 
 
-# One profile's marks as (letter, page). A local mark carries its page in the
-# key and a global one in the value, under "u".
+# One profile's marks as (local, letter, page). A local mark carries its page in
+# the key and a global one in the value, under "u".
 def read_vim_marks(store, workdir, index):
     marks = []
     conn = sqlite3.connect(copy_db(store, workdir, index))
@@ -585,10 +585,10 @@ def read_vim_marks(store, workdir, index):
             try:
                 key = idb_key(raw_key)
                 if key.startswith(LOCAL_MARK):
-                    marks.append((key[-1], key[len(LOCAL_MARK) : -2]))
+                    marks.append((True, key[-1], key[len(LOCAL_MARK) : -2]))
                 elif key.startswith(GLOBAL_MARK):
                     strings = clone_strings(unsnappy(value))
-                    marks.append((key[-1], strings[strings.index("u") + 1]))
+                    marks.append((False, key[-1], strings[strings.index("u") + 1]))
             except (IndexError, TypeError, ValueError) as err:
                 print("link candidates: vimium mark: %s" % err, file=sys.stderr)
     finally:
@@ -600,19 +600,23 @@ def read_vim_marks(store, workdir, index):
 # which it was and names the page. Read in place: copying the whole history
 # for a handful of titles would be felt on every launch.
 def name_pages(places, pages):
+    # A local and a global mark on one page spell it two ways, so one url can
+    # answer for more than one of them.
     urls = {}
+    named = {}
     for page in pages:
         known = ANY_SCHEME.match(page)
         for url in [page] if known else ["http://" + page, "https://" + page]:
-            urls[url] = page
-    named = {page: (url, "") for url, page in urls.items()}
+            urls.setdefault(url, []).append(page)
+            named[page] = (url, "")
     conn = sqlite3.connect("file:%s?immutable=1" % quote(places), uri=True)
     try:
         query = "select url, title from moz_places where url in (%s)"
         marks = ",".join("?" * len(urls))
         for url, title in conn.execute(query % marks, list(urls)):
-            if title or not named[urls[url]][1]:
-                named[urls[url]] = (url, clean_title(title or ""))
+            for page in urls[url]:
+                if title or not named[page][1]:
+                    named[page] = (url, clean_title(title or ""))
     except sqlite3.Error as err:
         print("link candidates: %s: %s" % (places, err), file=sys.stderr)
     finally:
@@ -620,9 +624,9 @@ def name_pages(places, pages):
     return named
 
 
-# Every Vimium C mark as (title, url). The title opens with the keys that jump
-# to it. The case of the letter is its reach: a small one works on its own page
-# only, a capital one from any tab.
+# Every Vimium C mark as (title, url), global ones first. The title opens with
+# the letter that jumps to it. A local mark works on its own page only and says
+# so, because the letter cannot: the swap option decides which case is local.
 def load_vim_marks(profiles):
     rows = []
     with tempfile.TemporaryDirectory(prefix="link-marks-") as workdir:
@@ -637,17 +641,19 @@ def load_vim_marks(profiles):
                 marks = []
                 for store in glob.glob(pattern):
                     marks += read_vim_marks(store, workdir, len(rows))
-                named = name_pages(places, {page for _, page in marks})
+                named = name_pages(places, {page for _, _, page in marks})
             except FileNotFoundError:
                 # Chrome profiles have no prefs.js.
                 continue
             except (OSError, sqlite3.Error) as err:
                 print("link candidates: %s: %s" % (profile, err), file=sys.stderr)
                 continue
-            for letter, page in sorted(marks):
+            for local, letter, page in marks:
                 url, title = named[page]
-                rows.append(("`%s %s" % (letter, title or display_url(url)), url))
-    return rows
+                reach = "(local) " if local else ""
+                title = "`%s %s%s" % (letter, reach, title or display_url(url))
+                rows.append((local, letter, title, url))
+    return [row[2:] for row in sorted(rows)]
 
 
 def corpus_path(conf):
