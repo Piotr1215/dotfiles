@@ -494,6 +494,9 @@ toggle_backing_health() {
 			restarts="${counts[$unit]:-0}" since="${times[$unit]:-}" expect=none
 			if [[ "$type" != oneshot || "$remain" == yes ]]; then
 				case "$mode:$state" in follows:on|needs:on|always:*) expect=active ;; follows:off) expect=inactive ;; esac
+				# In ufp home the target is stopped and its units are down on purpose.
+				if [[ "$expect" == active && -e "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ufp-work.target.wants/$unit" ]] &&
+					! "${TOGGLES_SYSTEMCTL:-systemctl}" --user is-active -q ufp-work.target; then expect=none; fi
 			fi
 			if [[ "$load" == unknown ]]; then
 				[[ "$HEALTH" == degraded ]] || HEALTH=unknown

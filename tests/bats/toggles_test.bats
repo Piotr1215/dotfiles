@@ -886,6 +886,20 @@ UNIT
   [[ "$output" == *'example.service inactive while health is paused'* ]]
 }
 
+@test "a work unit that rests in ufp home is not a fault" {
+  setup_health
+  health_unit inactive
+  echo 'toggle_units "health" always example.service' >>"$TOGGLES_CONF"
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"
+  mkdir -p "$XDG_CONFIG_HOME/systemd/user/ufp-work.target.wants"
+  touch "$XDG_CONFIG_HOME/systemd/user/ufp-work.target.wants/example.service"
+  sed -i '1a [[ "$*" == *is-active* ]] \&\& exit "${WORK_TARGET:-3}"' "$TOGGLES_SYSTEMCTL"
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  WORK_TARGET=0 run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+}
+
 @test "a start skipped by its condition is not a failure" {
   # 19 Dec 2026: ufp home skips the work timers, and the board called one failed.
   setup_health
