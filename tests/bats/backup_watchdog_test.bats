@@ -30,8 +30,16 @@ EOF
 #!/usr/bin/env bash
 echo notify-send >>"${CALLS}"
 EOF
-  chmod +x "${WORK}/bin/msmtp" "${WORK}/bin/notify-send"
+  printf '#!/bin/sh\n[ ! -e "%s/nas-gone" ]\n' "$WORK" >"${WORK}/bin/mountpoint"
+  chmod +x "${WORK}/bin/"*
   export PATH="${WORK}/bin:${PATH}"
+  mkdir -p "$CRON_STATE_DIR"
+  synced_hours_ago 0
+}
+
+synced_hours_ago() {
+  printf '[%s] [INFO] run end: exit=0 state=no-hit duration=1s count=none\n' \
+    "$(date -d "$1 hours ago" '+%F %T')" >"$CRON_STATE_DIR/__task_sync.log"
 }
 
 teardown() {
@@ -48,7 +56,7 @@ stamp_hours_ago() {
   run "$WATCHDOG"
 
   [ "$status" -eq 0 ]
-  [ "$output" = "OK: last successful backup 0h ago" ]
+  [ "$output" = "OK: last successful backup 0h ago, task list synced 0h ago" ]
   [ ! -e "$CALLS" ]
 }
 
@@ -77,7 +85,7 @@ stamp_hours_ago() {
   MAX_AGE_HOURS=48 run "$WATCHDOG"
 
   [ "$status" -eq 0 ]
-  [ "$output" = "OK: last successful backup 30h ago" ]
+  [ "$output" = "OK: last successful backup 30h ago, task list synced 0h ago" ]
   [ ! -e "$CALLS" ]
 }
 
@@ -111,4 +119,32 @@ stamp_hours_ago() {
   [ "$status" -eq 2 ]
   [[ "$output" == "ALERT: Backup hold in place since "*"restore in progress"*"rm $BACKUP_HOLD_FILE" ]]
   grep -q notify-send "$CALLS"
+}
+
+@test "a NAS gone on a short trip is quiet, one gone for three days alerts" {
+  touch "$WORK/nas-gone"
+  stamp_hours_ago 50
+  run "$WATCHDOG"
+  [ "$status" -eq 0 ]
+  [ ! -e "$CALLS" ]
+  stamp_hours_ago 73
+  run "$WATCHDOG"
+  [ "$status" -eq 2 ]
+  [[ "$output" == "ALERT: Last successful backup was 73h ago"* ]]
+}
+
+@test "a task list that stopped syncing alerts, also right after the log rotated" {
+  stamp_hours_ago 1
+  synced_hours_ago 30
+  run "$WATCHDOG"
+  [ "$status" -eq 2 ]
+  [[ "$output" == "ALERT: The task list last reached the sync server"* ]]
+  synced_hours_ago 2
+  mv "$CRON_STATE_DIR/__task_sync.log" "$CRON_STATE_DIR/__task_sync.log.1"
+  run "$WATCHDOG"
+  [ "$status" -eq 0 ]
+  rm "$CRON_STATE_DIR/__task_sync.log.1"
+  run "$WATCHDOG"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"never, as far as the log shows"* ]]
 }

@@ -56,6 +56,13 @@ if [[ ! -f "$SUCCESS_STAMP" ]]; then
 	stale "No successful backup on record (stamp $SUCCESS_STAMP missing). Backup may never have completed since the watchdog was installed."
 fi
 
+# Without the NAS the alert waits three days: a trip is normal (Piotr, 18 Nov
+# 2026), a NAS gone for longer is not. The crontab line used to skip this check
+# whenever the NAS was away, so the one failure it exists for stayed silent.
+if ! timeout 10 mountpoint -q "${BACKUP_NAS_MOUNT:-/mnt/nas-backup}"; then
+	MAX_AGE_HOURS=$((MAX_AGE_HOURS > 72 ? MAX_AGE_HOURS : 72))
+fi
+
 last=$(cat "$SUCCESS_STAMP" 2>/dev/null || echo 0)
 age_hours=$(((now - last) / 3600))
 
@@ -63,5 +70,15 @@ if ((age_hours >= MAX_AGE_HOURS)); then
 	stale "Last successful backup was ${age_hours}h ago (threshold ${MAX_AGE_HOURS}h). Nightly backup has not completed cleanly. Check ~/backup.log and whether /mnt/nas-backup is mounted."
 fi
 
-echo "OK: last successful backup ${age_hours}h ago"
+# The task list leaves this machine through __task_sync alone. Its own 5-minute
+# check (__task_backup_check) pauses in ufp home, so this daily look covers it.
+sync_log="${CRON_STATE_DIR:-$HOME/.local/state/cron-jobs}/__task_sync.log"
+synced=$({ cat "$sync_log.1" "$sync_log" 2>/dev/null || true; } |
+	sed -nE 's/^\[([^]]+)\] \[INFO\] run end: exit=0 state=no-hit .*$/\1/p' | tail -n 1)
+sync_hours=$(((now - $(date -d "${synced:-1970-01-01}" +%s)) / 3600))
+if ((sync_hours >= MAX_AGE_HOURS)); then
+	stale "The task list last reached the sync server ${synced:-never, as far as the log shows} (threshold ${MAX_AGE_HOURS}h). Check ~/.local/state/cron-jobs/__task_sync.log."
+fi
+
+echo "OK: last successful backup ${age_hours}h ago, task list synced ${sync_hours}h ago"
 exit 0
