@@ -24,9 +24,18 @@
 # shows its own amber `interrupted` state. So the batch exit 2 ("swept one or
 # more") becomes 0 here, and a SUMMARY line names the count for the wrapper.
 #
+# It also drops the state and logs of retired packets. Each packet runs as its
+# own remind-<id> job and leaves its files behind when it settles: by 19 Dec
+# 2026 there were 2,487 of them, and this sweep read every one at boot. A live
+# packet rewrites its state on every run, so 14 days untouched means gone; its
+# history stays in ~/.local/state/reminders.
+#
 # Usage (crontab, wrapped so the run has state like every other job):
 #   @reboot /path/__cron_run.sh __sweep_stale_cronjobs -- /path/__sweep_stale_cronjobs.sh
 set -eo pipefail
+
+STATE_DIR="${CRON_STATE_DIR:-$HOME/.local/state/cron-jobs}"
+pruned=$(find "$STATE_DIR" -maxdepth 1 -type f -name 'remind-*' -mtime +14 -print -delete | wc -l)
 
 rc=0
 out=$("$(dirname "${BASH_SOURCE[0]}")/__cron_run.sh" --sweep-stale) || rc=$?
@@ -37,4 +46,4 @@ case "$rc" in
 esac
 swept=0
 [ -n "$out" ] && swept=$(grep -c '^swept stale running marker:' <<<"$out" || true)
-echo "SUMMARY: healed=${swept} stale running marker(s)"
+echo "SUMMARY: healed=${swept} stale running marker(s) pruned=${pruned} retired packet file(s)"
