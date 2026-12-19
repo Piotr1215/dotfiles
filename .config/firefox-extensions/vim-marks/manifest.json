@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "Vim Marks",
+  "version": "1.0.0",
+  "description": "Shows the Vimium C marks while it waits for a mark letter.",
+  "browser_specific_settings": {
+    "gecko": { "id": "vim-marks@dotfiles", "strict_min_version": "128.0" }
+  },
+  "permissions": ["nativeMessaging", "tabs", "<all_urls>"],
+  "background": { "scripts": ["background.js"] }
+}

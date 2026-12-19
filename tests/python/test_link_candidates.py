@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sqlite3
@@ -676,6 +677,49 @@ class VimMarkTest(unittest.TestCase):
         conn.close()
         rows = run_script(self.workdir.name, dbs=[self.db])
         self.assertEqual([r[2] for r in rows if tag_of(r) == "#vim"], ["`a (local) The guide"])
+
+
+class VimMarkHostTest(unittest.TestCase):
+    """The browser extension asks the native host for the marks of the profile
+    it runs in, named by the uuid Firefox gave the extension there."""
+
+    def setUp(self):
+        self.workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.workdir.cleanup)
+        self.dbs = []
+        for name, letter in (("home", "h"), ("work", "w")):
+            profile = Path(self.workdir.name, name)
+            profile.mkdir()
+            firefox_db(profile / "places.sqlite", [("https://docs.example.com/", "Docs", 1)])
+            vimium_store(
+                profile, {"vimiumGlobalMark|" + letter: {"t": 1, "u": "https://docs.example.com/"}}
+            )
+            with open(profile / "prefs.js", "a") as handle:
+                handle.write("// vim-marks uuid-of-%s\n" % name)
+            self.dbs.append(str(profile / "places.sqlite"))
+
+    def ask(self, message):
+        data = json.dumps(message).encode()
+        result = subprocess.run(
+            [str(SCRIPT.with_name("__vim_marks_host.py"))],
+            input=struct.pack("<I", len(data)) + data,
+            capture_output=True,
+            env={**os.environ, "LINK_HISTORY_DBS": ":".join(self.dbs)},
+            check=True,
+        )
+        size = struct.unpack("<I", result.stdout[:4])[0]
+        self.assertEqual(len(result.stdout), size + 4)
+        return json.loads(result.stdout[4:])["marks"]
+
+    def test_it_returns_the_marks_of_the_asking_profile_only(self):
+        self.assertEqual(
+            self.ask({"uuid": "uuid-of-work"}),
+            [{"local": False, "letter": "w", "title": "Docs", "url": "https://docs.example.com/"}],
+        )
+
+    def test_an_unknown_or_missing_profile_has_no_marks(self):
+        self.assertEqual(self.ask({"uuid": "uuid-of-nobody"}), [])
+        self.assertEqual(self.ask({}), [])
 
 
 class StreamTest(unittest.TestCase):

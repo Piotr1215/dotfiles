@@ -624,36 +624,45 @@ def name_pages(places, pages):
     return named
 
 
+# One profile's marks as (local, letter, title, url), global ones first. The
+# title is empty when history does not know the page.
+def profile_vim_marks(places, workdir):
+    profile = os.path.dirname(places)
+    with open(os.path.join(profile, "prefs.js")) as handle:
+        uuid = VIMIUM_UUID.search(handle.read())
+    if not uuid:
+        return []
+    marks = []
+    pattern = os.path.join(glob.escape(profile), VIMIUM_STORE % uuid.group(1))
+    for index, store in enumerate(glob.glob(pattern)):
+        marks += read_vim_marks(store, workdir, index)
+    named = name_pages(places, {page for _, _, page in marks})
+    rows = []
+    for local, letter, page in marks:
+        url, title = named[page]
+        rows.append((local, letter, title, url))
+    return sorted(rows)
+
+
 # Every Vimium C mark as (title, url), global ones first. The title opens with
 # the letter that jumps to it. A local mark works on its own page only and says
 # so, because the letter cannot: the swap option decides which case is local.
 def load_vim_marks(profiles):
+    marks = []
+    for _, places in history_dbs(profiles):
+        try:
+            with tempfile.TemporaryDirectory(prefix="link-marks-") as workdir:
+                marks += profile_vim_marks(places, workdir)
+        except FileNotFoundError:
+            # Chrome profiles have no prefs.js.
+            continue
+        except (OSError, sqlite3.Error) as err:
+            print("link candidates: %s: %s" % (places, err), file=sys.stderr)
     rows = []
-    with tempfile.TemporaryDirectory(prefix="link-marks-") as workdir:
-        for _, places in history_dbs(profiles):
-            profile = os.path.dirname(places)
-            try:
-                with open(os.path.join(profile, "prefs.js")) as handle:
-                    uuid = VIMIUM_UUID.search(handle.read())
-                if not uuid:
-                    continue
-                pattern = os.path.join(glob.escape(profile), VIMIUM_STORE % uuid.group(1))
-                marks = []
-                for store in glob.glob(pattern):
-                    marks += read_vim_marks(store, workdir, len(rows))
-                named = name_pages(places, {page for _, _, page in marks})
-            except FileNotFoundError:
-                # Chrome profiles have no prefs.js.
-                continue
-            except (OSError, sqlite3.Error) as err:
-                print("link candidates: %s: %s" % (profile, err), file=sys.stderr)
-                continue
-            for local, letter, page in marks:
-                url, title = named[page]
-                reach = "(local) " if local else ""
-                title = "`%s %s%s" % (letter, reach, title or display_url(url))
-                rows.append((local, letter, title, url))
-    return [row[2:] for row in sorted(rows)]
+    for local, letter, title, url in sorted(marks):
+        reach = "(local) " if local else ""
+        rows.append(("`%s %s%s" % (letter, reach, title or display_url(url)), url))
+    return rows
 
 
 def corpus_path(conf):
