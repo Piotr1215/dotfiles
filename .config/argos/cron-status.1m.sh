@@ -88,6 +88,7 @@ errors=0
 hits=0
 overdue=0
 running=0
+paused=0
 rows=""
 attention=""
 now=$(date +%s)
@@ -172,6 +173,14 @@ while IFS=$'\t' read -r schedule job cmd purpose; do
     fi
 
     words=$(cron_human_schedule "$schedule" "$cmd")
+    # A failure from before the pause stays red, and a live run stays live.
+    if [ "$state" != "error" ] && [ "$state" != "running" ]; then
+        if cron_paused_home "$cmd"; then
+            state="paused"; age="-"; next="paused until ufp work"
+        elif cron_resuming "$state" "$msg"; then
+            state="pending"; age="-"
+        fi
+    fi
     # Wrapper state is authoritative for the LAST run. Age is authoritative
     # for whether there has been one recently enough: a green result older
     # than the schedule allows is a job that stopped firing, and that is the
@@ -204,6 +213,8 @@ while IFS=$'\t' read -r schedule job cmd purpose; do
         # The NAS it relies on was not reachable, so it skipped (CRON_NEEDS).
         # Normal operation away from home: uncounted, no badge, no sentence.
         skipped) glyph="⏭" ;;
+        # Held back by ufp home: uncounted too, the line below says how many.
+        paused) glyph="⏸"; paused=$(( paused + 1 )) ;;
         # Ran, then something took the machine out from under it. Amber, not
         # red: nothing is broken and there is nothing to fix, so it must not
         # read as "a cron job is fucked, spawn klod". Uncounted for the same
@@ -313,6 +324,9 @@ if [ -n "$attention" ]; then
     done <<<"$attention"
 else
     echo "Nothing needs you. | color=#888888"
+fi
+if [ "$paused" -gt 0 ]; then
+    echo "⏸ ${paused} jobs are paused in ufp home and run again at ufp work | color=#888888"
 fi
 echo "---"
 printf '<b>%s %-26s %-54s %-20s %-5s %s</b> | font=monospace\n' "  " "JOB" "WHAT IT DOES" "SCHEDULE" "LAST" "NEXT"

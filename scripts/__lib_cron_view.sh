@@ -147,6 +147,21 @@ cron_spent() {
     [[ "$1" == *"already tripped"* ]]
 }
 
+# True when ufp home holds this job back right now: its line runs through
+# __cron_at_work.sh and Piotr is off. Read from the line and the switch, not from
+# the last run, so a job reads paused the moment he swaps instead of green until
+# its next tick (Piotr, 19 Dec 2026: "I want to clearly see them marked as
+# paused"). The flag is the one __kendra_fn.py away reads, tested here in the
+# shell because the widget renders every minute and may start only one python.
+cron_paused_home() {
+    [[ "$1" == *__cron_at_work.sh* && -e "${KENDRA_FN_TIMEOFF_FLAG:-/tmp/timeoff_mode}" ]]
+}
+
+# True when the last tick was such a pause and he is back: nothing has run yet.
+cron_resuming() {
+    [ "$1" = "skipped" ] && [[ "$2" == "away ("* ]]
+}
+
 # The schedule in words. `21 10 * * 1` is for cron; a person reading a panel
 # wants "Mon 10:21". Covers the shapes this crontab uses and falls back to the
 # raw expression for anything else, so nothing is ever mistranslated. A

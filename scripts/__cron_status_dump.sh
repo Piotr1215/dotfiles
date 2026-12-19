@@ -47,6 +47,8 @@ state_glyph() {
         # The NAS it relies on was not reachable, so it skipped (CRON_NEEDS).
         # Normal operation away from home: never red, never amber.
         skipped) echo "⏭" ;;
+        # Held back by ufp home (__cron_at_work.sh).
+        paused) echo "⏸" ;;
         *) echo "⚫" ;;
     esac
 }
@@ -58,6 +60,7 @@ source "$HOME/dev/dotfiles/scripts/__lib_cron_view.sh"
 printf '%-34s %-54s %-19s %-4s %-9s %-7s %s\n' "JOB" "WHAT IT DOES" "SCHEDULE" "" "LAST" "NEXT" "NOTE"
 printf '%s\n' "-------------------------------------------------------------------------------------------------------------------------------------------------"
 
+paused=0
 while IFS=$'\t' read -r schedule job cmd purpose; do
     ts=""
     status_file="${STATE_DIR}/${job}.json"
@@ -106,8 +109,22 @@ while IFS=$'\t' read -r schedule job cmd purpose; do
     fi
 
     next=$(printf '%s\n' "$schedule" | "$NEXT_RUN" 2>/dev/null || echo "-")
+    # A failure from before the pause stays red, and a live run stays live.
+    if [ "$state" != "error" ] && [ "$state" != "running" ]; then
+        if cron_paused_home "$cmd"; then
+            state="paused"; last="PAUSED"; next="-"
+            msg="ufp home: runs again at ufp work"
+            paused=$(( paused + 1 ))
+        elif cron_resuming "$state" "$msg"; then
+            state="pending"; last="-"
+            msg="back at work: runs at its next tick"
+        fi
+    fi
     [ "${#purpose}" -gt 54 ] && purpose="${purpose:0:53}…"
     printf '%-34s %-54s %-19s %-4s %-9s %-7s %s\n' "$job" "$purpose" "$(cron_human_schedule "$schedule" "$cmd")" "$(state_glyph "$state")" "$last" "$next" "$msg"
 done < <(cron_registry)
 
+if [ "$paused" -gt 0 ]; then
+    printf '\n⏸ %s jobs are paused in ufp home and run again at ufp work.\n' "$paused"
+fi
 printf '\n%s\n' "Wrapper-reported jobs show real state (no-hit/hit/error). Everything else is a best-effort guess from log mtimes; route through __cron_run.sh to get real signal. Reminders are not listed: the reminders applet owns them."
