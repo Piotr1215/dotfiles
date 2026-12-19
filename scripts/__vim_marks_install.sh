@@ -31,11 +31,17 @@ chrome_id() {
 	jq -r .key "${EXT_DIR}/manifest.json" | base64 -d | sha256sum | cut -c1-32 | tr 0-9a-f a-p
 }
 
-# Firefox reads the manifest at the root of the zip, so zip from inside.
+# Firefox reads the manifest at the root of the zip, so zip from inside. It runs
+# the background as scripts, a key that Chrome shows as an error.
 build_xpi() {
+	local build
+	build="$(mktemp -d)"
+	cp "$EXT_DIR"/{background,panel,landing}.js "$EXT_DIR/landing.css" "$build"
+	jq '.background = {scripts: [.background.service_worker]}' "${EXT_DIR}/manifest.json" >"${build}/manifest.json"
 	mkdir -p "$OUT_DIR"
 	rm -f "${OUT_DIR}/vim-marks.xpi"
-	(cd "$EXT_DIR" && zip -q -X "${OUT_DIR}/vim-marks.xpi" manifest.json background.js panel.js landing.js landing.css)
+	(cd "$build" && zip -q -X "${OUT_DIR}/vim-marks.xpi" ./*)
+	rm -rf "$build"
 }
 
 write_host_manifest "$HOSTS_DIR" '{"allowed_extensions": ["vim-marks@dotfiles"]}'
