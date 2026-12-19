@@ -500,7 +500,9 @@ toggle_backing_health() {
 				HEALTH_REASON="${HEALTH_REASON:-$unit status unavailable}"
 			elif [[ "$load" == not-found ]]; then
 				HEALTH_PROBLEMS+=("$unit not installed")
-			elif [[ "$active" == failed || "$result" != success ]]; then
+			# exec-condition is a start that was skipped on purpose, such as work units
+			# in ufp home; systemd leaves the unit inactive, not failed.
+			elif [[ "$active" == failed || ( "$result" != success && "$result" != exec-condition ) ]]; then
 				HEALTH_PROBLEMS+=("$unit failed ($result)")
 			else
 				running=false
@@ -573,7 +575,7 @@ toggle_expected_down() {
 		toggle_drifted "$name" "$label" && continue
 		toggle_backing_health "$name" "$state" "$label"
 		for entry in "${HEALTH_UNITS[@]}"; do
-			jq -r 'select(.active == "inactive" and .result == "success") | .unit' <<<"$entry"
+			jq -r 'select(.active == "inactive" and (.result == "success" or .result == "exec-condition")) | .unit' <<<"$entry"
 		done
 	done
 }

@@ -886,6 +886,27 @@ UNIT
   [[ "$output" == *'example.service inactive while health is paused'* ]]
 }
 
+@test "a start skipped by its condition is not a failure" {
+  # 19 Dec 2026: ufp home skips the work timers, and the board called one failed.
+  setup_health
+  echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
+  touch "$FLAGS/health"
+  health_unit inactive exec-condition oneshot
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  health_unit failed exec-condition oneshot
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  health_unit inactive exec-condition
+  run "$SCRIPT" __health
+  [ "$status" -eq 1 ]
+  [ "$output" = $'health\tdegraded\texample.service inactive while health is running' ]
+  rm "$FLAGS/health"
+  run "$SCRIPT" __expected-down
+  [ "$output" = example.service ]
+}
+
 @test "oneshot failures are degraded but inactive successful oneshots are fine" {
   setup_health
   echo 'toggle_units "health" follows example.service' >>"$TOGGLES_CONF"
