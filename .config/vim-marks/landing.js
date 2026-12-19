@@ -31,7 +31,11 @@ window.addEventListener("vimiumMark", async (event) => {
   }
   const [x, y] = place.split(",").map(Number);
   if (box !== document.scrollingElement) box.scrollTo({ left: x, top: y, behavior: "instant" });
-  await sleep(150);
+  // Smooth scrolling is still on its way here, so wait until the page stands.
+  for (let before = -1, tries = 0; tries < 20 && before !== box.scrollTop; tries++) {
+    before = box.scrollTop;
+    await sleep(100);
+  }
   return flash(x, y);
 }, true);
 
