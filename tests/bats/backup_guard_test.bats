@@ -201,6 +201,22 @@ PY
 	grep -Fq "<$sources/dev/repo/.envrc>" "$T/calls"
 }
 
+@test "restic gets the loft folders that live only on this machine, not their checkouts of other repos" {
+	skip_if_encrypted "$BACKUP"
+	setup_backup_stubs
+	sources="$T/source"
+	mkdir -p "$sources/loft/gordon/.git" "$sources/loft/workshops/denise-workshop/.git" "$sources/loft/no-repo/.git"
+	touch "$sources/.backup_restic_excludes"
+	echo hold >"$T/hold"
+	PATH="$stubs:$PATH" TMPDIR="$T" BACKUP_TEST_HOME="$sources" BACKUP_HOLD_FILE="$T/hold" BACKUP_TEST_ROOT="$T/nas" run bash "$BACKUP"
+	[ "$status" -eq 2 ]
+	grep -Fq "<$sources/loft/gordon/>" "$T/calls"
+	grep -Fq "<$sources/loft/workshops/denise-workshop/>" "$T/calls"
+	grep -Fq "<--exclude=$sources/loft/gordon/design/*/worktrees>" "$T/calls"
+	run grep -F -e "<$sources/loft/no-repo/>" -e "<$sources/loft/kendra/>" "$T/calls"
+	[ "$status" -eq 1 ]
+}
+
 @test "restic gets the git-crypt key, cloud configs, shell history and hand-made copies when present" {
 	skip_if_encrypted "$BACKUP"
 	setup_backup_stubs
