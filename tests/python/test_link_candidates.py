@@ -1,6 +1,7 @@
 import os
 import re
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -100,6 +101,93 @@ def chrome_db(path, rows):
     )
     conn.commit()
     conn.close()
+
+
+# Snappy as Firefox writes it: literals, and copies of earlier bytes wherever
+# four or more repeat.
+def snappy(raw):
+    size, out, literal, at = len(raw), bytearray(), bytearray(), 0
+    while size > 127:
+        out.append(size & 127 | 128)
+        size >>= 7
+    out.append(size)
+
+    def flush():
+        for start in range(0, len(literal), 60):
+            chunk = literal[start : start + 60]
+            out.append(len(chunk) - 1 << 2)
+            out.extend(chunk)
+        literal.clear()
+
+    while at < len(raw):
+        length = 0
+        for size in range(min(64, len(raw) - at), 3, -1):
+            found = raw.rfind(raw[at : at + size], 0, at)
+            if found >= 0:
+                length, back = size, at - found
+                break
+        if not length:
+            literal.append(raw[at])
+            at += 1
+            continue
+        flush()
+        if length < 12 and back < 2048:
+            out.extend((1 | length - 4 << 2 | back >> 8 << 5, back & 255))
+        else:
+            out.append(2 | length - 1 << 2)
+            out.extend(back.to_bytes(2, "little"))
+        at += length
+    flush()
+    return bytes(out)
+
+
+# A structured clone, in the 8 byte words Firefox writes.
+def clone(value):
+    def word(tag, data=0):
+        return struct.pack("<II", data, tag)
+
+    def body(value):
+        if isinstance(value, int):
+            return word(0xFFFF0003, value)
+        if isinstance(value, str):
+            text = value.encode("latin-1")
+            return word(0xFFFF0004, len(text) | 1 << 31) + text + b"\0" * (-len(text) % 8)
+        if isinstance(value, list):
+            items = b"".join(word(0xFFFF0003, i) + body(v) for i, v in enumerate(value))
+            return word(0xFFFF0007, len(value)) + items + word(0xFFFF0013)
+        items = b"".join(body(k) + body(v) for k, v in value.items())
+        return word(0xFFFF0008) + items + word(0xFFFF0013)
+
+    return word(0xFFF10000, 3) + body(value)
+
+
+# Vimium C's own storage inside a Firefox profile. prefs.js maps the extension
+# to the uuid its directory is named after, and each key is one byte up.
+def vimium_store(profile, records):
+    uuid = "c60aa9be-5472-4fc8-8fc5-33bc173f38c4"
+    Path(profile, "prefs.js").write_text(
+        'user_pref("extensions.webextensions.uuids", '
+        '"{\\"other@example.com\\":\\"00000000-0000-0000-0000-000000000000\\",'
+        '\\"vimium-c@gdh1995.cn\\":\\"%s\\"}");\n' % uuid
+    )
+    store = Path(
+        profile, "storage/default/moz-extension+++%s^userContextId=4294967295/idb" % uuid
+    )
+    store.mkdir(parents=True, exist_ok=True)
+    db = store / "3647222921wleabcEoxlt-eengsairo.sqlite"
+    db.unlink(missing_ok=True)
+    conn = sqlite3.connect(db)
+    conn.execute("create table object_data (key blob, data blob)")
+    conn.executemany(
+        "insert into object_data values (?, ?)",
+        [
+            (b"0" + bytes(ord(char) + 1 for char in key), snappy(clone(value)))
+            for key, value in records.items()
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return db
 
 
 def pins_file(workdir):
@@ -497,6 +585,87 @@ class PinTest(unittest.TestCase):
         self.assertIn("...", plain(row))
         self.assertEqual(row[2], " ".join(long_title.split()))
         self.assertEqual(row[3], long_url)
+
+
+class VimMarkTest(unittest.TestCase):
+    """Vimium C shows its marks nowhere, so the picker does: one row per mark,
+    between the pins and the history, led by the keys that jump to it."""
+
+    def setUp(self):
+        self.workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.workdir.cleanup)
+        self.path = Path(self.workdir.name)
+        self.db = self.path / "places.sqlite"
+        firefox_db(
+            self.db,
+            [
+                ("https://docs.example.com/guide", "The guide", 300),
+                ("http://nas.local:8080/", "NAS", 200),
+            ],
+        )
+
+    def marks(self, records):
+        vimium_store(self.path, records)
+        rows = run_script(self.workdir.name, dbs=[self.db])
+        return [row for row in rows if tag_of(row) == "#vim"]
+
+    def test_a_local_mark_shows_its_keys_and_the_title_of_its_page(self):
+        (row,) = self.marks({"vimiumMark|docs.example.com/guide|a": 11362304})
+        self.assertEqual(row[2], "`a The guide")
+        self.assertEqual(row[3], "https://docs.example.com/guide")
+        self.assertEqual(row[1], "xdg-open https://docs.example.com/guide")
+
+    def test_the_scheme_vimium_drops_comes_back_from_history(self):
+        (row,) = self.marks({"vimiumMark|nas.local:8080/|n": 0})
+        self.assertEqual(row[3], "http://nas.local:8080/")
+
+    def test_a_global_mark_takes_its_page_from_the_stored_value(self):
+        url = "https://far.example.com/far.example.com/far.example.com/page"
+        rows = self.marks(
+            {
+                "vimiumGlobalMark|A": {"s": 8192, "t": 5, "u": url},
+                "vimiumGlobalMark|B": {"s": [0, 0, "#u"], "t": 5, "u": url + "#u"},
+            }
+        )
+        self.assertEqual([row[3] for row in rows], [url, url + "#u"])
+        # No history for the page, so its address stands in for the title.
+        self.assertEqual(rows[0][2], "`A far.example.com/far.example.com/far.example.com/page")
+
+    def test_every_mark_on_a_page_is_listed_and_other_settings_are_not(self):
+        rows = self.marks(
+            {
+                "vimiumMark|docs.example.com/guide|b": 0,
+                "vimiumMark|docs.example.com/guide|a": 0,
+                "findModeRawQueryList": "vimiumMark",
+            }
+        )
+        self.assertEqual([row[2] for row in rows], ["`a The guide", "`b The guide"])
+
+    def test_marks_sit_under_the_pins_and_leave_history_alone(self):
+        pins_file(self.workdir.name).write_text(
+            "https://pin.example.com/\tpinned\txdg-open https://pin.example.com/\n"
+        )
+        vimium_store(self.path, {"vimiumMark|docs.example.com/guide|a": 0})
+        rows = run_script(self.workdir.name, dbs=[self.db])
+        self.assertEqual(
+            [tag_of(row) for row in rows[:4]], ["#pin", "#vim", "#history", "#history"]
+        )
+
+    def test_a_broken_store_costs_the_marks_and_nothing_else(self):
+        vimium_store(self.path, {}).write_bytes(b"not a database")
+        rows = run_script(self.workdir.name, dbs=[self.db])
+        self.assertIn("The guide", titles(rows))
+
+    def test_one_unreadable_mark_does_not_hide_the_others(self):
+        db = vimium_store(
+            self.path, {"vimiumGlobalMark|A": 7, "vimiumMark|docs.example.com/guide|a": 0}
+        )
+        conn = sqlite3.connect(db)
+        conn.execute("insert into object_data values (?, ?)", (b"0wjnjvnHmpcbmNbsl}C", b"\x40"))
+        conn.commit()
+        conn.close()
+        rows = run_script(self.workdir.name, dbs=[self.db])
+        self.assertEqual([r[2] for r in rows if tag_of(r) == "#vim"], ["`a The guide"])
 
 
 class StreamTest(unittest.TestCase):

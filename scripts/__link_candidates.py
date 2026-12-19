@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Emit link picker rows as "display<TAB>command<TAB>title<TAB>url<TAB>key".
 
-Three sources feed the picker: the curated pet link snippets, the browser's
-own bookmarks, and browser history from the LibreWolf and Chrome profiles
-named in the conf. Pinned rows come first, then recent history grouped by
+Four sources feed the picker: the curated pet link snippets, the browser's
+own bookmarks, the marks Vimium C saved, and browser history from the LibreWolf
+and Chrome profiles named in the conf. Pinned rows come first, then the Vimium
+C marks, which that extension lists nowhere, then recent history grouped by
 profile in conf order and newest first inside each group, then the snippets
 alphabetically, then the long tail: every bookmark and every history row the
 profiles hold, newest first. The tail is what a search reaches that the recent
@@ -60,12 +61,13 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import struct
 import sys
 import tempfile
 import time
 import tomllib
 from collections import Counter
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 SNIPPET_FILE = os.environ.get(
     "PET_SNIPPET_FILE", os.path.expanduser("~/dev/pet-snippets/pet-links.toml")
@@ -147,6 +149,7 @@ TAG_COLOURS = {
     "#mark": "\x1b[38;2;189;147;249m",
     "#work": "\x1b[38;2;255;184;108m",
     "#home": "\x1b[38;2;139;233;253m",
+    "#vim": "\x1b[38;2;241;250;140m",
 }
 PIN_MARK = TAG_COLOURS["#pin"] + "*" + RESET
 
@@ -172,6 +175,15 @@ OFF_VALUES = frozenset(["0", "off", "no", "false"])
 UNREAD_BADGE = re.compile(r"^\(\d+\)\s*")
 XDG_OPEN_URL = re.compile(r'\s*xdg-open\s+"?([^"\s]+)')
 SCHEME = re.compile(r"^https?://", re.IGNORECASE)
+ANY_SCHEME = re.compile(r"^[a-z][a-z+-]*://", re.IGNORECASE)
+
+# Vimium C keeps its marks in extension storage, which Firefox names after a
+# per-profile uuid. prefs.js holds that uuid inside an escaped json string.
+VIMIUM_UUID = re.compile(r'vimium-c@gdh1995\.cn\\":\\"([0-9a-f-]{36})')
+VIMIUM_STORE = "storage/default/moz-extension+++%s*/idb/*.sqlite"
+LOCAL_MARK = "vimiumMark|"
+GLOBAL_MARK = "vimiumGlobalMark|"
+CLONE_STRING = 0xFFFF0004
 
 
 # Strip the noise a browser tab title carries: the unread counter Notion and
@@ -503,6 +515,141 @@ def load_history(seen, profiles, limit, per_host_limit):
     return hits
 
 
+# An IndexedDB string key: a type byte, then each character moved up by one,
+# with a two byte form past ascii.
+def idb_key(raw):
+    text, at = "", 1
+    while at < len(raw):
+        if raw[at] < 0x80:
+            text += chr(raw[at] - 1)
+            at += 1
+        else:
+            text += chr(int.from_bytes(raw[at : at + 2], "big") - 0x8000 + 0x7F)
+            at += 2
+    return text
+
+
+# Firefox compresses each stored value with snappy, which python has no module
+# for. The format is a length, then literals and copies of earlier output.
+def unsnappy(raw):
+    at = 0
+    while raw[at] & 0x80:
+        at += 1
+    at += 1
+    out = bytearray()
+    while at < len(raw):
+        tag = raw[at]
+        at += 1
+        if tag & 3 == 0:
+            length = tag >> 2
+            if length >= 60:
+                width = length - 59
+                length = int.from_bytes(raw[at : at + width], "little")
+                at += width
+            out += raw[at : at + length + 1]
+            at += length + 1
+            continue
+        if tag & 3 == 1:
+            length, back = (tag >> 2 & 7) + 4, (tag >> 5) << 8 | raw[at]
+            at += 1
+        else:
+            length, back = (tag >> 2) + 1, int.from_bytes(raw[at : at + 2], "little")
+            at += 2
+        for _ in range(length):
+            out.append(out[-back])
+    return bytes(out)
+
+
+# The strings in a structured clone, keys and values alike, in stored order.
+# Everything in one is padded to 8 byte words.
+def clone_strings(raw):
+    found, at = [], 0
+    while at + 8 <= len(raw):
+        data, tag = struct.unpack_from("<II", raw, at)
+        at += 8
+        if tag == CLONE_STRING:
+            latin, size = data >> 31, data & 0x3FFFFFFF
+            size *= 1 if latin else 2
+            found.append(raw[at : at + size].decode("latin-1" if latin else "utf-16-le"))
+            at += size + -size % 8
+    return found
+
+
+# One profile's marks as (letter, page). A local mark carries its page in the
+# key and a global one in the value, under "u".
+def read_vim_marks(store, workdir, index):
+    marks = []
+    conn = sqlite3.connect(copy_db(store, workdir, index))
+    try:
+        for raw_key, value in conn.execute("select key, data from object_data"):
+            try:
+                key = idb_key(raw_key)
+                if key.startswith(LOCAL_MARK):
+                    marks.append((key[-1], key[len(LOCAL_MARK) : -2]))
+                elif key.startswith(GLOBAL_MARK):
+                    strings = clone_strings(unsnappy(value))
+                    marks.append((key[-1], strings[strings.index("u") + 1]))
+            except (IndexError, TypeError, ValueError) as err:
+                print("link candidates: vimium mark: %s" % err, file=sys.stderr)
+    finally:
+        conn.close()
+    return marks
+
+
+# Vimium C drops http:// and https:// from a local mark, so history decides
+# which it was and names the page. Read in place: copying the whole history
+# for a handful of titles would be felt on every launch.
+def name_pages(places, pages):
+    urls = {}
+    for page in pages:
+        known = ANY_SCHEME.match(page)
+        for url in [page] if known else ["http://" + page, "https://" + page]:
+            urls[url] = page
+    named = {page: (url, "") for url, page in urls.items()}
+    conn = sqlite3.connect("file:%s?immutable=1" % quote(places), uri=True)
+    try:
+        query = "select url, title from moz_places where url in (%s)"
+        marks = ",".join("?" * len(urls))
+        for url, title in conn.execute(query % marks, list(urls)):
+            if title or not named[urls[url]][1]:
+                named[urls[url]] = (url, clean_title(title or ""))
+    except sqlite3.Error as err:
+        print("link candidates: %s: %s" % (places, err), file=sys.stderr)
+    finally:
+        conn.close()
+    return named
+
+
+# Every Vimium C mark as (title, url). The title opens with the keys that jump
+# to it. The case of the letter is its reach: a small one works on its own page
+# only, a capital one from any tab.
+def load_vim_marks(profiles):
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="link-marks-") as workdir:
+        for _, places in history_dbs(profiles):
+            profile = os.path.dirname(places)
+            try:
+                with open(os.path.join(profile, "prefs.js")) as handle:
+                    uuid = VIMIUM_UUID.search(handle.read())
+                if not uuid:
+                    continue
+                pattern = os.path.join(glob.escape(profile), VIMIUM_STORE % uuid.group(1))
+                marks = []
+                for store in glob.glob(pattern):
+                    marks += read_vim_marks(store, workdir, len(rows))
+                named = name_pages(places, {page for _, page in marks})
+            except FileNotFoundError:
+                # Chrome profiles have no prefs.js.
+                continue
+            except (OSError, sqlite3.Error) as err:
+                print("link candidates: %s: %s" % (profile, err), file=sys.stderr)
+                continue
+            for letter, page in sorted(marks):
+                url, title = named[page]
+                rows.append(("`%s %s" % (letter, title or display_url(url)), url))
+    return rows
+
+
 def corpus_path(conf):
     return os.path.expanduser(
         setting("LINK_CORPUS_FILE", "corpus", DEFAULT_CORPUS_FILE, conf)
@@ -643,7 +790,7 @@ def load_corpus(conf, profiles):
 
 def default_rows(conf, profiles):
     """The recent block as (title, url, tag, command, pinned) rows: pins,
-    today's history grouped by profile, the snippets."""
+    Vimium C marks, today's history grouped by profile, the snippets."""
     history_on = switched_on("LINK_HISTORY", "history", conf)
     limit = int(setting("LINK_HISTORY_LIMIT", "limit", "500", conf))
     per_host_limit = int(setting("LINK_HISTORY_PER_HOST", "per_host", "30", conf))
@@ -659,6 +806,11 @@ def default_rows(conf, profiles):
         if url:
             seen.add(title_key(url, title))
         rows.append((title, url, "#pin", command, True))
+
+    # Marks stay out of the dedupe: two on one page are two places in it, and
+    # the page keeps its own row in history.
+    for title, url in load_vim_marks(profiles):
+        rows.append((title, url, "#vim", "xdg-open " + shlex.quote(url), False))
 
     # Snippets are resolved before history whatever the display order, because
     # they seed the dedupe: a bookmarked url then keeps its curated title

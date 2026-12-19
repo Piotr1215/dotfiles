@@ -3,9 +3,9 @@
 set -eo pipefail
 
 # Link picker popup. __link_candidates.py streams
-# "display<TAB>command<TAB>title<TAB>url<TAB>key" lines: pins, today's
-# history, the curated pet links, then every bookmark and history row the
-# browser profiles hold, newest first. fzf shows column one only (--with-nth=1)
+# "display<TAB>command<TAB>title<TAB>url<TAB>key" lines: pins, Vimium C
+# marks, today's history, the curated pet links, then every bookmark and history
+# row the profiles hold, newest first. fzf shows column one only (--with-nth=1)
 # but hands back the whole line, so cut recovers the command with no mapping
 # file in between. Only field 2 is cut: fields 3 and 4 are what the ctrl-f pin
 # toggle reads, and eval must never see them.
@@ -41,7 +41,7 @@ handle_link_selection() {
         --layout=reverse \
         --info=inline \
         --border=sharp \
-        --header=$'enter: open in browser   ctrl-y: copy url   ctrl-f: pin/unpin *   esc: quit\ntype to search, words in any order, typos ok   #pin #link #mark #work #home: narrow by source' \
+        --header=$'enter: open in browser   ctrl-y: copy url   ctrl-f: pin/unpin *   esc: quit\ntype to search, words in any order, typos ok   #pin #vim #link #mark #work #home: narrow by source' \
         --prompt='🔍 ' \
         --preview='printf "%s\n%s\n" {3} {4}' \
         --preview-window=down,2,wrap,border-top \
