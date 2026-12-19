@@ -3,7 +3,8 @@
 
 The vim-marks browser extension sends its own uuid, which Firefox makes up per
 profile, and the profile whose prefs.js holds that uuid is the one to read. The
-reading itself is the link picker's, in __link_candidates.py.
+reading itself is the link picker's, in __link_candidates.py. Marks no key can
+reach are left out: the list is there to be jumped from.
 """
 
 import json
@@ -38,7 +39,7 @@ def marks_for(uuid):
         except FileNotFoundError:
             continue
         with tempfile.TemporaryDirectory(prefix="vim-marks-") as workdir:
-            return links.profile_vim_marks(places, workdir)
+            return links.profile_vim_marks(places, workdir, reachable_only=True)
     return []
 
 

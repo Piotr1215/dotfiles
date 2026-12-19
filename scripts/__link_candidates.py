@@ -184,6 +184,7 @@ VIMIUM_STORE = "storage/default/moz-extension+++%s*/idb/*.sqlite"
 LOCAL_MARK = "vimiumMark|"
 GLOBAL_MARK = "vimiumGlobalMark|"
 CLONE_STRING = 0xFFFF0004
+SWAPPED_JUMP = re.compile(r"^\s*map\s+\S+\s+Marks\.activate(Goto(Mode)?)?\s(.*\s)?swap(\s|$)", re.MULTILINE)
 
 
 # Strip the noise a browser tab title carries: the unread counter Notion and
@@ -575,25 +576,48 @@ def clone_strings(raw):
     return found
 
 
-# One profile's marks as (local, letter, page). A local mark carries its page in
-# the key and a global one in the value, under "u".
-def read_vim_marks(store, workdir, index):
+# Everything Vimium C stored in one profile, as (key, compressed value).
+def read_vimium(places, workdir):
+    profile = os.path.dirname(places)
+    with open(os.path.join(profile, "prefs.js")) as handle:
+        uuid = VIMIUM_UUID.search(handle.read())
+    if not uuid:
+        return []
+    records = []
+    pattern = os.path.join(glob.escape(profile), VIMIUM_STORE % uuid.group(1))
+    for index, store in enumerate(glob.glob(pattern)):
+        conn = sqlite3.connect(copy_db(store, workdir, index))
+        try:
+            for key, value in conn.execute("select key, data from object_data"):
+                records.append((idb_key(key), value))
+        finally:
+            conn.close()
+    return records
+
+
+# The marks among those records as (local, letter, page). A local mark carries
+# its page in the key and a global one in the value, under "u".
+def vim_marks(records):
     marks = []
-    conn = sqlite3.connect(copy_db(store, workdir, index))
-    try:
-        for raw_key, value in conn.execute("select key, data from object_data"):
-            try:
-                key = idb_key(raw_key)
-                if key.startswith(LOCAL_MARK):
-                    marks.append((True, key[-1], key[len(LOCAL_MARK) : -2]))
-                elif key.startswith(GLOBAL_MARK):
-                    strings = clone_strings(unsnappy(value))
-                    marks.append((False, key[-1], strings[strings.index("u") + 1]))
-            except (IndexError, TypeError, ValueError) as err:
-                print("link candidates: vimium mark: %s" % err, file=sys.stderr)
-    finally:
-        conn.close()
+    for key, value in records:
+        try:
+            if key.startswith(LOCAL_MARK):
+                marks.append((True, key[-1], key[len(LOCAL_MARK) : -2]))
+            elif key.startswith(GLOBAL_MARK):
+                strings = clone_strings(unsnappy(value))
+                marks.append((False, key[-1], strings[strings.index("u") + 1]))
+        except (IndexError, TypeError, ValueError) as err:
+            print("link candidates: vimium mark: %s" % err, file=sys.stderr)
     return marks
+
+
+# Whether the key mappings make a plain letter global. Shift does that unless
+# the jump command carries the swap option.
+def marks_swapped(records):
+    for key, value in records:
+        if key == "keyMappings":
+            return any(SWAPPED_JUMP.search(text) for text in clone_strings(unsnappy(value)))
+    return False
 
 
 # Vimium C drops http:// and https:// from a local mark, so history decides
@@ -625,17 +649,19 @@ def name_pages(places, pages):
 
 
 # One profile's marks as (local, letter, title, url), global ones first. The
-# title is empty when history does not know the page.
-def profile_vim_marks(places, workdir):
-    profile = os.path.dirname(places)
-    with open(os.path.join(profile, "prefs.js")) as handle:
-        uuid = VIMIUM_UUID.search(handle.read())
-    if not uuid:
-        return []
-    marks = []
-    pattern = os.path.join(glob.escape(profile), VIMIUM_STORE % uuid.group(1))
-    for index, store in enumerate(glob.glob(pattern)):
-        marks += read_vim_marks(store, workdir, index)
+# title is empty when history does not know the page. reachable_only drops the
+# marks left behind when the swap option changed, whose keys now mean the other
+# kind of mark.
+def profile_vim_marks(places, workdir, reachable_only=False):
+    records = read_vimium(places, workdir)
+    marks = vim_marks(records)
+    if reachable_only:
+        swapped = marks_swapped(records)
+        marks = [
+            mark
+            for mark in marks
+            if mark[1].upper() == mark[1].lower() or mark[1].isupper() == (mark[0] == swapped)
+        ]
     named = name_pages(places, {page for _, _, page in marks})
     rows = []
     for local, letter, page in marks:

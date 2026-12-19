@@ -687,7 +687,7 @@ class VimMarkHostTest(unittest.TestCase):
         self.workdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.workdir.cleanup)
         self.dbs = []
-        for name, letter in (("home", "h"), ("work", "w")):
+        for name, letter in (("home", "H"), ("work", "W")):
             profile = Path(self.workdir.name, name)
             profile.mkdir()
             firefox_db(profile / "places.sqlite", [("https://docs.example.com/", "Docs", 1)])
@@ -714,7 +714,35 @@ class VimMarkHostTest(unittest.TestCase):
     def test_it_returns_the_marks_of_the_asking_profile_only(self):
         self.assertEqual(
             self.ask({"uuid": "uuid-of-work"}),
-            [{"local": False, "letter": "w", "title": "Docs", "url": "https://docs.example.com/"}],
+            [{"local": False, "letter": "W", "title": "Docs", "url": "https://docs.example.com/"}],
+        )
+
+    def reachable(self, mappings):
+        page = {"t": 1, "u": "https://docs.example.com/"}
+        profile = Path(self.workdir.name, "work")
+        vimium_store(
+            profile,
+            {
+                "keyMappings": mappings,
+                "vimiumGlobalMark|T": page,
+                "vimiumGlobalMark|t": page,
+                "vimiumGlobalMark|1": page,
+                "vimiumMark|docs.example.com/|A": 0,
+                "vimiumMark|docs.example.com/|a": 0,
+            },
+        )
+        with open(profile / "prefs.js", "a") as handle:
+            handle.write("// vim-marks uuid-of-work\n")
+        marks = self.ask({"uuid": "uuid-of-work"})
+        return [("local " if mark["local"] else "") + mark["letter"] for mark in marks]
+
+    def test_marks_no_key_can_reach_are_left_out(self):
+        self.assertEqual(self.reachable("map ,h LinkHints.activate"), ["1", "T", "local a"])
+        # Only the jump command decides, so swapping the other one changes nothing.
+        self.assertEqual(self.reachable("map m Marks.activateCreate swap"), ["1", "T", "local a"])
+        self.assertEqual(
+            self.reachable("#!no-check\nmap <v-jump> Marks.activate swap\nmap ,h autoOpen"),
+            ["1", "t", "local A"],
         )
 
     def test_an_unknown_or_missing_profile_has_no_marks(self):
