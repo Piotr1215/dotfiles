@@ -183,7 +183,13 @@ VIMIUM_UUID = re.compile(r'vimium-c@gdh1995\.cn\\":\\"([0-9a-f-]{36})')
 VIMIUM_STORE = "storage/default/moz-extension+++%s*/idb/*.sqlite"
 LOCAL_MARK = "vimiumMark|"
 GLOBAL_MARK = "vimiumGlobalMark|"
+CLONE_FLOAT_MAX = 0xFFF00001
+CLONE_BOOL = 0xFFFF0002
+CLONE_INT = 0xFFFF0003
 CLONE_STRING = 0xFFFF0004
+CLONE_ARRAY = 0xFFFF0007
+CLONE_OBJECT = 0xFFFF0008
+CLONE_END = 0xFFFF0013
 SWAPPED_JUMP = re.compile(r"^\s*map\s+\S+\s+Marks\.activate(Goto(Mode)?)?\s(.*\s)?swap(\s|$)", re.MULTILINE)
 
 
@@ -561,19 +567,44 @@ def unsnappy(raw):
     return bytes(out)
 
 
-# The strings in a structured clone, keys and values alike, in stored order.
-# Everything in one is padded to 8 byte words.
-def clone_strings(raw):
-    found, at = [], 0
-    while at + 8 <= len(raw):
+# A stored value: the part of Firefox's structured clone format that Vimium C
+# uses. It is a run of 8 byte words, each a type tag and its data, and an object
+# or array is its keys and values in turn up to an end tag.
+def read_clone(raw):
+    at = 8
+
+    def read():
+        nonlocal at
         data, tag = struct.unpack_from("<II", raw, at)
         at += 8
         if tag == CLONE_STRING:
             latin, size = data >> 31, data & 0x3FFFFFFF
             size *= 1 if latin else 2
-            found.append(raw[at : at + size].decode("latin-1" if latin else "utf-16-le"))
+            text = raw[at : at + size].decode("latin-1" if latin else "utf-16-le")
             at += size + -size % 8
-    return found
+            return text
+        if tag in (CLONE_ARRAY, CLONE_OBJECT):
+            found = {}
+            while (key := read()) is not CLONE_END:
+                found[key] = read()
+            return list(found.values()) if tag == CLONE_ARRAY else found
+        if tag == CLONE_END:
+            return CLONE_END
+        if tag in (CLONE_INT, CLONE_BOOL):
+            return data
+        if tag < CLONE_FLOAT_MAX:
+            return struct.unpack_from("<d", raw, at - 8)[0]
+        return None
+
+    return read()
+
+
+# Where a mark scrolls to. Vimium C packs both numbers into one when they fit.
+def mark_position(stored):
+    if isinstance(stored, list):
+        return int(stored[0]), int(stored[1])
+    packed = int(stored or 0) & 0xFFFFFFFF
+    return packed & 0x1FFF, packed >> 13
 
 
 # Everything Vimium C stored in one profile, as (key, compressed value).
@@ -595,18 +626,20 @@ def read_vimium(places, workdir):
     return records
 
 
-# The marks among those records as (local, letter, page). A local mark carries
-# its page in the key and a global one in the value, under "u".
+# The marks among those records as (local, letter, page, x, y, tab). A local mark
+# carries its page in the key; a global one carries page and tab in the value.
 def vim_marks(records):
     marks = []
     for key, value in records:
         try:
             if key.startswith(LOCAL_MARK):
-                marks.append((True, key[-1], key[len(LOCAL_MARK) : -2]))
+                place = mark_position(read_clone(unsnappy(value)))
+                marks.append((True, key[-1], key[len(LOCAL_MARK) : -2], *place, -1))
             elif key.startswith(GLOBAL_MARK):
-                strings = clone_strings(unsnappy(value))
-                marks.append((False, key[-1], strings[strings.index("u") + 1]))
-        except (IndexError, TypeError, ValueError) as err:
+                mark = read_clone(unsnappy(value))
+                place = mark_position(mark.get("s"))
+                marks.append((False, key[-1], mark["u"], *place, mark.get("t", -1)))
+        except (AttributeError, LookupError, TypeError, ValueError, struct.error) as err:
             print("link candidates: vimium mark: %s" % err, file=sys.stderr)
     return marks
 
@@ -616,7 +649,7 @@ def vim_marks(records):
 def marks_swapped(records):
     for key, value in records:
         if key == "keyMappings":
-            return any(SWAPPED_JUMP.search(text) for text in clone_strings(unsnappy(value)))
+            return bool(SWAPPED_JUMP.search(read_clone(unsnappy(value))))
     return False
 
 
@@ -648,8 +681,8 @@ def name_pages(places, pages):
     return named
 
 
-# One profile's marks as (local, letter, title, url), global ones first. The
-# title is empty when history does not know the page. reachable_only drops the
+# One profile's marks as (local, letter, title, url, x, y, tab), global ones
+# first. The title is empty when history does not know the page. reachable_only drops the
 # marks left behind when the swap option changed, whose keys now mean the other
 # kind of mark.
 def profile_vim_marks(places, workdir, reachable_only=False):
@@ -662,11 +695,11 @@ def profile_vim_marks(places, workdir, reachable_only=False):
             for mark in marks
             if mark[1].upper() == mark[1].lower() or mark[1].isupper() == (mark[0] == swapped)
         ]
-    named = name_pages(places, {page for _, _, page in marks})
+    named = name_pages(places, {mark[2] for mark in marks})
     rows = []
-    for local, letter, page in marks:
+    for local, letter, page, *place in marks:
         url, title = named[page]
-        rows.append((local, letter, title, url))
+        rows.append((local, letter, title, url, *place))
     return sorted(rows)
 
 
@@ -685,7 +718,7 @@ def load_vim_marks(profiles):
         except (OSError, sqlite3.Error) as err:
             print("link candidates: %s: %s" % (places, err), file=sys.stderr)
     rows = []
-    for local, letter, title, url in sorted(marks):
+    for local, letter, title, url, *_ in sorted(marks):
         reach = "(local) " if local else ""
         rows.append(("`%s %s%s" % (letter, reach, title or display_url(url)), url))
     return rows

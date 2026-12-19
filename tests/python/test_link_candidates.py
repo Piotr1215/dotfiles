@@ -714,7 +714,17 @@ class VimMarkHostTest(unittest.TestCase):
     def test_it_returns_the_marks_of_the_asking_profile_only(self):
         self.assertEqual(
             self.ask({"uuid": "uuid-of-work"}),
-            [{"local": False, "letter": "W", "title": "Docs", "url": "https://docs.example.com/"}],
+            [
+                {
+                    "local": False,
+                    "letter": "W",
+                    "title": "Docs",
+                    "url": "https://docs.example.com/",
+                    "x": 0,
+                    "y": 0,
+                    "tab": 1,
+                }
+            ],
         )
 
     def reachable(self, mappings):
@@ -743,6 +753,25 @@ class VimMarkHostTest(unittest.TestCase):
         self.assertEqual(
             self.reachable("#!no-check\nmap <v-jump> Marks.activate swap\nmap ,h autoOpen"),
             ["1", "t", "local A"],
+        )
+
+    def test_a_position_is_read_packed_or_as_a_list(self):
+        url = "https://docs.example.com/"
+        profile = Path(self.workdir.name, "work")
+        vimium_store(
+            profile,
+            {
+                "vimiumGlobalMark|A": {"s": 12 | 2500 << 13, "t": 7, "u": url},
+                "vimiumGlobalMark|B": {"s": [9000, 600000], "t": 8, "u": url},
+                "vimiumGlobalMark|C": {"s": 1 << 31, "t": 9, "u": url},
+                "vimiumMark|docs.example.com/|d": 40 << 13,
+            },
+        )
+        with open(profile / "prefs.js", "a") as handle:
+            handle.write("// vim-marks uuid-of-work\n")
+        self.assertEqual(
+            [(m["letter"], m["x"], m["y"], m["tab"]) for m in self.ask({"uuid": "uuid-of-work"})],
+            [("A", 12, 2500, 7), ("B", 9000, 600000, 8), ("C", 0, 262144, 9), ("d", 0, 40, -1)],
         )
 
     def test_an_unknown_or_missing_profile_has_no_marks(self):

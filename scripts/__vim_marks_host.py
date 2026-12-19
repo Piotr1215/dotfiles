@@ -48,8 +48,8 @@ def main():
     write_message(
         {
             "marks": [
-                {"local": local, "letter": letter, "title": title, "url": url}
-                for local, letter, title, url in marks
+                dict(zip(("local", "letter", "title", "url", "x", "y", "tab"), mark))
+                for mark in marks
             ]
         }
     )

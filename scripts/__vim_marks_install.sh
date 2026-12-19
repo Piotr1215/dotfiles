@@ -28,7 +28,7 @@ write_host_manifest() {
 build_xpi() {
 	mkdir -p "$OUT_DIR"
 	rm -f "${OUT_DIR}/vim-marks.xpi"
-	(cd "$EXT_DIR" && zip -q -X "${OUT_DIR}/vim-marks.xpi" manifest.json background.js panel.js)
+	(cd "$EXT_DIR" && zip -q -X "${OUT_DIR}/vim-marks.xpi" manifest.json background.js panel.js landing.js landing.css)
 }
 
 write_host_manifest
