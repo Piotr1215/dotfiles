@@ -1,0 +1,39 @@
+# Probe the USB-C status driver again when its first try at boot fails.
+# On 15 and 19 Dec 2026, 2 of 11 boots, the serw14 firmware refused the driver
+# ("ucsi_acpi USBC000:00: error -EOPNOTSUPP: PPM init failed"), and the kernel
+# does not retry. /sys/class/typec and the ucsi-source-psy-* supplies were then
+# missing until the next boot, so cpu-tcc-offset.service could not see a USB-C
+# supply and took it for the barrel charger. On 19 Dec one unbind and bind
+# brought both ports back within a second.
+# A boot where the ports came up changes nothing.
+# Install from the dotfiles root:
+# sudo install -m644 .config/systemd/system/ucsi-reprobe.service /etc/systemd/system/
+# sudo systemctl daemon-reload
+# sudo systemctl enable --now ucsi-reprobe.service
+[Unit]
+Description=Probe the USB-C status driver again when it failed at boot
+After=systemd-modules-load.service
+ConditionPathExists=/sys/bus/platform/drivers/ucsi_acpi/USBC000:00
+
+[Service]
+Type=oneshot
+Environment=DEVICE=USBC000:00
+# The first probe ends about 2 s after the kernel starts; each try waits 5 s.
+ExecStart=/bin/sh -c 'driver=/sys/bus/platform/drivers/ucsi_acpi; try=0; \
+    while :; do \
+        for _ in $$(seq 5); do \
+            for port in /sys/class/typec/port[0-9]; do \
+                if [ -e "$$port" ]; then echo "usb-c ports up after $$try re-probes"; exit 0; fi; \
+            done; \
+            sleep 1; \
+        done; \
+        [ "$$try" -lt 3 ] || break; \
+        try=$$((try + 1)); \
+        echo "no usb-c ports, re-probe $$try"; \
+        echo "$$DEVICE" > "$$driver/unbind"; \
+        echo "$$DEVICE" > "$$driver/bind"; \
+    done; \
+    echo "no usb-c ports after $$try re-probes" >&2; exit 1'
+
+[Install]
+WantedBy=multi-user.target
