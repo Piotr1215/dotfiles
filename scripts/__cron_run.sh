@@ -41,6 +41,32 @@ if [ -z "${CRON_STATE_DIR:-}" ] && [ -r "${CRON_RUN_PROC}/1/comm" ]; then
     esac
 fi
 
+# A job behind __cron_at_work.sh in ufp home ends here, before the pacer, the
+# CRON_NEEDS probes, the locks and every jq below. Piotr, 19 Dec 2026, at 82C:
+# work jobs "consume system resources" in ufp home. A gate that only the job
+# itself reached left all of that running on every tick. The first skip is
+# written down and later ones only read it, so ts says when the pause began. A
+# failure from before the pause stays on record, and a live run finishes.
+if [ "${2:-}" = "--" ] && [[ "${3:-}" == */__cron_at_work.sh ]] &&
+    [ -e "${KENDRA_FN_TIMEOFF_FLAG:-/tmp/timeoff_mode}" ]; then
+    skip_dir="${CRON_STATE_DIR:-$HOME/.local/state/cron-jobs}"
+    skip_was=""
+    [ -r "${skip_dir}/$1.json" ] && skip_was=$(<"${skip_dir}/$1.json")
+    if [[ "$skip_was" =~ \"state\":\ *\"running\" && "$skip_was" =~ \"pid\":\ *([0-9]+) ]] &&
+        kill -0 "${BASH_REMATCH[1]}" 2>/dev/null; then
+        exit 75
+    fi
+    if [[ ! "$skip_was" =~ \"state\":\ *\"error\" && "$skip_was" != *'"away (ufp home)'* ]]; then
+        mkdir -p "$skip_dir"
+        printf '{"job": "%s", "ts": %s, "state": "skipped", "exit_code": 75, "duration_s": 0, "message": "away (ufp home): runs again at ufp work", "log_path": "%s"}\n' \
+            "$1" "$(date +%s)" "${skip_dir}/$1.log" >"${skip_dir}/$1.json.tmp"
+        mv "${skip_dir}/$1.json.tmp" "${skip_dir}/$1.json"
+        printf '[%s] [INFO] === paused: %s: away (ufp home), runs again at ufp work\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >>"${skip_dir}/$1.log"
+    fi
+    exit 75
+fi
+
 # Cron opts in explicitly. The pacer preserves plain reminders' exact times;
 # the active flag prevents recursive pacing inside a dispatched check.
 if [ "${CRON_PACED:-0}" = 1 ] && [ "${CRON_PACED_ACTIVE:-0}" != 1 ]; then
