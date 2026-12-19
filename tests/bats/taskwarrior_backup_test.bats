@@ -150,12 +150,12 @@ fake_restic() {
 
 @test "check pages when briefs and Gordon state stop mirroring" {
 	bash "$SCRIPT" mirror
-	echo "$(($(date +%s) - 3600))" >"$M/.dirs-ok-at"
+	echo "$(($(date +%s) - 7200))" >"$M/.dirs-ok-at"
 	echo "2026-11-08 01:00:00 rsync of /x failed (exit 23)" >"$M/.dirs-error"
 	fake_restic "$(date -Iseconds)"
 	run bash "$SCRIPT" check
 	[ "$status" -eq 2 ]
-	[[ "$output" == *"Gordon state last mirrored 60 min ago"*"exit 23"* ]]
+	[[ "$output" == *"Gordon state last mirrored 120 min ago"*"exit 23"* ]]
 	[[ "$output" != *"mirror last succeeded"* ]]
 }
 
@@ -208,12 +208,12 @@ fake_relay() {
 
 @test "an empty error file reads as no error recorded" {
 	bash "$SCRIPT" mirror
-	echo "$(($(date +%s) - 3600))" >"$M/.dirs-ok-at"
+	echo "$(($(date +%s) - 7200))" >"$M/.dirs-ok-at"
 	: >"$M/.dirs-error"
 	fake_restic "$(date -Iseconds)"
 	run bash "$SCRIPT" check
 	[ "$status" -eq 2 ]
-	[[ "$output" == *"60 min ago: no error recorded"* ]]
+	[[ "$output" == *"120 min ago: no error recorded"* ]]
 }
 
 @test "off LAN with a dead relay the mirror falls back to the NFS mount" {

@@ -8,11 +8,11 @@
 # them from it. Handoff briefs and Gordon state are files TaskChampion does not
 # carry, so they keep this mirror.
 #
-#   mirror    every 5 minutes from cron: briefs and Gordon state to the NAS with
+#   mirror    every 30 minutes from cron: briefs and Gordon state to the NAS with
 #             rsync and no --delete, so a file gone from the source stays there.
 #   daily     __backup.sh at 20:00: a restic snapshot of the DB, briefs and state.
-#   check     every 5 minutes: ntfy page when the NAS is gone, the last good sync
-#             is over 15 minutes old, the state dirs over 30, or the daily
+#   check     every 15 minutes: ntfy page when the NAS is gone, the last good sync
+#             is over 15 minutes old, the state dirs over 90, or the daily
 #             snapshot over 26 hours, once the box has been up an hour. Exits 2
 #             on an alert, the cron wrapper's hit.
 #
@@ -34,7 +34,7 @@ STAGE="${TASK_BACKUP_STAGE:-/dev/shm/task-backup-$(id -u)}"
 NTFY_TOPIC="${TASK_BACKUP_NTFY:-https://ntfy.sh/homelab-piotr1215-backup}"
 SYNC_MAX_AGE="${TASK_SYNC_MAX_AGE:-900}"
 SYNC_LOG="${CRON_STATE_DIR:-$HOME/.local/state/cron-jobs}/__task_sync.log"
-DIRS_MAX_AGE="${TASK_DIRS_MAX_AGE:-1800}"
+DIRS_MAX_AGE="${TASK_DIRS_MAX_AGE:-5400}"
 # The path __backup.sh puts the daily DB copy under; it marks the snapshots.
 SNAPSHOT_PATH="${TASK_SNAPSHOT_PATH:-$HOME/.local/share/task-backups}"
 SNAPSHOT_MAX_AGE="${TASK_SNAPSHOT_MAX_AGE:-93600}"

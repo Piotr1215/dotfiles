@@ -89,7 +89,7 @@ results = drill.get('layers', {})
 server = results.get('taskchampion', {})
 server_time = server.get('last_success', server.get('last_run', drill.get('last_run', 0)) if server.get('ok') is True else 0)
 rows = []
-for name, last, max_age in [('restic', restic_time, 26*3600), ('home', home_success, 25*3600), ('dev', dev_success, 25*3600), ('task-files', task_time, 30*60), ('task-sync', sync_time, 15*60), ('system', system_time, 8*86400), ('taskchampion', server_time, 8*86400)]:
+for name, last, max_age in [('restic', restic_time, 26*3600), ('home', home_success, 25*3600), ('dev', dev_success, 25*3600), ('task-files', task_time, 90*60), ('task-sync', sync_time, 15*60), ('system', system_time, 8*86400), ('taskchampion', server_time, 8*86400)]:
     result = results.get('task' if name == 'task-files' else name, {})
     failure = latest['failed'].lower()
     failed = ((name == 'home' and ('system files' in failure or 'home folder' in failure or 'home backup' in failure)) or
