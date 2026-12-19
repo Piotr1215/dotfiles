@@ -2,7 +2,7 @@ name: services
 root: ~/.claude
 on_project_start:
   - >-
-    for w in services:resources services:resources-metrics services:rules; do tmux show-options -gqv @reading_margin_skip_windows | tr " " "\n" | grep -Fxq "$w" || tmux set-option -ag @reading_margin_skip_windows " $w"; done
+    for w in services:resources services:resources-metrics services:rules services:work-mode; do tmux show-options -gqv @reading_margin_skip_windows | tr " " "\n" | grep -Fxq "$w" || tmux set-option -ag @reading_margin_skip_windows " $w"; done
 
 # Custom user services (regular files in ~/.config/systemd/user/)
 # Excludes: pueued, system-provided (at-spi, evolution, org.gnome, dconf)
@@ -30,3 +30,8 @@ windows:
   - rules:
       panes:
         - command viddy -n 1m -t '~/.claude/scripts/__sysadmin_rules.py'
+  # What ufp home or PTO suspends (cron jobs, timers, intake), what waits for
+  # work, and anything that breaks the list (Piotr, 19 Dec 2026).
+  - work-mode:
+      panes:
+        - command viddy -n 30s -t '~/.claude/scripts/__work_mode.py show'
