@@ -37,7 +37,8 @@ EOF
   export NAGY_AGY_BIN="$STUB/agy"
   export TMUX="/tmp/tmux-test,1,0"
   export TMUX_PANE="%1"
-  unset NAGY_SHARED_SERVER ANTIGRAVITY_MODEL ANTIGRAVITY_PROJECT
+  unset ANTIGRAVITY_MODEL ANTIGRAVITY_PROJECT
+  export NAGY_SHARED_SERVER=1
 }
 
 last_call() { tail -n 1 "$AGY_LOG"; }
@@ -109,7 +110,10 @@ owner() { cat "$XDG_RUNTIME_DIR/nagy/server.owner"; }
   [ "$(last_call)" = "--server --model gemini-4-carbon" ]
 }
 
-@test "NAGY_SHARED_SERVER=0 opts out of the server" {
+@test "the shared server stays off unless NAGY_SHARED_SERVER=1" {
+  unset NAGY_SHARED_SERVER
+  run "$SCRIPT" -c
+  [ "$(last_call)" = "--model gemini-4-neon-high -c" ]
   NAGY_SHARED_SERVER=0 run "$SCRIPT" -c
   [ "$(last_call)" = "--model gemini-4-neon-high -c" ]
 }

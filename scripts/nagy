@@ -9,6 +9,11 @@
 # servers run inside that server with the environment it started with, so a
 # pane attaches only to a server it started itself on this billing route.
 # Any other case runs standalone, where the bus falls back to pane typing.
+#
+# Off by default: agy 1.6.1's shared server refuses gcloud default credentials
+# ("shared CLI server is not authenticated") and serves only an `agy login`
+# account. NAGY_SHARED_SERVER=1 turns it on once the login itself bills the
+# Cloud project (agy login's "Use a Google Cloud project" option) or a seat.
 set -eo pipefail
 
 export AGY_ADC_AUTH=true
@@ -34,7 +39,7 @@ for a in "$@"; do
     esac
 done
 
-if [[ "$interactive" == 0 || -z "${TMUX:-}" || -z "${TMUX_PANE:-}" || "${NAGY_SHARED_SERVER:-1}" == 0 ]]; then
+if [[ "$interactive" == 0 || -z "${TMUX:-}" || -z "${TMUX_PANE:-}" || "${NAGY_SHARED_SERVER:-0}" != 1 ]]; then
     exec "$agy_bin" "${model_args[@]}" "$@"
 fi
 
