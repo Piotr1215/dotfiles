@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# antigravity: Google Antigravity CLI (agy) on Gemini 4 Neon.
+# nagy: Google Antigravity CLI (agy) on Gemini 4 Neon.
 # Uses gcloud default credentials (ADC) and bills per token to a loft-sh
 # Google Cloud project. Plain `agy` stays on the free Starter Quota (Helium).
+#
+# In tmux, an interactive nagy attaches to agy's shared local server, so the
+# agents bus can post into the conversation through the server instead of
+# typing into the pane (the Codex launcher's app-server pattern). Tools and MCP
+# servers run inside that server with the environment it started with, so a
+# pane attaches only to a server it started itself on this billing route.
+# Any other case runs standalone, where the bus falls back to pane typing.
 set -eo pipefail
 
 export AGY_ADC_AUTH=true
@@ -9,11 +16,71 @@ export GOOGLE_CLOUD_PROJECT="${ANTIGRAVITY_PROJECT:-loft-development-310817}"
 export GOOGLE_CLOUD_QUOTA_PROJECT="$GOOGLE_CLOUD_PROJECT"
 export GOOGLE_CLOUD_LOCATION="${ANTIGRAVITY_LOCATION:-global}"
 
-# Subcommands (models, mcp, usage...) and an explicit --model pass through as given.
+agy_bin="${NAGY_AGY_BIN:-agy}"
+route="adc:$GOOGLE_CLOUD_PROJECT"
+
+# Subcommands (models, mcp, usage...) pass through as given.
 case "${1:-}" in
-    [!-]*) exec agy "$@" ;;
+    [!-]*) exec "$agy_bin" "$@" ;;
 esac
+
+model_args=(--model "${ANTIGRAVITY_MODEL:-gemini-4-neon-high}")
+interactive=1
 for a in "$@"; do
-    case "$a" in --model|--model=*) exec agy "$@" ;; esac
+    case "$a" in
+        --model|--model=*) model_args=() ;;
+        -p|--print|--prompt|--prompt=*|-h|--help) interactive=0 ;;
+        --server|--no-server) interactive=0 ;;
+    esac
 done
-exec agy --model "${ANTIGRAVITY_MODEL:-gemini-4-neon-high}" "$@"
+
+if [[ "$interactive" == 0 || -z "${TMUX:-}" || -z "${TMUX_PANE:-}" || "${NAGY_SHARED_SERVER:-1}" == 0 ]]; then
+    exec "$agy_bin" "${model_args[@]}" "$@"
+fi
+
+state_dir="${XDG_RUNTIME_DIR:-/tmp/nagy-$UID}/nagy"
+owner_file="$state_dir/server.owner"
+(umask 077 && mkdir -p "$state_dir")
+exec 9>"$state_dir/launch.lock"
+flock 9
+
+# Prints the shared server's pid, or nothing when none runs.
+server_pid() {
+    "$agy_bin" server status 2>/dev/null | awk '$1 == "PID:" { print $2 }'
+}
+
+# Runs agy without the shared server. $1 says why; the rest are agy's arguments.
+standalone() {
+    echo "nagy: $1; running standalone (bus messages are typed into this pane)" >&2
+    shift
+    exec 9>&-
+    exec "$agy_bin" --no-server "${model_args[@]}" "$@"
+}
+
+pid="$(server_pid)"
+if [[ -n "$pid" ]]; then
+    owner_pid="" owner_pane="" owner_route=""
+    [[ -r "$owner_file" ]] && read -r owner_pid owner_pane owner_route <"$owner_file"
+    if [[ "$owner_pid" != "$pid" || "$owner_route" != "$route" ]]; then
+        standalone "a shared agy server (pid $pid) runs that nagy did not start on $route" "$@"
+    fi
+    if [[ "$owner_pane" != "$TMUX_PANE" ]]; then
+        if tmux display-message -p -t "$owner_pane" '#{pane_id}' >/dev/null 2>&1; then
+            standalone "the shared agy server belongs to pane $owner_pane" "$@"
+        fi
+        # Its pane is gone, so nothing is attached to show its work: take it over.
+        "$agy_bin" server stop >/dev/null 2>&1 || standalone "could not stop the server of closed pane $owner_pane" "$@"
+        pid=""
+    fi
+fi
+
+if [[ -z "$pid" ]]; then
+    # The server outlives this launcher, so it must not inherit the lock.
+    "$agy_bin" server start >/dev/null 2>&1 9>&- || standalone "agy server start failed" "$@"
+    pid="$(server_pid)"
+    [[ -n "$pid" ]] || standalone "the shared agy server did not report a pid" "$@"
+    printf '%s %s %s\n' "$pid" "$TMUX_PANE" "$route" >"$owner_file"
+fi
+
+exec 9>&-
+exec "$agy_bin" --server "${model_args[@]}" "$@"
