@@ -27,11 +27,22 @@ if [ ! -x "$helper" ]; then
 	exit 0
 fi
 
-mapfile -t records < <("$helper" list --json 2>/dev/null | jq -r '.[] | (.overdue // false | tostring)')
+# A packet whose time passed in `ufp home` waits for `ufp work`, so it is paused,
+# not overdue. The engine holds every check not created with --at-home; a plain
+# reminder still rings. Same flag as __cron_at_work.sh reads.
+home=false
+[ -e "${KENDRA_FN_TIMEOFF_FLAG:-/tmp/timeoff_mode}" ] && home=true
+mapfile -t records < <("$helper" list --json 2>/dev/null | jq -r --argjson home "$home" '.[] |
+	if $home and .action == "exec" and (.at_home // "") == "" then "paused"
+	elif .overdue // false then "overdue" else "ok" end')
 count="${#records[@]}"
 overdue_count=0
+paused_count=0
 for record in "${records[@]}"; do
-	[ "$record" = true ] && overdue_count=$((overdue_count + 1))
+	case "$record" in
+	overdue) overdue_count=$((overdue_count + 1)) ;;
+	paused) paused_count=$((paused_count + 1)) ;;
+	esac
 done
 
 if [ "$count" -eq 0 ]; then
@@ -45,6 +56,7 @@ fi
 echo "<tt><b>R:</b></tt><tt><span color='${color}'>${count}</span></tt> | font='monospace' size=${PANEL_SIZE}"
 echo "---"
 [ "$overdue_count" -gt 0 ] && echo "$overdue_count overdue | color=#ff9944"
+[ "$paused_count" -gt 0 ] && echo "⏸ ${paused_count} wait in ufp home and run again at ufp work | color=#888888"
 # A new window in the session of the most recent client, the terminal in front
 # of Piotr. Not a popup: a ctrl+5 task hint opens its own popup, and tmux will
 # not stack one popup on another, so an agenda popup hid every task it opened.
