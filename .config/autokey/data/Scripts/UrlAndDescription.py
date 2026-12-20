@@ -94,12 +94,19 @@ def invoke_plink(description, url):
     if "link" not in tags:
         tags.append("link")
 
+    # ufp home saves a personal link, ufp work a work one; the link picker shows it
+    mode = subprocess.run(
+        [os.path.expanduser("~/dev/dotfiles/scripts/__link_candidates.py"), "--mode"],
+        capture_output=True, text=True,
+    ).stdout.strip()
+    if mode:
+        tags.append(mode)
+
     # Create a space-separated string of tags
     command_tag = " ".join(tags)
 
     # Use environment variable to specify the links file
-    import os as pet_os
-    pet_env = pet_os.environ.copy()
+    pet_env = os.environ.copy()
     pet_env['PET_SNIPPET_FILE'] = '/home/decoder/dev/pet-snippets/pet-links.toml'
     child = pexpect.spawn('pet new -t', env=pet_env)
     child.expect('Command>')

@@ -59,7 +59,7 @@ export CANDIDATES TEMP_FILE
 "$CANDIDATES" --refresh >/dev/null 2>&1 &
 
 # The popup's 172 columns fit the row the script renders: title 70 and url
-# 80 with the marker, the gaps and the tag, plus fzf's pointer, border and
+# 75 with the marker, the gaps and two tags, plus fzf's pointer, border and
 # scrollbar.
 alacritty_popup bookmarks-popup bash -c "handle_link_selection"
 

@@ -1102,13 +1102,14 @@ EOF
 	: >"$links"
 
 	run env XDG_CACHE_HOME="$CACHE_HOME" DDGX_PET_FILE="$links" \
+		TIMEOFF_MODE_FILE="$BATS_TEST_TMPDIR/no-switch" \
 		bash "$DDGX" --bookmark "$BATS_TEST_TMPDIR/results.json" 0 1
 
 	[ "$status" -eq 0 ]
 	[ "$(grep -c '^\[\[Snippets\]\]' "$links")" -eq 2 ]
 	grep -q 'Description = "Link to First hit"' "$links"
 	grep -q 'command = "xdg-open https://example.com/1"' "$links"
-	grep -q 'Tag = \["link"\]' "$links"
+	grep -q 'Tag = \["link", "work"\]' "$links"
 }
 
 @test "bookmark mode does not add a url twice" {

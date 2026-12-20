@@ -452,7 +452,8 @@ function plink ()
     echo "Linking $link"
     command_name="xdg-open \\\"$link\\\""
     description="Link to $desc"
-    tag="link"
+    # ufp home saves a personal link, ufp work a work one; the link picker shows it
+    tag="link $(~/dev/dotfiles/scripts/__link_candidates.py --mode)"
 
     # Use expect to interact with pet new, with env var for links file
     /usr/bin/expect <<EOF

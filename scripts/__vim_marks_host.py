@@ -51,19 +51,19 @@ def write_json(path, value):
     os.replace(handle.name, path)
 
 
-# The history database of the profile that asks.
-def places_of(uuid):
+# The profile that asks: its tag in the link picker, and its history database.
+def profile_of(uuid):
     if not uuid:
-        return None
+        return None, None
     _, profiles = links.load_conf()
-    for _, places in links.history_dbs(profiles):
+    for tag, places in links.history_dbs(profiles):
         try:
             if not holds(os.path.dirname(places), uuid):
                 continue
         except FileNotFoundError:
             continue
-        return places
-    return None
+        return tag, places
+    return None, None
 
 
 def marks_in(places):
@@ -90,13 +90,15 @@ def made(places, mark):
 
 
 # Every pin with a letter that stays its own while others come and go, taken
-# from its title where one is free.
-def pins():
+# from its title where one is free. The pins of the profile that asks come first,
+# with those that belong to no side in particular; the others say whose they are.
+def pins(mine):
     conf, _ = links.load_conf()
     path = os.path.expanduser(
         os.environ.get("LINK_PIN_LETTERS_FILE") or "~/.local/state/link-picker/pin-letters.json"
     )
-    pinned = [(url, title) for url, title, _ in links.load_pins(links.pins_path(conf)) if url]
+    rows = [(url, title, owner) for url, title, _, owner in links.load_pins(links.pins_path(conf)) if url]
+    pinned = [(url, title) for url, title, _ in rows]
     known = links.read_json(path, {})
     letters = {url: known[url] for url, _ in pinned if url in known}
     # First the titles that can have their own first letter, then the rest.
@@ -111,16 +113,21 @@ def pins():
                 letters[url] = free[0]
     if letters != known:
         write_json(path, letters)
-    return [{"letter": letters[url], "title": title, "url": url} for url, title in pinned if url in letters]
+    own, other = [], []
+    for url, title, owner in rows:
+        away = mine not in (None, links.DEFAULT_TAG) and owner not in ("", mine)
+        if url in letters:
+            shown = "#%s %s" % (owner, title) if away else title
+            (other if away else own).append({"letter": letters[url], "title": shown, "url": url})
+    return own + other
 
 
 def main():
     message = read_message()
+    tag, places = profile_of(message.get("uuid"))
     if message.get("pins"):
-        write_message({"pins": pins()})
-        return
-    places = places_of(message.get("uuid"))
-    if not places:
+        write_message({"pins": pins(tag)})
+    elif not places:
         write_message({"marks": []})
     elif "forget" in message:
         forget(places, message["forget"])

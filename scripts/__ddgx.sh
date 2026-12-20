@@ -1705,10 +1705,12 @@ mode_send() {
 # Bookmark into the same pet snippet file the plink zsh function writes, and
 # through pet itself rather than by appending TOML, so the file keeps exactly
 # one writer and one format. Values travel in the environment: an expect
-# heredoc that interpolated a page title would break on the first quote.
+# heredoc that interpolated a page title would break on the first quote. The tag
+# says work or home by the ufp mode, which the link picker shows.
 mode_bookmark() {
-	local file=$1 idx url title
+	local file=$1 idx url title tags
 	shift
+	tags="link $("${SELF%/*}/__link_candidates.py" --mode)"
 	set_note "$file" 'bookmarked to pet-links.toml'
 	for idx in "$@"; do
 		url=$(result_field "$idx" "$file" url)
@@ -1717,7 +1719,7 @@ mode_bookmark() {
 		if [[ -f $PET_LINKS ]] && grep -qF "xdg-open $url" "$PET_LINKS"; then
 			continue # already bookmarked
 		fi
-		PET_FILE="$PET_LINKS" PET_CMD="xdg-open $url" PET_DESC="Link to $title" \
+		PET_FILE="$PET_LINKS" PET_CMD="xdg-open $url" PET_DESC="Link to $title" PET_TAGS="$tags" \
 			expect >/dev/null 2>&1 <<-'EXPECT'
 			spawn env PET_SNIPPET_FILE=$env(PET_FILE) pet new -t
 			expect "Command>"
@@ -1725,7 +1727,7 @@ mode_bookmark() {
 			expect "Description>"
 			send "$env(PET_DESC)\r"
 			expect "Tag>"
-			send "link\r"
+			send "$env(PET_TAGS)\r"
 			expect eof
 		EXPECT
 	done

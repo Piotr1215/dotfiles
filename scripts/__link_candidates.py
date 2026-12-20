@@ -25,6 +25,11 @@ the command to run on selection, the untruncated title and url that ctrl-f
 writes to the pins file and fzf also matches against (--nth=1,3,4), and the
 dedupe key. The runner cuts field 2 only, so eval never sees the rest.
 
+Every row says whose it is as well, so typing #work or #home narrows pins,
+marks and bookmarks like history. What came out of a browser profile carries
+that profile's tag. A page saved by hand has no profile, so it takes the mode
+ufp was in at that moment: saved in ufp home means it is a personal one.
+
 The long tail is cached rendered, because building it means copying a hundred
 megabytes of locked sqlite and formatting seventy thousand rows. --refresh
 rebuilds it when a source database has moved on and the cache is older than
@@ -47,9 +52,12 @@ Environment:
   LINK_CORPUS_FILE       rendered long tail (default ~/.local/state/link-picker/corpus)
   LINK_CORPUS_TTL        seconds before the cache may be rebuilt (default 300)
   LINK_BOOKMARKS         set to 0 to leave browser bookmarks out of the tail
+  TIMEOFF_MODE_FILE      the ufp switch (default /tmp/timeoff_mode, there in ufp home)
 
 Subcommands:
   --toggle-pin <line>    pin or unpin the row, called from the ctrl-f binding
+  --pin <url> <title> [work|home]  pin a page, or rename and retag its pin
+  --mode                 print the tag a page saved now gets: work or home
   --refresh              rebuild the long tail if it has fallen behind
 """
 
@@ -94,7 +102,7 @@ DEFAULT_CORPUS_TTL = "300"
 
 # First line of the cache. A cache written by an earlier format would stream
 # as garbage rows, so one that does not open with this is rebuilt.
-CORPUS_FORMAT = "#link-picker-corpus 2"
+CORPUS_FORMAT = "#link-picker-corpus 3"
 
 # Used when the conf file names no profiles: every profile on the machine,
 # under one tag, which is the behaviour before the work/home split existed.
@@ -105,6 +113,11 @@ DEFAULT_DB_GLOBS = [
     "~/.config/google-chrome/*/History",
 ]
 DEFAULT_TAG = "history"
+
+# The tags that name a kind of row. Any other tag on a row is its profile's.
+KINDS = frozenset(["pin", "vim", "link", "mark"])
+ROW_TAGS = re.compile(r"  (#[\w-]+(?: #[\w-]+)*)$")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 # last_visit_date is microseconds since the unix epoch
 FIREFOX_QUERY = """
@@ -138,7 +151,7 @@ FIREFOX_BOOKMARK_QUERY = """
 """
 
 TITLE_WIDTH = 70
-URL_WIDTH = 80
+URL_WIDTH = 75
 
 # Dracula, the same palette the runner hands fzf. The url is dimmed to the
 # comment colour so the eye lands on the title; the tag names its source.
@@ -247,10 +260,14 @@ def display_url(url):
     return SCHEME.sub("", url).rstrip("/")
 
 
+# The tags of a row: its kind, then whose it is when that is known.
+def tagged(kind, owner):
+    return kind if owner in ("", DEFAULT_TAG) else "%s #%s" % (kind, owner)
+
+
 def render(title, url, tag, command, pinned=False):
     title = " ".join(title.split())
-    colour = TAG_COLOURS.get(tag, DIM)
-    display = "%s %-*s  %s%-*s%s  %s%s%s" % (
+    display = "%s %-*s  %s%-*s%s  %s" % (
         PIN_MARK if pinned else " ",
         TITLE_WIDTH,
         clip(title, TITLE_WIDTH),
@@ -258,9 +275,7 @@ def render(title, url, tag, command, pinned=False):
         URL_WIDTH,
         clip(display_url(url), URL_WIDTH),
         RESET,
-        colour,
-        tag,
-        RESET,
+        " ".join(TAG_COLOURS.get(part, DIM) + part + RESET for part in tag.split()),
     )
     return "\t".join([display, command, title, url, pin_key(url, command)])
 
@@ -275,9 +290,10 @@ def pins_path(conf):
     return os.path.expanduser(setting("LINK_PINS_FILE", "pins", DEFAULT_PINS_FILE, conf))
 
 
-# A pin stores the whole row, url, title and command, rather than a reference
-# into history. A page pinned today drops out of the history window within the
-# week, and a pin that quietly stops appearing is worse than no pin.
+# A pin stores the whole row, url, title, command and owner, rather than a
+# reference into history. A page pinned today drops out of the history window
+# within the week, and a pin that quietly stops appearing is worse than no pin.
+# The owner is empty when nobody knows it: that pin belongs to both sides.
 def load_pins(path):
     pins = []
     try:
@@ -287,8 +303,8 @@ def load_pins(path):
         return pins
     for line in text.splitlines():
         fields = line.split("\t")
-        if len(fields) == 3 and fields[2]:
-            pins.append((fields[0], fields[1], fields[2]))
+        if len(fields) in (3, 4) and fields[2]:
+            pins.append((fields[0], fields[1], fields[2], fields[3] if len(fields) == 4 else ""))
     return pins
 
 
@@ -299,6 +315,21 @@ def save_pins(path, pins):
     with open(path, "w") as handle:
         for pin in pins:
             handle.write("\t".join(pin) + "\n")
+
+
+# Which side the computer is on. ufp keeps the file there in home mode.
+def ufp_mode():
+    switch = os.environ.get("TIMEOFF_MODE_FILE") or "/tmp/timeoff_mode"
+    return "home" if os.path.exists(switch) else "work"
+
+
+# Whose row this is, read off the tags at its end.
+def row_owner(display):
+    found = ROW_TAGS.search(ANSI.sub("", display))
+    owners = [tag for tag in found.group(1).replace("#", "").split() if tag not in KINDS] if found else []
+    if not owners:
+        return ufp_mode()
+    return "" if owners[0] == DEFAULT_TAG else owners[0]
 
 
 # Called from the ctrl-f binding with the whole picker line, hidden columns
@@ -312,8 +343,21 @@ def toggle_pin(path, line):
     pins = load_pins(path)
     kept = [pin for pin in pins if pin_key(pin[0], pin[2]) != key]
     if len(kept) == len(pins):
-        kept.append((url, title, command))
+        kept.append((url, title, command, row_owner(fields[0])))
     save_pins(path, kept)
+
+
+# For a page that is no row yet. The pin keeps its place when the page has one.
+def add_pin(path, url, title, owner):
+    pin = (flatten(url), flatten(title), "xdg-open " + shlex.quote(flatten(url)), owner or ufp_mode())
+    pins = load_pins(path)
+    keys = [pin_key(each[0], each[2]) for each in pins]
+    key = pin_key(pin[0], pin[2])
+    if key in keys:
+        pins[keys.index(key)] = pin
+    else:
+        pins.append(pin)
+    save_pins(path, pins)
 
 
 def load_snippets():
@@ -333,7 +377,9 @@ def load_snippets():
             continue
         if title.startswith("Link to "):
             title = title[len("Link to ") :]
-        rows.append((title.strip(), command, url_from_command(command)))
+        tags = entry.get("Tag") or entry.get("tag") or []
+        owner = next((tag for tag in ("work", "home") if tag in tags), "")
+        rows.append((title.strip(), command, url_from_command(command), owner))
     rows.sort(key=lambda row: row[0].casefold())
     return rows
 
@@ -839,24 +885,30 @@ def profile_vim_marks(places, workdir, reachable_only=False):
     return sorted(rows)
 
 
-# Every Vimium C mark as (title, url), global ones first. The title opens with
-# the letter that jumps to it. A local mark works on its own page only and says
-# so, because the letter cannot: the swap option decides which case is local.
+# Every Vimium C mark a key can reach as (title, url, owner), grouped like the
+# history because each profile has its own letters, global ones first. The title
+# opens with the letter that jumps to it. A local mark works on its own page only
+# and says so, because the letter cannot: the swap option decides which case is
+# local.
 def load_vim_marks(profiles):
     marks = []
-    for _, places in history_dbs(profiles):
+    groups = []
+    for owner, places in history_dbs(profiles):
+        if owner not in groups:
+            groups.append(owner)
         try:
             with tempfile.TemporaryDirectory(prefix="link-marks-") as workdir:
-                marks += profile_vim_marks(places, workdir)
+                found = profile_vim_marks(places, workdir, reachable_only=True)
+                marks += [(groups.index(owner), *mark) for mark in found]
         except FileNotFoundError:
             # A Chrome profile without Vimium C has neither store.
             continue
         except (OSError, sqlite3.Error) as err:
             print("link candidates: %s: %s" % (places, err), file=sys.stderr)
     rows = []
-    for local, letter, title, url, *_ in sorted(marks):
+    for group, local, letter, title, url, *_ in sorted(marks):
         reach = "(local) " if local else ""
-        rows.append(("`%s %s%s" % (letter, reach, title or display_url(url)), url))
+        rows.append(("`%s %s%s" % (letter, reach, title or display_url(url)), url, groups[group]))
     return rows
 
 
@@ -911,7 +963,7 @@ def build_corpus(path, sources, bookmarks_on, history_on):
                 print("link candidates: %s: %s" % (source, err), file=sys.stderr)
                 continue
             for url, title in marks:
-                rows.append((0, 0, "#mark", url, title or ""))
+                rows.append((0, 0, tagged("#mark", tag), url, title or ""))
             if history_on:
                 for url, title, when in history:
                     rows.append((1, -(when or 0), "#" + tag, url, title or ""))
@@ -1010,17 +1062,17 @@ def default_rows(conf, profiles):
     seen = set()
     pinned = set()
     rows = []
-    for url, title, command in load_pins(pins_path(conf)):
+    for url, title, command, owner in load_pins(pins_path(conf)):
         pinned.add(pin_key(url, command))
         seen.add(pin_key(url, command))
         if url:
             seen.add(title_key(url, title))
-        rows.append((title, url, "#pin", command, True))
+        rows.append((title, url, tagged("#pin", owner), command, True))
 
     # Marks stay out of the dedupe: two on one page are two places in it, and
     # the page keeps its own row in history.
-    for title, url in load_vim_marks(profiles):
-        rows.append((title, url, "#vim", "xdg-open " + shlex.quote(url), False))
+    for title, url, owner in load_vim_marks(profiles):
+        rows.append((title, url, tagged("#vim", owner), "xdg-open " + shlex.quote(url), False))
 
     # Snippets are resolved before history whatever the display order, because
     # they seed the dedupe: a bookmarked url then keeps its curated title
@@ -1029,12 +1081,12 @@ def default_rows(conf, profiles):
     # Two snippets can point at one url under different descriptions, which is
     # two ways to recall the same page, and both are worth keeping searchable.
     snippets = []
-    for title, command, url in load_snippets():
+    for title, command, url, owner in load_snippets():
         key = pin_key(url, command)
         seen.add(key)
         if key in pinned:
             continue
-        snippets.append((title, url, "#link", command, False))
+        snippets.append((title, url, tagged("#link", owner), command, False))
 
     # History next, because the picker is reached for to get back to a page
     # from earlier today. The bookmarks are the long tail you search for by
@@ -1081,7 +1133,7 @@ def stream(conf, profiles, out):
         index = titles.get(fields[2].casefold())
         if index is not None and title_key(fields[3], fields[2]) in seen:
             title, url, tag, command, pinned = recent[index]
-            if tag not in ("#pin", "#link") and len(fields[3]) < len(url):
+            if not tag.startswith(("#pin", "#link")) and len(fields[3]) < len(url):
                 recent[index] = (title, fields[3], tag, fields[1], pinned)
             continue
         kept.append(line)
@@ -1099,6 +1151,17 @@ def main():
 
     if len(sys.argv) > 2 and sys.argv[1] == "--toggle-pin":
         toggle_pin(pins_path(conf), sys.argv[2])
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--pin":
+        owner = sys.argv[4] if len(sys.argv) == 5 else ""
+        if len(sys.argv) not in (4, 5) or not ANY_SCHEME.match(sys.argv[2]) or owner not in ("", "work", "home"):
+            sys.exit("usage: __link_candidates.py --pin <url> <title> [work|home]")
+        add_pin(pins_path(conf), sys.argv[2], sys.argv[3], owner)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--mode":
+        print(ufp_mode())
         return
 
     if len(sys.argv) > 1 and sys.argv[1] == "--refresh":

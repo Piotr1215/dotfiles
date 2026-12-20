@@ -26,7 +26,7 @@ case "$action" in
 		PET_SNIPPET_FILE="$HOME/dev/pet-snippets/pet-links.toml" pet new -t <<-EOF
 			xdg-open "$url"
 			Link to $desc
-			web link
+			web link $(~/dev/dotfiles/scripts/__link_candidates.py --mode)
 		EOF
 		notify-send "Pet" "Link saved: $desc"
 		;;

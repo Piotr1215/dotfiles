@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import sqlite3
 import struct
 import subprocess
@@ -279,6 +280,7 @@ def run_script(workdir, dbs=(), conf_text=None, args=(), **env_overrides):
     env["LINK_PINS_FILE"] = str(pins_file(workdir))
     env["LINK_CORPUS_FILE"] = str(Path(workdir) / "corpus")
     env["LINK_FORGOTTEN_FILE"] = str(Path(workdir) / "forgotten.json")
+    env["TIMEOFF_MODE_FILE"] = str(Path(workdir) / "timeoff_mode")
     # The tail is built once per run rather than reused between them.
     env["LINK_CORPUS_TTL"] = "0"
     if dbs:
@@ -655,6 +657,117 @@ class PinTest(unittest.TestCase):
         self.assertEqual(row[3], long_url)
 
 
+class OwnerTest(unittest.TestCase):
+    """Pins, marks, bookmarks and snippets say whether they are work or home:
+    by the browser profile they came from, else by the ufp mode of that moment."""
+
+    def setUp(self):
+        self.workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.workdir.cleanup)
+        self.path = Path(self.workdir.name)
+        self.profiles = {}
+        for name in ("work", "home"):
+            profile = self.path / name
+            profile.mkdir()
+            firefox_db(profile / "places.sqlite", [("https://%s.example.com/" % name, name + " page", 300)])
+            self.profiles[name] = profile
+        self.conf = "".join("profile = %s:%s/places.sqlite\n" % pair for pair in self.profiles.items())
+
+    def candidates(self, *args, **env):
+        return run_script(self.workdir.name, conf_text=self.conf, args=args, **env)
+
+    def ufp(self, mode):
+        switch = self.path / "timeoff_mode"
+        switch.touch() if mode == "home" else switch.unlink(missing_ok=True)
+
+    def tags(self, rows):
+        return {title_of(row): tag_of(row) for row in rows}
+
+    def pin_row(self, title):
+        row = next(row for row in self.candidates() if title_of(row) == title)
+        self.candidates("--toggle-pin", "\t".join(row))
+
+    def test_a_pinned_page_keeps_the_profile_it_came_from(self):
+        self.ufp("home")
+        self.pin_row("work page")
+        self.assertEqual(self.tags(self.candidates())["work page"], "#pin #work")
+
+    def test_a_pin_without_a_profile_takes_the_mode_of_that_moment(self):
+        self.ufp("home")
+        self.pin_row("Zeta docs")
+        self.ufp("work")
+        self.pin_row("Alpha anchor")
+        tags = self.tags(self.candidates())
+        self.assertEqual((tags["Zeta docs"], tags["Alpha anchor"]), ("#pin #home", "#pin #work"))
+
+    def test_a_page_saved_by_hand_takes_the_mode_unless_told(self):
+        self.ufp("home")
+        self.candidates("--pin", "https://a.example.com/it's", "Mine")
+        self.ufp("work")
+        self.candidates("--pin", "https://b.example.com/", "Theirs")
+        self.candidates("--pin", "https://c.example.com/", "Told", "home")
+        rows = self.candidates()[:3]
+        self.assertEqual([tag_of(row) for row in rows], ["#pin #home", "#pin #work", "#pin #home"])
+        self.assertEqual(shlex.split(rows[0][1]), ["xdg-open", "https://a.example.com/it's"])
+        # Saved again it moves nowhere, and takes the new title and side.
+        self.candidates("--pin", "https://a.example.com/it's", "Renamed")
+        self.assertEqual(titles(self.candidates())[:3], ["Renamed", "Theirs", "Told"])
+        self.assertEqual(tag_of(self.candidates()[0]), "#pin #work")
+
+    def test_a_pin_from_before_has_no_side_and_loses_nothing(self):
+        pins_file(self.workdir.name).write_text("https://old.example.com/\told\txdg-open https://old.example.com/\n")
+        self.candidates("--pin", "https://b.example.com/", "new", "work")
+        self.assertEqual([tag_of(row) for row in self.candidates()[:2]], ["#pin", "#pin #work"])
+
+    def test_a_title_that_names_a_tag_decides_nothing(self):
+        self.candidates("--pin", "https://b.example.com/", "about  #home", "work")
+        row = self.candidates()[0]
+        self.candidates("--toggle-pin", "\t".join(row))
+        self.assertNotIn("about  #home", [row[2] for row in self.candidates()])
+        self.candidates("--toggle-pin", "\t".join(row))
+        self.assertEqual(tag_of(self.candidates()[0]), "#pin #work")
+
+    def test_a_browser_bookmark_and_a_tagged_snippet_say_whose_they_are(self):
+        bookmark_table(self.profiles["home"] / "places.sqlite", [("https://saved.example.com/", "saved")])
+        snippets = self.path / "tagged.toml"
+        snippets.write_text(SNIPPETS.replace('["link"]', '["web", "link", "work"]', 1))
+        tags = self.tags(self.candidates(PET_SNIPPET_FILE=str(snippets)))
+        self.assertEqual(tags["saved"], "#mark #home")
+        self.assertEqual((tags["Zeta docs"], tags["Alpha anchor"]), ("#link #work", "#link"))
+
+    def test_marks_are_grouped_by_side_and_the_dead_ones_are_gone(self):
+        page = {"s": 0, "t": 5, "u": "https://docs.example.com/"}
+        vimium_store(self.profiles["home"], {"vimiumGlobalMark|A": page})
+        vimium_store(
+            self.profiles["work"],
+            {"keyMappings": "map ` Marks.activate swap", "vimiumGlobalMark|p": page, "vimiumGlobalMark|P": page},
+        )
+        marks = [(row[2], tag_of(row)) for row in self.candidates() if tag_of(row).startswith("#vim")]
+        self.assertEqual(marks, [("`p docs.example.com", "#vim #work"), ("`A docs.example.com", "#vim #home")])
+
+    # The panel in the browser: what is not this profile's comes last and says so.
+    def test_the_browser_lists_its_own_pins_first(self):
+        for name, profile in self.profiles.items():
+            Path(profile, "prefs.js").write_text("// vim-marks uuid-of-%s\n" % name)
+        (self.path / "state").mkdir()
+        (self.path / "state/picker_conf").write_text(self.conf)
+        for title, side in (("Stacks", "work"), ("Homelab", "home"), ("Grafana", "work")):
+            self.candidates("--pin", "https://%s.example.com/" % title, title, side)
+        with open(pins_file(self.workdir.name), "a") as handle:
+            handle.write("https://any.example.com/\tAny\txdg-open x\n")
+
+        def listed(message):
+            pins = ask_host(self.workdir.name, [], {"pins": True, **message})["pins"]
+            return [(pin["letter"], pin["title"]) for pin in pins]
+
+        home = [("h", "Homelab"), ("a", "Any"), ("s", "#work Stacks"), ("g", "#work Grafana")]
+        self.assertEqual(listed({"uuid": "uuid-of-home"}), home)
+        work = [("s", "Stacks"), ("g", "Grafana"), ("a", "Any"), ("h", "#home Homelab")]
+        self.assertEqual(listed({"uuid": "uuid-of-work"}), work)
+        unknown = [("s", "Stacks"), ("h", "Homelab"), ("g", "Grafana"), ("a", "Any")]
+        self.assertEqual(listed({"uuid": "uuid-of-nobody"}), unknown)
+
+
 class VimMarkTest(unittest.TestCase):
     """Vimium C shows its marks nowhere, so the picker does: one row per mark,
     between the pins and the history, led by the keys that jump to it."""
@@ -704,10 +817,10 @@ class VimMarkTest(unittest.TestCase):
         rows = self.marks(
             {
                 "vimiumMark|docs.example.com/guide|a": 0,
-                "vimiumGlobalMark|r": {"s": 0, "t": 5, "u": url},
+                "vimiumGlobalMark|R": {"s": 0, "t": 5, "u": url},
             }
         )
-        self.assertEqual([row[2] for row in rows], ["`r The guide", "`a (local) The guide"])
+        self.assertEqual([row[2] for row in rows], ["`R The guide", "`a (local) The guide"])
 
     def test_every_mark_on_a_page_is_listed_and_other_settings_are_not(self):
         rows = self.marks(
@@ -1082,7 +1195,7 @@ class StreamTest(unittest.TestCase):
         # Rewritten by hand: the next stream must answer out of it rather than
         # go back to the database.
         self.corpus.write_text(
-            "#link-picker-corpus 2\n" + "\t".join([
+            "#link-picker-corpus 3\n" + "\t".join([
                 "  cached row",
                 "xdg-open 'https://cached.example.com/'",
                 "cached row",
