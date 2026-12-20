@@ -745,8 +745,9 @@ class OwnerTest(unittest.TestCase):
         marks = [(row[2], tag_of(row)) for row in self.candidates() if tag_of(row).startswith("#vim")]
         self.assertEqual(marks, [("`p docs.example.com", "#vim #work"), ("`A docs.example.com", "#vim #home")])
 
-    # The panel in the browser: what is not this profile's comes last and says so.
-    def test_the_browser_lists_its_own_pins_first(self):
+    # The panel in the browser. The letters count every pin, so they are the same
+    # in each browser.
+    def test_the_browser_lists_the_pins_of_its_own_side(self):
         for name, profile in self.profiles.items():
             Path(profile, "prefs.js").write_text("// vim-marks uuid-of-%s\n" % name)
         (self.path / "state").mkdir()
@@ -760,10 +761,8 @@ class OwnerTest(unittest.TestCase):
             pins = ask_host(self.workdir.name, [], {"pins": True, **message})["pins"]
             return [(pin["letter"], pin["title"]) for pin in pins]
 
-        home = [("h", "Homelab"), ("a", "Any"), ("s", "#work Stacks"), ("g", "#work Grafana")]
-        self.assertEqual(listed({"uuid": "uuid-of-home"}), home)
-        work = [("s", "Stacks"), ("g", "Grafana"), ("a", "Any"), ("h", "#home Homelab")]
-        self.assertEqual(listed({"uuid": "uuid-of-work"}), work)
+        self.assertEqual(listed({"uuid": "uuid-of-home"}), [("h", "Homelab"), ("a", "Any")])
+        self.assertEqual(listed({"uuid": "uuid-of-work"}), [("s", "Stacks"), ("g", "Grafana"), ("a", "Any")])
         unknown = [("s", "Stacks"), ("h", "Homelab"), ("g", "Grafana"), ("a", "Any")]
         self.assertEqual(listed({"uuid": "uuid-of-nobody"}), unknown)
 

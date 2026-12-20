@@ -90,8 +90,8 @@ def made(places, mark):
 
 
 # Every pin with a letter that stays its own while others come and go, taken
-# from its title where one is free. The pins of the profile that asks come first,
-# with those that belong to no side in particular; the others say whose they are.
+# from its title where one is free. A browser profile gets the pins of its own
+# side and those that belong to none. The link picker has them all.
 def pins(mine):
     conf, _ = links.load_conf()
     path = os.path.expanduser(
@@ -113,13 +113,12 @@ def pins(mine):
                 letters[url] = free[0]
     if letters != known:
         write_json(path, letters)
-    own, other = [], []
-    for url, title, owner in rows:
-        away = mine not in (None, links.DEFAULT_TAG) and owner not in ("", mine)
-        if url in letters:
-            shown = "#%s %s" % (owner, title) if away else title
-            (other if away else own).append({"letter": letters[url], "title": shown, "url": url})
-    return own + other
+    every = mine in (None, links.DEFAULT_TAG)
+    return [
+        {"letter": letters[url], "title": title, "url": url}
+        for url, title, owner in rows
+        if url in letters and (every or owner in ("", mine))
+    ]
 
 
 def main():
