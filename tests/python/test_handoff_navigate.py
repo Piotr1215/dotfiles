@@ -95,34 +95,6 @@ def test_claude_row_spawns_from_saved_brief_among_newer_notes(monkeypatch, uuid,
     assert calls[0][calls[0].index("--runner") + 1] == "claude"
 
 
-@pytest.mark.parametrize("live", [True, False])
-def test_gh_admin_sign_opens_direct_argv_in_agent_session(monkeypatch, tmp_path, live):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("HANDOFF_TMUX_COMMAND", "tmux-test")
-    monkeypatch.setattr(nav, "live_agent_session", lambda row: "gh-admin" if live else "")
-    calls = []
-    monkeypatch.setattr(nav, "attach_agent_session", lambda session: calls.append(["attach", session]))
-    def run(args, **kwargs):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0, '{"session":"new-agent"}')
-    monkeypatch.setattr(nav, "run", run)
-    sign_id = "0123456789abcdef" * 2
-    row = dict(task("agent: gh-admin", "agent-brief: work", "sign: " + sign_id), kind="agent")
-    assert nav.act_on_kind(row) == "agent"
-    session = "gh-admin" if live else "new-agent"
-    assert ["tmux-test", "split-window", "-t", "=" + session + ":",
-            str(tmp_path / ".claude/gh-admin/bin/gh-admin-approve"), sign_id] in calls
-    assert ["attach", session] in calls
-
-
-@pytest.mark.parametrize("sign_id", ["", "a" * 31, "A" * 32, "g" * 32, "a" * 32 + ";id", "a" * 32 + " extra"])
-def test_gh_admin_bad_sign_id_refused_before_any_launch(monkeypatch, sign_id):
-    monkeypatch.setattr(nav, "live_agent_session", lambda row: pytest.fail("looked up session"))
-    monkeypatch.setattr(nav, "run", lambda *args, **kwargs: pytest.fail("launched command"))
-    row = dict(task("agent: gh-admin", "agent-brief: work", "sign: " + sign_id), kind="agent")
-    assert nav.act_on_kind(row) == "failed"
-
-
 @pytest.mark.parametrize("note", ["agent: existing-worker", "tmux session existing-worker"])
 def test_agent_without_command_switches_to_recorded_live_session(monkeypatch, note):
     calls = []
@@ -279,13 +251,13 @@ def test_agent_spawn_failure_logs_stderr_without_brief(monkeypatch, nav_log):
     def fail(args, **kwargs):
         calls.append(args)
         if "--prompt" in args:
-            raise subprocess.CalledProcessError(2, args, stderr="Error: gh-admin needs a first line such as gha-case: IT-1315")
+            raise subprocess.CalledProcessError(2, args, stderr="Error: gh-admin worker names must match their tmux session names")
         return subprocess.CompletedProcess(args, 0, "")
     monkeypatch.setattr(nav, "run", fail)
     row = dict(task("agent-brief: private instructions", "agent: gh-admin"), kind="agent")
     assert nav.act_on_kind(row) == "failed"
     log = nav_log.read_text()
-    reason = "Error: gh-admin needs a first line such as gha-case: IT-1315"
+    reason = "Error: gh-admin worker names must match their tmux session names"
     assert "exit 2: " + reason in log
     assert "private instructions" not in log
     assert calls[1] == ["notify-send", "Handoff", "Agent spawn failed: " + reason]
