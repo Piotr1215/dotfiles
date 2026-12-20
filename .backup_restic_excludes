@@ -84,6 +84,9 @@ ${BACKUP_SOURCE_HOME}/.local/share/piper-voices
 ${BACKUP_SOURCE_HOME}/.local/share/injection-guard
 ${BACKUP_SOURCE_HOME}/.ollama/models
 
+# downloaded models, no backup (Piotr, 20 Dec); a copy of 14 Dec is on the 4TB drive in media/models
+${BACKUP_SOURCE_HOME}/models
+
 # downloadable image
 ${BACKUP_SOURCE_HOME}/vms
 
