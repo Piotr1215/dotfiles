@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# antigravity: Google Antigravity CLI (agy) on Gemini 4 Neon.
+# Uses gcloud default credentials (ADC) and bills per token to a loft-sh
+# Google Cloud project. Plain `agy` stays on the free Starter Quota (Helium).
+set -eo pipefail
+
+export AGY_ADC_AUTH=true
+export GOOGLE_CLOUD_PROJECT="${ANTIGRAVITY_PROJECT:-loft-development-310817}"
+export GOOGLE_CLOUD_QUOTA_PROJECT="$GOOGLE_CLOUD_PROJECT"
+export GOOGLE_CLOUD_LOCATION="${ANTIGRAVITY_LOCATION:-global}"
+
+# Subcommands (models, mcp, usage...) and an explicit --model pass through as given.
+case "${1:-}" in
+    [!-]*) exec agy "$@" ;;
+esac
+for a in "$@"; do
+    case "$a" in --model|--model=*) exec agy "$@" ;; esac
+done
+exec agy --model "${ANTIGRAVITY_MODEL:-gemini-4-neon-high}" "$@"
