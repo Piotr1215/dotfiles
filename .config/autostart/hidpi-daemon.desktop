@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Encoding=UTF-8
+Name=System76 HiDPI Daemon
+Comment=Easy auto-configuration for multi-display hidpi & mixed-dpi configurations on X.
+Exec=env PYTHONPATH=/home/decoder/dev/dotfiles/patches/hidpi-daemon /usr/lib/hidpi-daemon/hidpi-daemon
+Terminal=false
+Icon=folder
+NoDisplay=true
+StartupNotify=false
+Categories=System;Settings;
