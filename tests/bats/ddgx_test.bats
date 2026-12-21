@@ -1775,6 +1775,89 @@ EOF
 	[[ "$output" != *"network disabled"* ]]
 }
 
+# A caption host on loopback. It answers 429 while $BATS_TEST_TMPDIR/limited
+# exists, and a two-cue track once it is gone. Sets CAPTIONS to the track url.
+serve_captions() {
+	cat >"$BATS_TEST_TMPDIR/captions.py" <<'PY'
+import http.server, os, sys
+
+class Host(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        limited = os.path.exists(sys.argv[1])
+        body = b"" if limited else b"WEBVTT\n\n00:00.000 --> 00:02.000\nthe spoken words\n"
+        self.send_response(429 if limited else 200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Host)
+print(server.server_port, flush=True)
+server.serve_forever()
+PY
+	touch "$BATS_TEST_TMPDIR/limited"
+	python3 -u "$BATS_TEST_TMPDIR/captions.py" "$BATS_TEST_TMPDIR/limited" \
+		>"$BATS_TEST_TMPDIR/captions.port" 2>/dev/null 3>&- &
+	HTTP_PID=$!
+	local i
+	for i in $(seq 50); do
+		[ ! -s "$BATS_TEST_TMPDIR/captions.port" ] || break
+		sleep 0.1
+	done
+	CAPTIONS="http://127.0.0.1:$(cat "$BATS_TEST_TMPDIR/captions.port")/en.vtt"
+	stub_ytdlp "{\"title\":\"Talk\",\"channel\":\"Some Channel\",\"description\":\"About it.\",
+	  \"automatic_captions\":{\"en\":[{\"ext\":\"vtt\",\"url\":\"$CAPTIONS\"}]}}"
+}
+
+@test "media: refused captions are named, not mistaken for no captions" {
+	serve_captions
+
+	run env PATH="$STUB_BIN:$PATH" node "$READABLE" --url 'https://www.youtube.com/watch?v=abc'
+
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"About it."* ]]
+	[[ "$output" == *"[captions exist but could not be downloaded: HTTP 429]"* ]]
+	[[ "$output" != *"## Transcript"* ]]
+
+	rm "$BATS_TEST_TMPDIR/limited"
+	run env PATH="$STUB_BIN:$PATH" node "$READABLE" --url 'https://www.youtube.com/watch?v=abc'
+
+	[[ "$output" == *"## Transcript (auto-generated)"*"the spoken words"* ]]
+	[[ "$output" != *"captions exist"* ]]
+}
+
+@test "media: a preview without its captions is asked again after ten minutes" {
+	serve_captions
+	local url='https://www.youtube.com/watch?v=abc' key file
+	printf '[{"title":"Talk","url":"%s","abstract":"x"}]' "$url" >"$BATS_TEST_TMPDIR/results.json"
+	key=$(printf '%s' "$url" | sha1sum | cut -d' ' -f1)
+	file="$CACHE_HOME/ddgx/$key.txt"
+	preview() {
+		run env PATH="$STUB_BIN:$PATH" XDG_CACHE_HOME="$CACHE_HOME" XDG_DATA_HOME="$DATA_HOME" \
+			FZF_PREVIEW_COLUMNS=80 bash "$DDGX" --preview "$BATS_TEST_TMPDIR/results.json" 0 </dev/null
+	}
+	# The thumbnail is the one other thing the preview would fetch.
+	stub_curl_failing 7
+
+	preview
+	[[ "$output" == *"captions exist but could not be downloaded"* ]]
+	rm "$BATS_TEST_TMPDIR/limited"
+
+	# Within the ten minutes the host is left alone.
+	touch -d '9 minutes ago' "$file"
+	preview
+	[[ "$output" == *"captions exist but could not be downloaded"* ]]
+
+	touch -d '11 minutes ago' "$file"
+	preview
+	[[ "$output" == *"the spoken words"* ]]
+
+	# A complete entry keeps the ordinary day.
+	touch "$BATS_TEST_TMPDIR/limited"
+	touch -d '11 minutes ago' "$file"
+	preview
+	[[ "$output" == *"the spoken words"* ]]
+}
+
 # Build a flat listing of N entries, the shape --flat-playlist returns.
 listing_json() {
 	local count=$1 total=$2 entries="" i

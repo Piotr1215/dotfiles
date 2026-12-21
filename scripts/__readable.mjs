@@ -551,12 +551,16 @@ async function mediaMarkdown (url) {
     // The caption url is signed and short lived, and it came out of the call
     // already made. Asking yt-dlp for the subtitles separately is a second hit
     // on the same video, which YouTube answers with HTTP 429.
-    const prose = await httpGet(track.url).then(vttToProse).catch(() => '')
+    let failure = ''
+    const prose = await httpGet(track.url).then(vttToProse).catch(err => { failure = err.message; return '' })
     // Say which kind it is. A machine transcript mishears, and on the test
     // video "A full commitment's" arrives as "I feel commitments": quotable
     // looking text that the speaker never said. Under a bare heading the two
     // are indistinguishable, so the heading carries the warning.
     if (prose) parts.push(track.generated ? '## Transcript (auto-generated)' : '## Transcript', prose)
+    // YouTube rate-limits caption downloads. Without this line a video whose
+    // captions were refused looks exactly like a video that has none.
+    else if (failure) parts.push(`[captions exist but could not be downloaded: ${failure}]`)
   }
 
   if (!parts.length) throw new Error('no video text found')

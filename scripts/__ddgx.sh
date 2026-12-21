@@ -168,6 +168,10 @@ SEARCH_CACHE_TTL="${DDGX_SEARCH_TTL:-300}"
 # stale-cache sweep, can never take hand-edited notes with them.
 NOTES_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ddgx/notes"
 CACHE_TTL="${DDGX_TTL:-86400}"
+# A video whose captions the host refused (__readable.mjs says so in the text)
+# is asked again after this, or one rate limit would hide the transcript for
+# the whole CACHE_TTL.
+NO_CAPTIONS_TTL="${DDGX_NO_CAPTIONS_TTL:-600}"
 FORCE_REFETCH=0
 # The ask backend owns the Agent API protocol (background run, then polling)
 # so this script never speaks it. Overridable because a path resolved from
@@ -1044,18 +1048,21 @@ thumb_file() { printf '%s/%s.jpg' "$CACHE_DIR" "$(cache_key "$1")"; }
 
 # True when a cache entry exists and is within TTL. TTL of 0 never expires.
 cache_fresh() {
-	local file=$1 age
+	local file=$1 age ttl=$CACHE_TTL
 	if [[ $FORCE_REFETCH -eq 1 ]]; then
 		return 1
 	fi
 	if [[ ! -s $file ]]; then
 		return 1
 	fi
-	if [[ $CACHE_TTL -le 0 ]]; then
+	if grep -q '^\[captions exist but could not be downloaded: ' "$file"; then
+		ttl=$NO_CAPTIONS_TTL
+	fi
+	if [[ $ttl -le 0 ]]; then
 		return 0
 	fi
 	age=$(($(date +%s) - $(stat -c %Y "$file")))
-	[[ $age -lt $CACHE_TTL ]]
+	[[ $age -lt $ttl ]]
 }
 
 # Extract a URL into the cache. Failures are not cached, so a site that was
