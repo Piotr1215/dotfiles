@@ -22,12 +22,13 @@ epp=$(cat "${HWMON_EPP_FILE:-/sys/devices/system/cpu/cpu0/cpufreq/energy_perform
 # GPU temp + power
 gpu_temp=""
 gpu_power=""
+gpu_hot=""
 # Read from the resource watcher's NVML sample when fresh, so this applet wakes
 # no GPU; see system.1l.1s.sh. nvidia-smi is the fallback.
 watcher_state="${RESOURCE_WATCHER_STATE:-$HOME/.local/state/resource-watcher/current.json}"
 printf -v now '%(%s)T' -1
 if [[ -r "$watcher_state" ]] && (( now - $(stat -c %Y "$watcher_state" 2>/dev/null || echo 0) < 10 )); then
-    IFS='|' read -r gpu_temp gpu_power < <(jq -r '"\(.gpu.temperature_c // "")|\(.gpu.power_w // "")"' "$watcher_state" 2>/dev/null) || true
+    IFS='|' read -r gpu_temp gpu_power gpu_hot < <(jq -r '"\(.gpu.temperature_c // "")|\(.gpu.power_w // "")|\(.gpu.hot_c // "")"' "$watcher_state" 2>/dev/null) || true
 elif command -v nvidia-smi &>/dev/null; then
     gpu_temp=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -1 || echo "")
     gpu_power=$(nvidia-smi --query-gpu=power.draw --format=csv,noheader,nounits 2>/dev/null | head -1 || echo "")
@@ -54,16 +55,19 @@ color_for_cpu_temp() {
     else echo "#44ff44"; fi
 }
 
+# The GPU's own limit, where the watcher's gpu_hot alert fires.
+[[ "$gpu_hot" =~ ^[0-9]{2,3}$ ]] || gpu_hot=87
+
 color_for_temp() {
     local t=$1
-    if [ "$t" -gt 80 ]; then echo "#ff4444"
+    if [ "$t" -ge "$gpu_hot" ]; then echo "#ff4444"
     elif [ "$t" -gt 65 ]; then echo "#ff9900"
     else echo "#44ff44"; fi
 }
 
 # Fan speed, EPP and GPU power are effort, not danger, and no alert fires on
 # them, so they stop at orange (red means an emergency, 2026-11-26). GPU
-# temperature keeps red above 80 C, where the watcher's gpu_hot alert fires.
+# temperature keeps red from the level where the watcher's gpu_hot alert fires (gpu.hot_c).
 color_for_fan() {
     local rpm=$1
     if [ "$rpm" -gt 2500 ]; then echo "#ff9900"
