@@ -31,3 +31,8 @@ customCommands:
     command: "~/.claude/scripts/__lazygit_branch_to_worktree.sh {{.SelectedLocalBranch.Name}}"
     description: 'Convert branch to worktree'
     output: terminal
+keybinding:
+  universal:
+    # In tmux (extended-keys off) only <ctrl+s> submits: lazygit gets <ctrl+enter>
+    # as plain Enter and ignores the legacy <alt+enter> bytes.
+    confirmInEditor: [<ctrl+s>, <alt+enter>]
