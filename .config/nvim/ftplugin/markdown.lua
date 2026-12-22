@@ -227,6 +227,21 @@ vim.api.nvim_create_autocmd("FileType", {
       return vim.b.obsidian_buffer and ":Obsidian toggle_checkbox<CR>" or "<CR>"
     end, { buffer = true, expr = true, silent = true, desc = "Toggle checkboxes in selection" })
 
+    -- cx{motion} - checkbox operator: cxip toggles the paragraph, cxx the line, . repeats
+    local function checkbox_operator(motion)
+      return function()
+        vim.o.operatorfunc = "v:lua.require'user_functions.checkbox_operator'.toggle"
+        return "g@" .. motion
+      end
+    end
+    vim.keymap.set(
+      "n",
+      "cx",
+      checkbox_operator "",
+      { buffer = true, expr = true, desc = "Toggle checkboxes over motion" }
+    )
+    vim.keymap.set("n", "cxx", checkbox_operator "_", { buffer = true, expr = true, desc = "Toggle checkbox on line" })
+
     -- GitHub gist creation from visual selection
     vim.keymap.set("v", "<leader>cg", ":CreateGist<CR>", { buffer = true, desc = "Create GitHub gist from selection" })
   end,
