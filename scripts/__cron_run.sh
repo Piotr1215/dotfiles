@@ -285,11 +285,14 @@ if [ -t 0 ]; then caller="interactive"; else caller=$(cron_run_caller); fi
 # never an error. 75 is not success to __cron_every.sh, so the next tick
 # retries. A run that fails while one is unreachable is recorded the same way.
 needs_unmet() {
-    local spec h
+    local spec h net_place="${CRON_NET_PLACE:-$HOME/.claude/scripts/__net_place.sh}"
     for spec in ${CRON_NEEDS:-}; do
         # shellcheck disable=SC2016 # tcp: $1 and $2 expand in the inner bash
         case "$spec" in
-            mount:/*) timeout 10 mountpoint -q "${spec#mount:}" &&
+            # A share whose network is away is skipped before it is touched: the
+            # touch would start a mount that hangs and then fails (22 Dec 2026).
+            mount:/*) { [[ ! -x "$net_place" ]] || "$net_place" has mount "${spec#mount:}"; } &&
+                timeout 10 mountpoint -q "${spec#mount:}" &&
                 timeout -k 2 10 touch "${spec#mount:}/.cron-probe" 2>/dev/null ;;
             tcp:*:*) h="${spec#tcp:}"; timeout 10 bash -c ': <"/dev/tcp/$1/$2"' _ "${h%:*}" "${h##*:}" 2>/dev/null ;;
             *) echo "malformed CRON_NEEDS entry: ${spec}" >&2; false ;;

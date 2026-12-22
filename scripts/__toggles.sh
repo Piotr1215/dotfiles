@@ -94,6 +94,7 @@ declare -A TOGGLE_HEALTH_ACTION=()
 # Results of the last action run. Globals rather than a captured stdout because
 # callers need the output and the exit code together.
 RUN_OUTPUT=""
+TOGGLES_NET_PLACE="${TOGGLES_NET_PLACE:-$HOME/.claude/scripts/__net_place.sh}"
 RUN_RC=0
 
 # Register a toggle. This is the only API the config file uses. The fifth
@@ -539,6 +540,11 @@ toggle_health() {
 		toggle_read_status "$name"
 		state="$(toggle_state_word "$RUN_RC")" label="$(toggle_label "$name" "$state")"
 		toggle_backing_health "$name" "$state" "$label"
+		# The homelab API answers on the home LAN only. Away from it these toggles
+		# cannot be read, which is no fault; at home the same silence still is.
+		if [[ "$HEALTH" == unknown && "$RUN_OUTPUT" == *'(off the LAN?)'* ]] && ! "$TOGGLES_NET_PLACE" has home-lan; then
+			continue
+		fi
 		if [[ "$HEALTH" != ok ]]; then
 			joined=''
 			for problem in "${HEALTH_PROBLEMS[@]}"; do

@@ -441,6 +441,17 @@ EOF
   [ "$(jq -r '.message' "$STATUS")" = "skipped: ${WORK}/nas is not reachable" ]
 }
 
+@test "CRON_NEEDS mount whose network is away: skipped without touching it" {
+  findmnt -rn --mountpoint /dev/shm >/dev/null || skip "/dev/shm is not a mount here"
+  rm -f /dev/shm/.cron-probe
+  printf '#!/bin/sh\nexit 1\n' >"${WORK}/net-place"; chmod +x "${WORK}/net-place"
+  job="$(job_script ran.sh '#!/usr/bin/env bash' "touch '${WORK}/ran'" 'exit 0')"
+  CRON_NET_PLACE="${WORK}/net-place" CRON_NEEDS=mount:/dev/shm run "$CRON_RUN" job -- "$job"
+  [ "$status" -eq 75 ]
+  [ ! -e "${WORK}/ran" ]
+  [ ! -e /dev/shm/.cron-probe ]
+}
+
 # A listener on a free port stands in for a homelab service.
 listen() {
   python3 -c 'import socket,time; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); print(s.getsockname()[1], flush=True); time.sleep(30)' >"${WORK}/port" &

@@ -1108,3 +1108,22 @@ STUB
   echo "$output" | jq -e '.units | length == 2 and .[0].active == "active" and .[1].active == "inactive" and .[1].expect == "active"' >/dev/null
   [ "$(wc -l <"$UNIT_FIXTURES/calls")" -eq 1 ]
 }
+
+@test "homelab toggles unreadable off the home LAN are no fault, at home they are" {
+  setup_health
+  cat >>"$TOGGLES_CONF" <<'CONF'
+health_status() { echo "homelab API 192.0.2.1:6443 unreachable (off the LAN?)" >&2; return 2; }
+toggle_health_action "health" true
+CONF
+  printf '#!/bin/sh\nexit "$(cat "%s/away")"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/net-place"
+  chmod +x "$BATS_TEST_TMPDIR/net-place"
+  export TOGGLES_NET_PLACE="$BATS_TEST_TMPDIR/net-place"
+  echo 1 >"$BATS_TEST_TMPDIR/away"
+  run "$SCRIPT" __health
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  echo 0 >"$BATS_TEST_TMPDIR/away"
+  run "$SCRIPT" __health
+  [ "$status" -eq 3 ]
+  [[ "$output" == *$'health\tunknown'* ]]
+}
