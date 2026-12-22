@@ -298,6 +298,15 @@ require("mini.ai").setup {
     -- Usage: da/ (delete around search), ci/ (change inner search), ya/ (yank around search)
     ["/"] = require("user_functions.search_text_object").search_textobject,
     ["*"] = { { "%*%*()[^*]+()%*%*", "%*()[^*]+()%*" } }, -- *italic* and **bold**
+    -- Entire file: yie, die, cxie
+    e = function()
+      local last = vim.fn.line "$"
+      return {
+        from = { line = 1, col = 1 },
+        to = { line = last, col = math.max(vim.fn.getline(last):len(), 1) },
+        vis_mode = "V",
+      }
+    end,
   },
 }
 require("mini.files").setup {
