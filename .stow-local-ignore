@@ -15,3 +15,5 @@ justfile
 .claude
 notmuch
 ^/\.pytest_cache
+^/CLAUDE\.md
+^/AGENTS\.md
