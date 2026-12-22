@@ -1,0 +1,11 @@
+[Unit]
+Description=Use the homelab DNS server only while it answers
+After=systemd-resolved.service network.target
+
+[Service]
+ExecStart=/usr/local/sbin/homelab-dns-gate watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
