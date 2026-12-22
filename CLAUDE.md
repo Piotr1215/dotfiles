@@ -1,21 +1,28 @@
-# Development Guidelines for Dotfiles Repository
+# Development Guidelines
+
+`~/CLAUDE.md` links here, so every session under home loads this file.
+
+## Decision tree
+
+Before you decide, or ask Piotr to, stop at the first line that fits:
+
+1. Can a rule, code or a check prove the answer? Let it decide, silently. "Always X" beats a fresh judgment each time.
+2. Is there precedent, and does the evidence clearly favour one option? Weigh the cost of being wrong. If it is low or easy to undo, decide, act and say what you chose. If it is high, get more evidence first.
+3. Is it truly novel (no precedent), high in consequence, or only his to authorize? Give Piotr one recommendation, the reason and the single step he owns. Never a menu.
+
+Afterwards, if the same kind of decision will come back, move it one line up. Telling these three apart matters more than how much you get done. Detail: `~/.claude/docs/decision-ladder.md`.
+
+## Heuristics
+
+- Know your system, know your tools, assume nothing. Read the man page, the docs or the live state before you script against it (for tmux: `man tmux` on `send-keys`, `display-message`, `split-window`).
+- "Looks good enough, ship it" is a bad heuristic. Prove it: run it on a real case, in a throwaway session where you can (`tmux new-session -d -s test_session`), before you ask Piotr to try it.
+- Understand the need before you build. A question is not a request to build something.
+- Extend what exists before you add something new. If you do add, name what you looked at and why it did not fit.
+- Simplest thing that works, then stop: "clear screen + display output" beats "temp file + sed replacements".
+- Correct beats cheap, and reliable beats fast.
+- Subtract. Good work removes something Piotr has to remember, watch, decide or do by hand.
 
 ## Workflow
-
-### Documentation before implementation
-- Read the relevant man pages and documentation before scripting against a tool
-- Example: For tmux scripting, read `man tmux` sections on `send-keys`, `display-message`, `split-window`
-- Verify tool behavior in the documentation rather than guessing it
-
-### Test before presenting
-- Create test cases to verify script behavior before asking user to test
-- Use temporary test sessions/environments to validate changes
-- Example: `tmux new-session -d -s test_session` to test tmux commands
-
-### Simplicity first
-- Start with the simplest solution
-- Avoid overengineering (temp files, sed injection, complex pipelines)
-- Example: "clear screen + display output" is simpler than "create temp file + sed replacements"
 
 ### Command output
 - Keep command output quiet: drop echoes and redirect noise to `/dev/null`
