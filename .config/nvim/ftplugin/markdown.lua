@@ -222,10 +222,6 @@ vim.api.nvim_create_autocmd("FileType", {
     -- Obsidian keymaps are now handled by obsidian.nvim plugin config
     -- gf - follow note links (configured in plugins-setup.lua)
     -- <CR> - smart action: follow link or toggle checkbox (obsidian.nvim default, normal mode only)
-    -- Visual <CR> toggles every checkbox in the selection, e.g. vip<CR>
-    vim.keymap.set("x", "<CR>", function()
-      return vim.b.obsidian_buffer and ":Obsidian toggle_checkbox<CR>" or "<CR>"
-    end, { buffer = true, expr = true, silent = true, desc = "Toggle checkboxes in selection" })
 
     -- cx{motion} - checkbox operator: cxip toggles the paragraph, cxx the line, . repeats
     local function checkbox_operator(motion)
@@ -241,6 +237,10 @@ vim.api.nvim_create_autocmd("FileType", {
       { buffer = true, expr = true, desc = "Toggle checkboxes over motion" }
     )
     vim.keymap.set("n", "cxx", checkbox_operator "_", { buffer = true, expr = true, desc = "Toggle checkbox on line" })
+    -- Visual <CR> runs the same operator on the selection, e.g. vip<CR>
+    vim.keymap.set("x", "<CR>", function()
+      return vim.b.obsidian_buffer and checkbox_operator ""() or "<CR>"
+    end, { buffer = true, expr = true, desc = "Toggle checkboxes in selection" })
 
     -- GitHub gist creation from visual selection
     vim.keymap.set("v", "<leader>cg", ":CreateGist<CR>", { buffer = true, desc = "Create GitHub gist from selection" })
