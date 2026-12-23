@@ -1,0 +1,19 @@
+# Installed by hand: sudo install -m644 .config/systemd/system/tailscale-up.service /etc/systemd/system/
+#
+# `tailscale set` changes only the settings it names. `tailscale up` with flags
+# refuses to run while any other setting differs from its default: the Athens
+# exit node of 22 Dec 2026 failed this unit on the next boot and left serval
+# without subnet routes and Tailscale SSH. A bare `tailscale up` keeps every setting.
+[Unit]
+Description=Bring Tailscale up after boot
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/tailscale set --accept-routes --operator=decoder --ssh
+ExecStart=/usr/bin/tailscale up
+
+[Install]
+WantedBy=multi-user.target
