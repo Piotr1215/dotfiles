@@ -4,8 +4,9 @@
 #
 # Usage:
 #   __git_manage_worktrees.sh list    show worktrees + orphan branches in sections
-#   __git_manage_worktrees.sh prune   interactively delete anything with a gone
-#                                     upstream (worktrees + orphan branches)
+#   __git_manage_worktrees.sh prune   interactively delete finished work: a gone
+#                                     upstream, a merged PR, or no own commits.
+#                                     Says why each leftover is kept.
 #   __git_manage_worktrees.sh sync    fast-forward pull every worktree
 #
 # Scoped to the current repo (git's own commands are scoped to cwd's gitdir).
@@ -15,7 +16,7 @@ cmd="${1:-list}"
 
 case "$cmd" in
     -h|--help)
-        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     list|prune|sync) ;;
@@ -37,9 +38,8 @@ fi
 # <common>/worktrees/<name>. This compares resolved git dirs, not path strings,
 # so symlinks and trailing slashes cannot fool it.
 #
-# git already refuses `git worktree remove` on the main worktree, but this
-# script used to fall back to `rm -rf`, which once wiped the loft-prod main
-# clone. Every removal path is gated on this check so that can never recur.
+# This script used to fall back to `rm -rf`, which once wiped the loft-prod main
+# clone. The fallback is gone and removal is still gated on this check.
 is_main_worktree() {
     local wt="$1" git_dir common_dir
     git_dir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || return 1
@@ -96,6 +96,15 @@ print_row() {
     printf "  %-95s  %s\n" "$1" "${2} → ${3:-<none>}"
 }
 
+# True when some remote has a branch named $1.
+on_some_remote() {
+    local remote
+    while IFS= read -r remote; do
+        [[ -n "$remote" ]] && git show-ref --verify --quiet "refs/remotes/$remote/$1" && return 0
+    done < <(git remote)
+    return 1
+}
+
 # Populate the global state arrays.
 declare -ga gone=() no_upstream=() unpushed=() ok=() detached=() gone_branches=()
 scan_all() {
@@ -127,8 +136,6 @@ scan_all() {
     # one-off experiments) are left alone — they belong to humans.
     local wt_branches
     wt_branches=$(git worktree list --porcelain | awk '/^branch / { sub("refs/heads/","",$2); print $2 }')
-    local remotes
-    remotes=$(git remote)
     while IFS='|' read -r br up_short up_full; do
         [[ -z "$br" ]] && continue
         # Skip if checked out by some worktree.
@@ -142,15 +149,8 @@ scan_all() {
         fi
         # Rule 2: timestamp pattern AND no remote sibling.
         local is_timestamp="false"
-        if [[ "$br" =~ /[0-9]{8}-[0-9]{6}$ ]]; then
-            local has_remote_sibling="false" remote
-            while IFS= read -r remote; do
-                [[ -z "$remote" ]] && continue
-                if git show-ref --verify --quiet "refs/remotes/$remote/$br"; then
-                    has_remote_sibling="true"; break
-                fi
-            done <<< "$remotes"
-            [[ "$has_remote_sibling" == "false" ]] && is_timestamp="true"
+        if [[ "$br" =~ /[0-9]{8}-[0-9]{6}$ ]] && ! on_some_remote "$br"; then
+            is_timestamp="true"
         fi
         if [[ "$is_gone" == "true" || "$is_timestamp" == "true" ]]; then
             gone_branches+=("${br}|${up_short:-<none>}")
@@ -158,10 +158,202 @@ scan_all() {
     done < <(git for-each-ref --format='%(refname:short)|%(upstream:short)|%(upstream)' refs/heads/)
 }
 
+# ---------------- finished work the remote still carries ----------------
+
+# A repo with delete_branch_on_merge off keeps every merged branch on the
+# remote, so "upstream gone" never comes true there and nothing was ever
+# pruned. The PR itself says whether the work is over.
+#
+# Every worktree, whatever ended it, goes through release() in the daily sweep's
+# script: it keeps uncommitted work, git-ignored secrets and live sessions. The
+# force-remove used here before erased uncommitted files without saying so.
+PRUNER_DIR="${PRUNER_DIR:-$HOME/.claude/scripts}"
+
+# branch -> "<head oid>:<pr number> ..." newest first / "OPEN|CLOSED:<number>"
+declare -gA pr_merged=() pr_other=()
+default_branch=""
+
+# Read the PRs of every local branch, 50 branches a query. Any failure leaves
+# default_branch empty, and then no branch is judged: an unseen open PR must
+# never look like finished work.
+load_prs() {
+    pr_merged=(); pr_other=(); default_branch=""
+    local repo queries query rows br state oid num
+    repo=$(gh repo view --json nameWithOwner,defaultBranchRef \
+        --jq '"\(.nameWithOwner) \(.defaultBranchRef.name)"' 2>/dev/null) || repo=""
+    if [[ -z "$repo" ]]; then
+        echo "warn: GitHub repo not readable; merged PRs not checked" >&2
+        return 0
+    fi
+    queries=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/ | jq -Rnr --arg repo "${repo%% *}" '
+        ($repo / "/") as [$owner, $name] | [inputs] as $all
+        | range(0; $all | length; 50) as $i
+        | $all[$i:$i + 50] | to_entries
+        | map("b\(.key): pullRequests(headRefName: \(.value | @json), first: 20,"
+            + " orderBy: {field: CREATED_AT, direction: DESC}) { nodes { headRefName state headRefOid number } }")
+        | "query { repository(owner: \($owner | @json), name: \($name | @json)) { \(join(" ")) } }"')
+    while IFS= read -r query; do
+        [[ -z "$query" ]] && continue
+        if ! rows=$(gh api graphql -f query="$query" \
+            --jq '.data.repository[].nodes[] | [.headRefName, .state, .headRefOid, .number] | @tsv' 2>/dev/null); then
+            echo "warn: PR lookup failed; merged PRs not checked" >&2
+            return 0
+        fi
+        while IFS=$'\t' read -r br state oid num; do
+            [[ -z "$br" ]] && continue
+            if [[ "$state" == "MERGED" ]]; then
+                pr_merged[$br]+="$oid:$num "
+            elif [[ "$state" == "OPEN" || -z "${pr_other[$br]:-}" ]]; then
+                pr_other[$br]="$state:$num"
+            fi
+        done <<< "$rows"
+    done <<< "$queries"
+    default_branch="${repo#* }"
+}
+
+# Say whether branch $1 is over: "spent|<why>", "held|<why>" when it looks
+# finished but still holds something, or nothing when it is simply in use.
+judge_branch() {
+    local br="$1" tip pair alone
+    [[ -z "$default_branch" || "$br" == "$default_branch" ]] && return 0
+    [[ "${pr_other[$br]:-}" == OPEN:* ]] && return 0
+    tip=$(git rev-parse --verify --quiet "refs/heads/$br") || return 0
+    if [[ -n "${pr_merged[$br]:-}" ]]; then
+        for pair in ${pr_merged[$br]}; do
+            if [[ "$tip" == "${pair%%:*}" ]] || git merge-base --is-ancestor "$tip" "${pair%%:*}" 2>/dev/null; then
+                echo "spent|PR #${pair#*:} merged"; return 0
+            fi
+        done
+        pair="${pr_merged[$br]%% *}"
+        echo "held|PR #${pair#*:} merged, $(git rev-list --count "$tip" "^${pair%%:*}" 2>/dev/null || echo "some") local commit(s) not in it"
+        return 0
+    fi
+    if [[ -n "${pr_other[$br]:-}" ]]; then
+        echo "held|PR #${pr_other[$br]#*:} closed without merging"; return 0
+    fi
+    on_some_remote "$br" && return 0
+    alone=$(git rev-list --count "$tip" --not --remotes) || return 0
+    if [[ "$alone" == "0" ]]; then
+        echo "spent|no commits of its own"
+    else
+        echo "held|no PR, $alone commit(s) on no remote"
+    fi
+}
+
+# Read worktree paths on stdin; print "path<TAB>idle days<TAB>over or -<TAB>verdict".
+# $1 is check (touch nothing) or remove, $2 the reason the sweep log records.
+release_worktrees() {
+    python3 -I -c '
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import __prune_worker_worktrees as sweep
+for line in sys.stdin:
+    path, now = Path(line.rstrip("\n")), time.time()
+    try:
+        moved = sweep.moved(path)
+        idle, over = int((now - moved) / sweep.DAY) if moved else 0, sweep.over(path, now) or "-"
+        verdict = sweep.release(path, sys.argv[3], dry=sys.argv[2] != "remove")
+    except Exception as error:
+        idle, over, verdict = 0, "-", "kept: " + str(error)[:120]
+    print(path, idle, over, " ".join(verdict.split()), sep="\t", flush=True)
+' "$PRUNER_DIR" "$1" "${2:-manual prune}"
+}
+
+# Fill finished (kind|worktree|branch|why) and held (name|why), and take their
+# rows out of the other sections. Kinds: FW worktree and branch, FK worktree
+# only because its branch still holds something, BR branch.
+declare -ga finished=() held=()
+scan_finished() {
+    finished=(); held=()
+    load_prs
+    local row wt branch why verdict idle over judged paths=""
+    local upstream
+    local -A claimed=() ended=()
+    for row in "${gone[@]}"; do
+        ended[${row%%|*}]="upstream gone"
+    done
+    # Never pushed and nothing ahead of its upstream: no commit to lose.
+    for row in "${unpushed[@]}"; do
+        IFS='|' read -r wt branch upstream <<< "$row"
+        [[ "$(git -C "$wt" rev-list --count "${upstream}..HEAD" 2>/dev/null)" == "0" ]] && ended[$wt]="no commits of its own"
+    done
+    for row in "${gone[@]}" "${no_upstream[@]}" "${unpushed[@]}" "${ok[@]}" "${detached[@]}"; do
+        is_main_worktree "${row%%|*}" || paths+="${row%%|*}"$'\n'
+    done
+    if [[ -n "$paths" ]]; then
+        while IFS=$'\t' read -r wt idle over verdict; do
+            branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+            judged=""
+            [[ -n "$branch" ]] && judged=$(judge_branch "$branch")
+            why="${judged#*|}"
+            # A new worktree has no commits of its own yet, so only a merged PR
+            # ends it at once. Anything else must have been idle first.
+            if [[ -n "${ended[$wt]:-}" ]]; then
+                why="${ended[$wt]}"
+            elif [[ "$judged" != "spent|PR "* ]]; then
+                if [[ "$over" == "-" && ( -n "$branch" || "$idle" -lt 2 ) ]]; then
+                    [[ "$judged" == held* ]] && { held+=("$wt|$why"); claimed[$wt]=1; }
+                    continue
+                fi
+                why="idle $idle days${why:+, $why}"
+            fi
+            claimed[$wt]=1
+            if [[ "$verdict" != "removed" ]]; then
+                held+=("$wt|$why, ${verdict#kept: }")
+            elif [[ "$judged" == spent* || -z "$branch" || -n "${ended[$wt]:-}" ]]; then
+                finished+=("FW|$wt|$branch|$why")
+            else
+                finished+=("FK|$wt|$branch|$why, branch stays")
+            fi
+        done < <(printf '%s' "$paths" | release_worktrees check || echo "warn: worktree check failed; worktrees not judged" >&2)
+    fi
+
+    local taken
+    taken=$(git worktree list --porcelain | sed -n 's|^branch refs/heads/||p'; printf '%s\n' "${gone_branches[@]%%|*}")
+    while IFS= read -r branch; do
+        grep -qFx -- "$branch" <<< "$taken" && continue
+        judged=$(judge_branch "$branch")
+        case "$judged" in
+            spent*) finished+=("BR||$branch|${judged#*|}") ;;
+            held*)  held+=("$branch|${judged#*|}") ;;
+        esac
+    done < <(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/)
+
+    local -n section
+    for section in gone no_upstream unpushed ok detached; do
+        local -a keep=()
+        for row in "${section[@]}"; do
+            [[ -n "${claimed[${row%%|*}]:-}" ]] || keep+=("$row")
+        done
+        section=("${keep[@]}")
+    done
+}
+
+print_held() {
+    local row
+    for row in "${held[@]}"; do
+        printf "  %-95s  %s\n" "${row%%|*}" "${row#*|}"
+    done
+}
+
 # ---------------- list ----------------
 
 cmd_list() {
     scan_all
+    scan_finished
+    echo
+    echo "=== FINISHED — prune offers these (${#finished[@]}) ==="
+    local kind
+    for row in "${finished[@]}"; do
+        IFS='|' read -r kind wt branch why <<< "$row"
+        printf "  %-95s  %s\n" "${wt:-$branch}" "$why"
+    done
+
+    echo
+    echo "=== KEPT — looks finished but holds something (${#held[@]}) ==="
+    print_held
+
     echo
     echo "=== UPSTREAM GONE — worktrees (${#gone[@]}) ==="
     local row
@@ -210,12 +402,12 @@ cmd_list() {
 # ---------------- prune ----------------
 
 # Ask y/n/a/q. Sets global REPLY_CHOICE.
-# Args: $1=idx, $2=total, $3=kind(WT|BR), $4=wt, $5=branch, $6=upstream
+# Args: $1=idx, $2=total, $3=kind(FW|FK|BR), $4=wt, $5=branch, $6=upstream
 REPLY_CHOICE=""
 prompt_one() {
     local idx="$1" total="$2" kind="$3" wt="$4" branch="$5" upstream="$6"
     local header
-    if [[ "$kind" == "WT" ]]; then
+    if [[ "$kind" != "BR" ]]; then
         header="[$idx/$total] (worktree) $wt"
     else
         header="[$idx/$total] (branch)   $branch"
@@ -237,62 +429,54 @@ prompt_one() {
     done
 }
 
-# Remove a worktree: force-remove, also delete the local branch.
-remove_worktree_entry() {
-    local wt="$1" branch="$2"
-    # HARD GUARD: never remove the repository's main worktree. git refuses to
-    # `worktree remove` it, and the rm -rf fallback below would otherwise wipe
-    # the real checkout. This is the line that once nuked the loft-prod clone.
+# Delete a local branch and print the commit that brings it back.
+delete_branch() {
+    local tip
+    tip=$(git rev-parse --short "refs/heads/$1" 2>/dev/null || true)
+    if git branch -D -- "$1" >/dev/null 2>&1; then
+        echo "deleted branch: $1 (was $tip)"
+    else
+        echo "failed to delete branch: $1" >&2
+    fi
+}
+
+# Remove a finished worktree through the sweep's own check, which runs again
+# here because the prompts may have taken a while.
+remove_finished_entry() {
+    local kind="$1" wt="$2" branch="$3" why="$4" verdict
     if is_main_worktree "$wt"; then
         echo "REFUSING to remove main worktree: $wt" >&2
         return
     fi
-    if git worktree remove --force "$wt" 2>/dev/null; then
-        echo "removed worktree: $wt"
-    else
-        rm -rf "$wt" 2>/dev/null || true
-        git worktree prune >/dev/null 2>&1 || true
-        if [[ -d "$wt" ]]; then
-            echo "failed to remove worktree: $wt" >&2
-            return
-        fi
-        echo "removed worktree: $wt (admin entry cleaned)"
+    verdict=$(printf '%s\n' "$wt" | release_worktrees remove "$why" | cut -f4) || verdict=""
+    if [[ "$verdict" != "removed" ]]; then
+        echo "kept worktree: $wt (${verdict#kept: })" >&2
+        return
     fi
-    if [[ -n "$branch" ]] && git show-ref --verify --quiet "refs/heads/$branch"; then
-        git branch -D "$branch" >/dev/null 2>&1 && \
-            echo "  deleted branch: $branch"
-    fi
+    echo "removed worktree: $wt"
+    [[ "$kind" == "FW" && -n "$branch" ]] && delete_branch "$branch"
+    return 0
 }
 
 cmd_prune() {
     scan_all
+    scan_finished
 
     local candidates=()
     local row
-    for row in "${gone[@]}"; do
-        IFS='|' read -r wt _ _ <<< "$row"
-        is_main_worktree "$wt" && continue
-        candidates+=("WT|$row")
-    done
-    # Unpushed worktrees with no local commits ahead of their upstream are
-    # safe: nothing was ever committed, only working-tree noise. Working-tree
-    # state is discarded by `git worktree remove --force` — no loss of commits.
-    for row in "${unpushed[@]}"; do
-        IFS='|' read -r wt branch upstream <<< "$row"
-        is_main_worktree "$wt" && continue
-        local ahead
-        ahead=$(git -C "$wt" rev-list --count "${upstream}..HEAD" 2>/dev/null || echo "?")
-        if [[ "$ahead" == "0" ]]; then
-            candidates+=("WT|$row")
-        fi
-    done
     for row in "${gone_branches[@]}"; do
         IFS='|' read -r br up <<< "$row"
         candidates+=("BR||$br|$up")
     done
+    candidates+=("${finished[@]}")
 
+    if [[ ${#held[@]} -gt 0 ]]; then
+        echo "Kept, look at these yourself (${#held[@]}):"
+        print_held
+        echo
+    fi
     if [[ ${#candidates[@]} -eq 0 ]]; then
-        echo "nothing to prune — no upstream-gone worktrees or branches"
+        echo "nothing to prune"
         return
     fi
 
@@ -300,8 +484,7 @@ cmd_prune() {
     local wt_total=0 br_total=0
     for row in "${candidates[@]}"; do
         IFS='|' read -r kind _ _ _ <<< "$row"
-        [[ "$kind" == "WT" ]] && wt_total=$((wt_total + 1))
-        [[ "$kind" == "BR" ]] && br_total=$((br_total + 1))
+        if [[ "$kind" == "BR" ]]; then br_total=$((br_total + 1)); else wt_total=$((wt_total + 1)); fi
     done
 
     local repo_top
@@ -312,7 +495,7 @@ cmd_prune() {
     for row in "${candidates[@]}"; do
         i=$((i + 1))
         IFS='|' read -r kind wt branch upstream <<< "$row"
-        if [[ "$kind" == "WT" ]]; then
+        if [[ "$kind" != "BR" ]]; then
             printf "  %d. (worktree) %s\n        branch: %s → %s\n" "$i" "$wt" "$branch" "$upstream"
         else
             printf "  %d. (branch)   %s → %s\n" "$i" "$branch" "$upstream"
@@ -347,16 +530,11 @@ cmd_prune() {
     echo
     echo "pruning ${#selected[@]} item(s)..."
     for row in "${selected[@]}"; do
-        IFS='|' read -r kind wt branch _ <<< "$row"
-        if [[ "$kind" == "WT" ]]; then
-            remove_worktree_entry "$wt" "$branch"
-        else
-            if git branch -D "$branch" >/dev/null 2>&1; then
-                echo "deleted branch: $branch"
-            else
-                echo "failed to delete branch: $branch" >&2
-            fi
-        fi
+        IFS='|' read -r kind wt branch upstream <<< "$row"
+        case "$kind" in
+            BR) delete_branch "$branch" ;;
+            *)  remove_finished_entry "$kind" "$wt" "$branch" "$upstream" ;;
+        esac
     done
     git worktree prune
 }

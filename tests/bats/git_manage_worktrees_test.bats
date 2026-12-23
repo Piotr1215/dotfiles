@@ -17,7 +17,8 @@ setup() {
         commit -q --allow-empty -m init
     git -C "$MAIN" worktree add -q -b feature "$LINKED" >/dev/null 2>&1
 
-    export TEST_DIR MAIN LINKED SCRIPT
+    # The sweep logs what it removes; keep test rows out of the real log.
+    export TEST_DIR MAIN LINKED SCRIPT XDG_STATE_HOME="${TEST_DIR}/state"
 }
 
 teardown() {
@@ -36,11 +37,11 @@ teardown() {
     [[ "$output" == *"LINKED=linked"* ]]
 }
 
-@test "remove_worktree_entry refuses the main worktree and leaves it intact" {
+@test "remove_finished_entry refuses the main worktree and leaves it intact" {
     run bash -c '
         cd "$MAIN"
         source "$SCRIPT"
-        remove_worktree_entry "$MAIN" "master"
+        remove_finished_entry FW "$MAIN" "master" "test"
     '
     [ "$status" -eq 0 ]
     [[ "$output" == *"REFUSING to remove main worktree"* ]]
@@ -49,11 +50,11 @@ teardown() {
     [ -e "$MAIN/.git" ]
 }
 
-@test "remove_worktree_entry still removes a genuine linked worktree" {
+@test "remove_finished_entry still removes a genuine linked worktree" {
     run bash -c '
         cd "$MAIN"
         source "$SCRIPT"
-        remove_worktree_entry "$LINKED" "feature"
+        remove_finished_entry FW "$LINKED" "feature" "test"
     '
     [ "$status" -eq 0 ]
     [[ "$output" == *"removed worktree"* ]]
@@ -68,4 +69,195 @@ teardown() {
     '
     [ "$status" -eq 0 ]
     [[ "$output" == *"guarded"* ]]
+}
+
+# ---- finished work whose remote branch survives the merge ----
+
+# A repo with an origin that keeps merged branches, a fake gh that serves
+# $PRS ("branch state oid number" lines), and a stub of the sweep's check.
+setup_remote() {
+    git -C "$MAIN" config user.email t@t.io
+    git -C "$MAIN" config user.name tester
+    git -C "$MAIN" branch -M main
+    git clone -q --bare "$MAIN" "$TEST_DIR/origin.git"
+    git -C "$TEST_DIR/origin.git" branch -q -D feature
+    git -C "$MAIN" remote add origin "$TEST_DIR/origin.git"
+    git -C "$MAIN" fetch -q origin
+    export PRS="$TEST_DIR/prs" PRUNER_DIR="$TEST_DIR/sweep" PATH="$TEST_DIR/bin:$PATH"
+    : > "$PRS"
+    mkdir -p "$TEST_DIR/bin" "$PRUNER_DIR"
+    cat > "$TEST_DIR/bin/gh" <<'GH'
+#!/usr/bin/env bash
+[ -n "${GH_DOWN:-}" ] && exit 1
+case "$1" in
+    repo) echo "acme/widgets main" ;;
+    api)  [ -n "${GRAPHQL_DOWN:-}" ] && exit 1; tr ' ' '\t' < "$PRS" ;;
+esac
+GH
+    chmod +x "$TEST_DIR/bin/gh"
+    cat > "$PRUNER_DIR/__prune_worker_worktrees.py" <<'PY'
+import os, subprocess, time
+DAY = 86400
+IDLE = float(os.environ.get('IDLE_DAYS', '0'))
+def moved(path): return time.time() - IDLE * DAY - 60
+def over(path, now): return 'idle' if IDLE >= 14 else None
+def release(path, why, dry=False, now=None):
+    if (path / 'work.txt').exists(): return 'kept: uncommitted work'
+    if not dry: subprocess.run(['git', '-C', str(path), 'worktree', 'remove', '--force', str(path)], check=True)
+    return 'removed'
+PY
+}
+
+# Branch $1 with $2 commits, pushed, whose PR number $4 is in state $3.
+pushed_branch() {
+    git -C "$MAIN" checkout -q -b "$1" main
+    for _ in $(seq "$2"); do git -C "$MAIN" commit -q --allow-empty -m "$1"; done
+    git -C "$MAIN" push -q -u origin "$1"
+    echo "$1 $3 $(git -C "$MAIN" rev-parse HEAD) $4" >> "$PRS"
+    git -C "$MAIN" checkout -q main
+}
+
+scan() {
+    run bash -c 'cd "$MAIN"; source "$SCRIPT"; scan_all; scan_finished
+        printf "FIN %s\n" "${finished[@]}"; printf "HELD %s\n" "${held[@]}"; printf "OK %s\n" "${ok[@]}"'
+    [ "$status" -eq 0 ]
+}
+
+@test "a merged PR ends its branch even when the remote branch survives" {
+    setup_remote
+    pushed_branch done/one 2 MERGED 7
+    scan
+    [[ "$output" == *"FIN BR||done/one|PR #7 merged"* ]]
+}
+
+@test "a branch behind its merged PR is finished too" {
+    setup_remote
+    pushed_branch done/behind 3 MERGED 8
+    git -C "$MAIN" branch -q -f done/behind done/behind~1
+    scan
+    [[ "$output" == *"FIN BR||done/behind|PR #8 merged"* ]]
+}
+
+@test "commits made after the merge keep the branch" {
+    setup_remote
+    pushed_branch done/extra 1 MERGED 9
+    git -C "$MAIN" checkout -q done/extra
+    git -C "$MAIN" commit -q --allow-empty -m later
+    git -C "$MAIN" checkout -q main
+    scan
+    [[ "$output" == *"HELD done/extra|PR #9 merged, 1 local commit(s) not in it"* ]]
+    [[ "$output" != *"FIN BR||done/extra"* ]]
+}
+
+@test "an open PR protects a branch that also has a merged one" {
+    setup_remote
+    pushed_branch reused 1 MERGED 10
+    echo "reused OPEN $(git -C "$MAIN" rev-parse reused) 11" >> "$PRS"
+    scan
+    [[ "$output" != *"FIN BR||reused"* ]]
+}
+
+@test "the default branch is never finished, even as the head of a merged PR" {
+    setup_remote
+    echo "main MERGED $(git -C "$MAIN" rev-parse main) 12" >> "$PRS"
+    git -C "$MAIN" checkout -q -b elsewhere
+    scan
+    [[ "$output" != *"FIN BR||main"* ]]
+}
+
+@test "closed and never pushed branches are kept with the reason, empty ones go" {
+    setup_remote
+    pushed_branch dropped 1 CLOSED 13
+    git -C "$MAIN" checkout -q -b local-only
+    git -C "$MAIN" commit -q --allow-empty -m mine
+    git -C "$MAIN" checkout -q main
+    git -C "$MAIN" branch -q empty main
+    scan
+    [[ "$output" == *"HELD dropped|PR #13 closed without merging"* ]]
+    [[ "$output" == *"HELD local-only|no PR, 1 commit(s) on no remote"* ]]
+    [[ "$output" == *"FIN BR||empty|no commits of its own"* ]]
+}
+
+@test "a pushed branch without a PR is left alone" {
+    setup_remote
+    pushed_branch wip 1 MERGED 1
+    : > "$PRS"
+    scan
+    [[ "$output" != *"wip"* ]]
+}
+
+@test "nothing is judged when GitHub cannot be read" {
+    setup_remote
+    pushed_branch done/one 1 MERGED 7
+    git -C "$MAIN" branch -q empty main
+    GH_DOWN=1 scan
+    [[ "$output" != *"FIN BR"* ]]
+    GRAPHQL_DOWN=1 scan
+    [[ "$output" != *"FIN BR"* ]]
+}
+
+@test "a merged worktree is finished, one with uncommitted work is kept" {
+    setup_remote
+    pushed_branch done/wt 1 MERGED 14
+    pushed_branch done/dirty 1 MERGED 15
+    git -C "$MAIN" worktree add -q "$TEST_DIR/wt" done/wt
+    git -C "$MAIN" worktree add -q "$TEST_DIR/dirty" done/dirty
+    touch "$TEST_DIR/dirty/work.txt"
+    scan
+    [[ "$output" == *"FIN FW|$TEST_DIR/wt|done/wt|PR #14 merged"* ]]
+    [[ "$output" == *"HELD $TEST_DIR/dirty|PR #15 merged, uncommitted work"* ]]
+    [[ "$output" != *"OK $TEST_DIR/wt"* ]]
+}
+
+@test "a new worktree stays, an old one with own commits loses only the copy" {
+    setup_remote
+    scan
+    [[ "$output" != *"$LINKED"* ]]
+    git -C "$LINKED" commit -q --allow-empty -m mine
+    IDLE_DAYS=20 scan
+    [[ "$output" == *"FIN FK|$LINKED|feature|"*"branch stays"* ]]
+}
+
+@test "a finished entry loses its branch only when the branch is spent" {
+    setup_remote
+    git -C "$LINKED" commit -q --allow-empty -m mine
+    pushed_branch done/wt 1 MERGED 14
+    git -C "$MAIN" worktree add -q "$TEST_DIR/wt" done/wt
+    run bash -c 'cd "$MAIN"; source "$SCRIPT"
+        remove_finished_entry FW "$TEST_DIR/wt" done/wt "PR #14 merged"
+        remove_finished_entry FK "$LINKED" feature "idle"
+        remove_finished_entry FW "$MAIN" main "never"'
+    [ "$status" -eq 0 ]
+    [ ! -d "$TEST_DIR/wt" ]
+    [ ! -d "$LINKED" ]
+    [ -d "$MAIN/.git" ]
+    [[ "$output" == *"deleted branch: done/wt (was "* ]]
+    [[ "$output" == *"REFUSING to remove main worktree"* ]]
+    git -C "$MAIN" show-ref --verify --quiet refs/heads/feature
+    run git -C "$MAIN" show-ref --verify --quiet refs/heads/done/wt
+    [ "$status" -ne 0 ]
+}
+
+@test "a gone upstream ends a worktree, but uncommitted work still keeps it" {
+    setup_remote
+    pushed_branch gone/clean 1 MERGED 20
+    pushed_branch gone/dirty 1 MERGED 21
+    git -C "$MAIN" worktree add -q "$TEST_DIR/clean" gone/clean
+    git -C "$MAIN" worktree add -q "$TEST_DIR/dirty" gone/dirty
+    touch "$TEST_DIR/dirty/work.txt"
+    git -C "$TEST_DIR/origin.git" branch -q -D gone/clean gone/dirty
+    git -C "$MAIN" fetch -q --prune
+    scan
+    [[ "$output" == *"FIN FW|$TEST_DIR/clean|gone/clean|upstream gone"* ]]
+    [[ "$output" == *"HELD $TEST_DIR/dirty|upstream gone, uncommitted work"* ]]
+    [[ "$output" != *"FIN FW|$TEST_DIR/dirty"* ]]
+}
+
+@test "work that appears after the prompt still keeps the worktree" {
+    setup_remote
+    touch "$LINKED/work.txt"
+    run bash -c 'cd "$MAIN"; source "$SCRIPT"; remove_finished_entry FW "$LINKED" feature "test"'
+    [[ "$output" == *"kept worktree: $LINKED (uncommitted work)"* ]]
+    [ -f "$LINKED/work.txt" ]
+    git -C "$MAIN" show-ref --verify --quiet refs/heads/feature
 }
