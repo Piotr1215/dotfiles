@@ -145,7 +145,7 @@ scan() {
     git -C "$MAIN" commit -q --allow-empty -m later
     git -C "$MAIN" checkout -q main
     scan
-    [[ "$output" == *"HELD done/extra|PR #9 merged, 1 local commit(s) not in it"* ]]
+    [[ "$output" == *"HELD done/extra|PR #9 merged, 1 commit(s) never pushed"* ]]
     [[ "$output" != *"FIN BR||done/extra"* ]]
 }
 
@@ -165,16 +165,14 @@ scan() {
     [[ "$output" != *"FIN BR||main"* ]]
 }
 
-@test "closed and never pushed branches are kept with the reason, empty ones go" {
+@test "never pushed commits are kept with the reason, empty branches go" {
     setup_remote
-    pushed_branch dropped 1 CLOSED 13
     git -C "$MAIN" checkout -q -b local-only
     git -C "$MAIN" commit -q --allow-empty -m mine
     git -C "$MAIN" checkout -q main
     git -C "$MAIN" branch -q empty main
     scan
-    [[ "$output" == *"HELD dropped|PR #13 closed without merging"* ]]
-    [[ "$output" == *"HELD local-only|no PR, 1 commit(s) on no remote"* ]]
+    [[ "$output" == *"HELD local-only|no PR, 1 commit(s) never pushed"* ]]
     [[ "$output" == *"FIN BR||empty|no commits of its own"* ]]
 }
 
@@ -260,4 +258,48 @@ scan() {
     [[ "$output" == *"kept worktree: $LINKED (uncommitted work)"* ]]
     [ -f "$LINKED/work.txt" ]
     git -C "$MAIN" show-ref --verify --quiet refs/heads/feature
+}
+
+@test "old commits of a rebased or closed PR go once GitHub has them" {
+    setup_remote
+    pushed_branch rebased 1 MERGED 30
+    pushed_branch closed 1 CLOSED 31
+    git -C "$MAIN" checkout -q rebased
+    git -C "$MAIN" commit -q --allow-empty --amend -m "before the rebase"
+    git -C "$MAIN" checkout -q main
+    scan
+    [[ "$output" == *"HELD rebased|PR #30 merged, 1 commit(s) never pushed"* ]]
+    echo "- ON_GITHUB $(git -C "$MAIN" rev-parse rebased) 0" >> "$PRS"
+    echo "- ON_GITHUB $(git -C "$MAIN" rev-parse closed) 0" >> "$PRS"
+    scan
+    [[ "$output" == *"FIN BR||rebased|PR #30 merged, commits are on GitHub"* ]]
+    [[ "$output" == *"FIN BR||closed|PR #31 closed, commits are on GitHub"* ]]
+}
+
+@test "without a PR, a branch still on the remote stays and one pushed under another name goes" {
+    setup_remote
+    pushed_branch wip 1 MERGED 1
+    git -C "$MAIN" checkout -q -b scratch main
+    git -C "$MAIN" commit -q --allow-empty -m scratch
+    git -C "$MAIN" checkout -q main
+    { echo "- ON_GITHUB $(git -C "$MAIN" rev-parse wip) 0"
+      echo "- ON_GITHUB $(git -C "$MAIN" rev-parse scratch) 0"; } > "$PRS"
+    scan
+    [[ "$output" != *"FIN BR||wip"* ]]
+    [[ "$output" == *"FIN BR||scratch|no PR, commits are on GitHub"* ]]
+}
+
+@test "a change that reached main under another commit is finished" {
+    setup_remote
+    git -C "$MAIN" checkout -q -b picked
+    echo change > "$MAIN/file"
+    git -C "$MAIN" add file
+    git -C "$MAIN" commit -q -m picked
+    git -C "$MAIN" checkout -q -b landing main
+    git -C "$MAIN" commit -q --allow-empty -m other
+    git -C "$MAIN" cherry-pick picked >/dev/null
+    git -C "$MAIN" update-ref refs/remotes/origin/main landing
+    git -C "$MAIN" checkout -q main
+    scan
+    [[ "$output" == *"FIN BR||picked|no PR, same changes are in main"* ]]
 }

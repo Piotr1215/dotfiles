@@ -170,14 +170,15 @@ scan_all() {
 PRUNER_DIR="${PRUNER_DIR:-$HOME/.claude/scripts}"
 
 # branch -> "<head oid>:<pr number> ..." newest first / "OPEN|CLOSED:<number>"
-declare -gA pr_merged=() pr_other=()
+# on_github: tips GitHub has, so deleting the local branch loses nothing.
+declare -gA pr_merged=() pr_other=() on_github=()
 default_branch=""
 
 # Read the PRs of every local branch, 50 branches a query. Any failure leaves
 # default_branch empty, and then no branch is judged: an unseen open PR must
 # never look like finished work.
 load_prs() {
-    pr_merged=(); pr_other=(); default_branch=""
+    pr_merged=(); pr_other=(); on_github=(); default_branch=""
     local repo queries query rows br state oid num
     repo=$(gh repo view --json nameWithOwner,defaultBranchRef \
         --jq '"\(.nameWithOwner) \(.defaultBranchRef.name)"' 2>/dev/null) || repo=""
@@ -185,23 +186,28 @@ load_prs() {
         echo "warn: GitHub repo not readable; merged PRs not checked" >&2
         return 0
     fi
-    queries=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/ | jq -Rnr --arg repo "${repo%% *}" '
+    queries=$(git for-each-ref --format='%(objectname) %(refname:lstrip=2)' refs/heads/ | jq -Rnr --arg repo "${repo%% *}" '
         ($repo / "/") as [$owner, $name] | [inputs] as $all
         | range(0; $all | length; 50) as $i
         | $all[$i:$i + 50] | to_entries
-        | map("b\(.key): pullRequests(headRefName: \(.value | @json), first: 20,"
+        | map("o\(.key): object(oid: \(.value | split(" ")[0] | @json)) { oid }"
+            + " b\(.key): pullRequests(headRefName: \(.value | split(" ")[1] | @json), first: 20,"
             + " orderBy: {field: CREATED_AT, direction: DESC}) { nodes { headRefName state headRefOid number } }")
         | "query { repository(owner: \($owner | @json), name: \($name | @json)) { \(join(" ")) } }"')
     while IFS= read -r query; do
         [[ -z "$query" ]] && continue
         if ! rows=$(gh api graphql -f query="$query" \
-            --jq '.data.repository[].nodes[] | [.headRefName, .state, .headRefOid, .number] | @tsv' 2>/dev/null); then
+            --jq '.data.repository[] | select(. != null)
+                | if .oid then ["-", "ON_GITHUB", .oid, 0]
+                  else .nodes[] | [.headRefName, .state, .headRefOid, .number] end | @tsv' 2>/dev/null); then
             echo "warn: PR lookup failed; merged PRs not checked" >&2
             return 0
         fi
         while IFS=$'\t' read -r br state oid num; do
             [[ -z "$br" ]] && continue
-            if [[ "$state" == "MERGED" ]]; then
+            if [[ "$state" == "ON_GITHUB" ]]; then
+                on_github[$oid]=1
+            elif [[ "$state" == "MERGED" ]]; then
                 pr_merged[$br]+="$oid:$num "
             elif [[ "$state" == "OPEN" || -z "${pr_other[$br]:-}" ]]; then
                 pr_other[$br]="$state:$num"
@@ -211,10 +217,27 @@ load_prs() {
     default_branch="${repo#* }"
 }
 
+# True when the default branch of some remote already has every change of $1
+# under another commit. Merge commits cannot be compared, so they mean no.
+same_changes_in_default() {
+    local remote base
+    while IFS= read -r remote; do
+        base="refs/remotes/$remote/$default_branch"
+        git show-ref --verify --quiet "$base" || continue
+        [[ -z "$(git rev-list --merges --max-count=1 "$base..$1")" ]] || continue
+        grep -q '^+' <<< "$(git cherry "$base" "$1")" || return 0
+    done < <(git remote)
+    return 1
+}
+
 # Say whether branch $1 is over: "spent|<why>", "held|<why>" when it looks
 # finished but still holds something, or nothing when it is simply in use.
+#
+# A PR that was rebased leaves the local branch on its old commits, which are
+# not in the merged head. They were pushed once, so GitHub still has them, and
+# that is the question here: would deleting the branch lose a commit?
 judge_branch() {
-    local br="$1" tip pair alone
+    local br="$1" tip pair alone over=""
     [[ -z "$default_branch" || "$br" == "$default_branch" ]] && return 0
     [[ "${pr_other[$br]:-}" == OPEN:* ]] && return 0
     tip=$(git rev-parse --verify --quiet "refs/heads/$br") || return 0
@@ -225,18 +248,24 @@ judge_branch() {
             fi
         done
         pair="${pr_merged[$br]%% *}"
-        echo "held|PR #${pair#*:} merged, $(git rev-list --count "$tip" "^${pair%%:*}" 2>/dev/null || echo "some") local commit(s) not in it"
+        over="PR #${pair#*:} merged"
+    elif [[ -n "${pr_other[$br]:-}" ]]; then
+        over="PR #${pr_other[$br]#*:} closed"
+    elif on_some_remote "$br"; then
         return 0
     fi
-    if [[ -n "${pr_other[$br]:-}" ]]; then
-        echo "held|PR #${pr_other[$br]#*:} closed without merging"; return 0
+    # Without a PR this is a branch pushed under another name, or one whose
+    # remote copy was deleted: a branch still on a remote returned above.
+    if [[ -n "${on_github[$tip]:-}" ]]; then
+        echo "spent|${over:-no PR}, commits are on GitHub"; return 0
     fi
-    on_some_remote "$br" && return 0
     alone=$(git rev-list --count "$tip" --not --remotes) || return 0
-    if [[ "$alone" == "0" ]]; then
+    if [[ -z "$over" && "$alone" == "0" ]]; then
         echo "spent|no commits of its own"
+    elif same_changes_in_default "$tip"; then
+        echo "spent|${over:-no PR}, same changes are in $default_branch"
     else
-        echo "held|no PR, $alone commit(s) on no remote"
+        echo "held|${over:-no PR}, $alone commit(s) never pushed"
     fi
 }
 
