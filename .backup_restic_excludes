@@ -87,6 +87,12 @@ ${BACKUP_SOURCE_HOME}/.ollama/models
 # downloaded models, no backup (Piotr, 20 Dec); a copy of 14 Dec is on the 4TB drive in media/models
 ${BACKUP_SOURCE_HOME}/models
 
+# games and shader caches, Steam downloads them again; saves live in steamapps/compatdata and userdata, which stay in
+**/steamapps/common
+**/steamapps/downloading
+**/steamapps/shadercache
+**/steamapps/temp
+
 # downloadable image
 ${BACKUP_SOURCE_HOME}/vms
 

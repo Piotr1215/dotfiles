@@ -97,3 +97,20 @@ stub_sudo() {
 	[ "${FAILED[0]}" = "restic home" ]
 	[ "$(sed -n 5p "$BATS_TEST_TMPDIR/sudo-args")" = "/opt/reader" ]
 }
+
+# 23 Dec 2026: 2.7 GB of half-downloaded games held a slow NAS link for over an hour.
+@test "real restic with the real exclude file skips Steam games and keeps their saves" {
+  command -v restic >/dev/null || skip "restic is not installed"
+  local home="$BATS_TEST_TMPDIR/steam-home" apps=.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps f
+  local -a keep=("$apps/compatdata/19/pfx/save_0.sav" "$apps/appmanifest_19.acf" "${apps%/*}/userdata/7/config.vdf")
+  local -a skip=("$apps/common/Game/data.pak" "$apps/downloading/19/part" "$apps/shadercache/19/c.foz" "$apps/temp/x")
+  for f in "${keep[@]}" "${skip[@]}"; do mkdir -p "$home/${f%/*}"; echo x >"$home/$f"; done
+  export RESTIC_REPOSITORY="$BATS_TEST_TMPDIR/steam-repo" RESTIC_PASSWORD=x RESTIC_CACHE_DIR="$BATS_TEST_TMPDIR/steam-cache"
+  unset RESTIC_PASSWORD_FILE
+  restic init -q
+  BACKUP_SOURCE_HOME="$home" restic backup -q --exclude-file "$BATS_TEST_DIRNAME/../../.backup_restic_excludes" "$home/"
+  run restic ls latest
+  [ "$status" -eq 0 ]
+  for f in "${keep[@]}"; do [[ "$output" == *"/$f"* ]]; done
+  for f in "${skip[@]}"; do [[ "$output" != *"/$f"* ]]; done
+}
