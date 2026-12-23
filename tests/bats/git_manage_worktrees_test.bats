@@ -127,7 +127,7 @@ scan() {
     setup_remote
     pushed_branch done/one 2 MERGED 7
     scan
-    [[ "$output" == *"FIN BR||done/one|PR #7 merged"* ]]
+    [[ "$output" == *"FIN BR||done/one|PR #7 merged, nothing unpushed"* ]]
 }
 
 @test "a branch behind its merged PR is finished too" {
@@ -135,7 +135,7 @@ scan() {
     pushed_branch done/behind 3 MERGED 8
     git -C "$MAIN" branch -q -f done/behind done/behind~1
     scan
-    [[ "$output" == *"FIN BR||done/behind|PR #8 merged"* ]]
+    [[ "$output" == *"FIN BR||done/behind|PR #8 merged, nothing unpushed"* ]]
 }
 
 @test "commits made after the merge keep the branch" {
@@ -149,12 +149,16 @@ scan() {
     [[ "$output" != *"FIN BR||done/extra"* ]]
 }
 
-@test "an open PR protects a branch that also has a merged one" {
+@test "an open PR keeps a branch only while it has unpushed commits" {
     setup_remote
-    pushed_branch reused 1 MERGED 10
-    echo "reused OPEN $(git -C "$MAIN" rev-parse reused) 11" >> "$PRS"
+    pushed_branch review 1 OPEN 11
     scan
-    [[ "$output" != *"FIN BR||reused"* ]]
+    [[ "$output" == *"FIN BR||review|PR #11 open, nothing unpushed"* ]]
+    git -C "$MAIN" checkout -q review
+    git -C "$MAIN" commit -q --allow-empty -m more
+    git -C "$MAIN" checkout -q main
+    scan
+    [[ "$output" == *"HELD review|PR #11 open, 1 commit(s) never pushed"* ]]
 }
 
 @test "the default branch is never finished, even as the head of a merged PR" {
@@ -173,15 +177,15 @@ scan() {
     git -C "$MAIN" branch -q empty main
     scan
     [[ "$output" == *"HELD local-only|no PR, 1 commit(s) never pushed"* ]]
-    [[ "$output" == *"FIN BR||empty|no commits of its own"* ]]
+    [[ "$output" == *"FIN BR||empty|no PR, nothing unpushed"* ]]
 }
 
-@test "a pushed branch without a PR is left alone" {
+@test "a pushed branch without a PR goes" {
     setup_remote
     pushed_branch wip 1 MERGED 1
     : > "$PRS"
     scan
-    [[ "$output" != *"wip"* ]]
+    [[ "$output" == *"FIN BR||wip|no PR, nothing unpushed"* ]]
 }
 
 @test "nothing is judged when GitHub cannot be read" {
@@ -202,8 +206,8 @@ scan() {
     git -C "$MAIN" worktree add -q "$TEST_DIR/dirty" done/dirty
     touch "$TEST_DIR/dirty/work.txt"
     scan
-    [[ "$output" == *"FIN FW|$TEST_DIR/wt|done/wt|PR #14 merged"* ]]
-    [[ "$output" == *"HELD $TEST_DIR/dirty|PR #15 merged, uncommitted work"* ]]
+    [[ "$output" == *"FIN FW|$TEST_DIR/wt|done/wt|PR #14 merged, nothing unpushed"* ]]
+    [[ "$output" == *"HELD $TEST_DIR/dirty|PR #15 merged, nothing unpushed, uncommitted work"* ]]
     [[ "$output" != *"OK $TEST_DIR/wt"* ]]
 }
 
@@ -272,21 +276,31 @@ scan() {
     echo "- ON_GITHUB $(git -C "$MAIN" rev-parse rebased) 0" >> "$PRS"
     echo "- ON_GITHUB $(git -C "$MAIN" rev-parse closed) 0" >> "$PRS"
     scan
-    [[ "$output" == *"FIN BR||rebased|PR #30 merged, commits are on GitHub"* ]]
-    [[ "$output" == *"FIN BR||closed|PR #31 closed, commits are on GitHub"* ]]
+    [[ "$output" == *"FIN BR||rebased|PR #30 merged, nothing unpushed"* ]]
+    [[ "$output" == *"FIN BR||closed|PR #31 closed, nothing unpushed"* ]]
 }
 
-@test "without a PR, a branch still on the remote stays and one pushed under another name goes" {
+@test "a branch pushed under another name goes once GitHub has its commits" {
     setup_remote
-    pushed_branch wip 1 MERGED 1
     git -C "$MAIN" checkout -q -b scratch main
     git -C "$MAIN" commit -q --allow-empty -m scratch
     git -C "$MAIN" checkout -q main
-    { echo "- ON_GITHUB $(git -C "$MAIN" rev-parse wip) 0"
-      echo "- ON_GITHUB $(git -C "$MAIN" rev-parse scratch) 0"; } > "$PRS"
     scan
-    [[ "$output" != *"FIN BR||wip"* ]]
-    [[ "$output" == *"FIN BR||scratch|no PR, commits are on GitHub"* ]]
+    [[ "$output" == *"HELD scratch|no PR, 1 commit(s) never pushed"* ]]
+    echo "- ON_GITHUB $(git -C "$MAIN" rev-parse scratch) 0" > "$PRS"
+    scan
+    [[ "$output" == *"FIN BR||scratch|no PR, nothing unpushed"* ]]
+}
+
+@test "an open PR worktree goes after an idle day, not while it is fresh" {
+    setup_remote
+    pushed_branch review 1 OPEN 40
+    git -C "$MAIN" worktree add -q "$TEST_DIR/wt" review
+    scan
+    [[ "$output" != *"$TEST_DIR/wt|review|PR"* ]]
+    [[ "$output" == *"OK $TEST_DIR/wt|review"* ]]
+    IDLE_DAYS=1 scan
+    [[ "$output" == *"FIN FW|$TEST_DIR/wt|review|idle 1 day(s), PR #40 open, nothing unpushed"* ]]
 }
 
 @test "a change that reached main under another commit is finished" {
@@ -301,5 +315,5 @@ scan() {
     git -C "$MAIN" update-ref refs/remotes/origin/main landing
     git -C "$MAIN" checkout -q main
     scan
-    [[ "$output" == *"FIN BR||picked|no PR, same changes are in main"* ]]
+    [[ "$output" == *"FIN BR||picked|no PR, its changes are merged"* ]]
 }

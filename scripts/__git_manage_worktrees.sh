@@ -4,9 +4,9 @@
 #
 # Usage:
 #   __git_manage_worktrees.sh list    show worktrees + orphan branches in sections
-#   __git_manage_worktrees.sh prune   interactively delete finished work: a gone
-#                                     upstream, a merged PR, or no own commits.
-#                                     Says why each leftover is kept.
+#   __git_manage_worktrees.sh prune   interactively delete every worktree and
+#                                     branch with nothing unpushed in it. Says
+#                                     why each leftover is kept.
 #   __git_manage_worktrees.sh sync    fast-forward pull every worktree
 #
 # Scoped to the current repo (git's own commands are scoped to cwd's gitdir).
@@ -158,11 +158,12 @@ scan_all() {
     done < <(git for-each-ref --format='%(refname:short)|%(upstream:short)|%(upstream)' refs/heads/)
 }
 
-# ---------------- finished work the remote still carries ----------------
+# ---------------- local copies that hold nothing of their own ----------------
 
-# A repo with delete_branch_on_merge off keeps every merged branch on the
-# remote, so "upstream gone" never comes true there and nothing was ever
-# pruned. The PR itself says whether the work is over.
+# Piotr, 23 Dec 2026: "anything without local unpushed changes should be
+# pruned". An open PR is no reason to stay: checking the branch out again
+# brings it back. "Upstream gone" alone missed nearly everything, because a repo
+# with delete_branch_on_merge off keeps merged branches on the remote.
 #
 # Every worktree, whatever ended it, goes through release() in the daily sweep's
 # script: it keeps uncommitted work, git-ignored secrets and live sessions. The
@@ -175,8 +176,7 @@ declare -gA pr_merged=() pr_other=() on_github=()
 default_branch=""
 
 # Read the PRs of every local branch, 50 branches a query. Any failure leaves
-# default_branch empty, and then no branch is judged: an unseen open PR must
-# never look like finished work.
+# default_branch empty, and then no branch is judged.
 load_prs() {
     pr_merged=(); pr_other=(); on_github=(); default_branch=""
     local repo queries query rows br state oid num
@@ -230,43 +230,41 @@ same_changes_in_default() {
     return 1
 }
 
-# Say whether branch $1 is over: "spent|<why>", "held|<why>" when it looks
-# finished but still holds something, or nothing when it is simply in use.
+# Say whether branch $1 can go: "spent|<why>" when deleting it loses no commit,
+# "held|<why>" when it has commits that exist only here.
 #
-# A PR that was rebased leaves the local branch on its old commits, which are
-# not in the merged head. They were pushed once, so GitHub still has them, and
-# that is the question here: would deleting the branch lose a commit?
+# A rebased PR leaves the local branch on its old commits, which no remote
+# branch has any more. They were pushed once, so GitHub itself still has them.
 judge_branch() {
-    local br="$1" tip pair alone over=""
+    local br="$1" tip pr alone
     [[ -z "$default_branch" || "$br" == "$default_branch" ]] && return 0
-    [[ "${pr_other[$br]:-}" == OPEN:* ]] && return 0
     tip=$(git rev-parse --verify --quiet "refs/heads/$br") || return 0
-    if [[ -n "${pr_merged[$br]:-}" ]]; then
-        for pair in ${pr_merged[$br]}; do
-            if [[ "$tip" == "${pair%%:*}" ]] || git merge-base --is-ancestor "$tip" "${pair%%:*}" 2>/dev/null; then
-                echo "spent|PR #${pair#*:} merged"; return 0
-            fi
-        done
-        pair="${pr_merged[$br]%% *}"
-        over="PR #${pair#*:} merged"
+    pr="no PR"
+    if [[ "${pr_other[$br]:-}" == OPEN:* ]]; then
+        pr="PR #${pr_other[$br]#*:} open"
+    elif [[ -n "${pr_merged[$br]:-}" ]]; then
+        pr="${pr_merged[$br]%% *}"; pr="PR #${pr#*:} merged"
     elif [[ -n "${pr_other[$br]:-}" ]]; then
-        over="PR #${pr_other[$br]#*:} closed"
-    elif on_some_remote "$br"; then
-        return 0
-    fi
-    # Without a PR this is a branch pushed under another name, or one whose
-    # remote copy was deleted: a branch still on a remote returned above.
-    if [[ -n "${on_github[$tip]:-}" ]]; then
-        echo "spent|${over:-no PR}, commits are on GitHub"; return 0
+        pr="PR #${pr_other[$br]#*:} closed"
     fi
     alone=$(git rev-list --count "$tip" --not --remotes) || return 0
-    if [[ -z "$over" && "$alone" == "0" ]]; then
-        echo "spent|no commits of its own"
-    elif same_changes_in_default "$tip"; then
-        echo "spent|${over:-no PR}, same changes are in $default_branch"
+    if [[ "$alone" == "0" || -n "${on_github[$tip]:-}" ]]; then
+        echo "spent|$pr, nothing unpushed"
+    elif inside_merged_pr "$br" "$tip" || same_changes_in_default "$tip"; then
+        echo "spent|$pr, its changes are merged"
     else
-        echo "held|${over:-no PR}, $alone commit(s) never pushed"
+        echo "held|$pr, $alone commit(s) never pushed"
     fi
+}
+
+# True when commit $2 is part of a merged PR of branch $1.
+inside_merged_pr() {
+    local pair
+    for pair in ${pr_merged[$1]:-}; do
+        [[ "$2" == "${pair%%:*}" ]] && return 0
+        git merge-base --is-ancestor "$2" "${pair%%:*}" 2>/dev/null && return 0
+    done
+    return 1
 }
 
 # Read worktree paths on stdin; print "path<TAB>idle days<TAB>over or -<TAB>verdict".
@@ -316,16 +314,16 @@ scan_finished() {
             judged=""
             [[ -n "$branch" ]] && judged=$(judge_branch "$branch")
             why="${judged#*|}"
-            # A new worktree has no commits of its own yet, so only a merged PR
-            # ends it at once. Anything else must have been idle first.
+            # A new worktree has nothing unpushed yet either, so unless its PR
+            # is merged it must have seen no commit or checkout for a day.
             if [[ -n "${ended[$wt]:-}" ]]; then
                 why="${ended[$wt]}"
-            elif [[ "$judged" != "spent|PR "* ]]; then
-                if [[ "$over" == "-" && ( -n "$branch" || "$idle" -lt 2 ) ]]; then
-                    [[ "$judged" == held* ]] && { held+=("$wt|$why"); claimed[$wt]=1; }
-                    continue
-                fi
-                why="idle $idle days${why:+, $why}"
+            elif [[ "$judged" == held* && "$over" == "-" ]]; then
+                [[ "$idle" -ge 1 ]] && { held+=("$wt|$why"); claimed[$wt]=1; }
+                continue
+            elif [[ "$judged" != "spent|PR #"*" merged"* ]]; then
+                [[ "$idle" -ge 1 && ( -n "$judged" || -z "$branch" ) ]] || continue
+                why="idle $idle day(s)${why:+, $why}"
             fi
             claimed[$wt]=1
             if [[ "$verdict" != "removed" ]]; then
@@ -372,7 +370,7 @@ cmd_list() {
     scan_all
     scan_finished
     echo
-    echo "=== FINISHED — prune offers these (${#finished[@]}) ==="
+    echo "=== NOTHING UNPUSHED — prune offers these (${#finished[@]}) ==="
     local kind
     for row in "${finished[@]}"; do
         IFS='|' read -r kind wt branch why <<< "$row"
@@ -380,7 +378,7 @@ cmd_list() {
     done
 
     echo
-    echo "=== KEPT — looks finished but holds something (${#held[@]}) ==="
+    echo "=== KEPT — holds something that exists only here (${#held[@]}) ==="
     print_held
 
     echo
