@@ -50,7 +50,7 @@ wait_for_shared_viewer() {
   return 1
 }
 
-@test "work margin renders focus then the vertical cockpit, with no status section" {
+@test "work margin renders the vertical cockpit and nothing else" {
   bin_dir="${BATS_TEST_TMPDIR}/bin"
   mkdir -p "$bin_dir"
   cat > "$bin_dir/tmux" <<'EOF'
@@ -63,19 +63,14 @@ EOF
 #!/usr/bin/env bash
 printf 'cockpit layout=%s width=%s\n' "$COCKPIT_LAYOUT" "$COCKPIT_VERTICAL_WIDTH"
 EOF
-  cat > "$bin_dir/focus" <<'EOF'
-#!/usr/bin/env bash
-printf 'focus %s\n' "$*"
-EOF
-  chmod +x "$bin_dir/tmux" "$bin_dir/cockpit" "$bin_dir/focus"
+  chmod +x "$bin_dir/tmux" "$bin_dir/cockpit"
 
   run env PATH="$bin_dir:$PATH" TMUX_PANE='%99' \
     TMUX_READING_MARGIN_COCKPIT_STATE_COMMAND="$bin_dir/cockpit" \
-    TMUX_READING_MARGIN_FOCUS_COMMAND="$bin_dir/focus" \
     "$WORK_SCRIPT" --render test '@7'
 
   [ "$status" -eq 0 ]
-  [ "$output" = $'focus render --width 72\n\ncockpit layout=vertical width=72' ]
+  [ "$output" = 'cockpit layout=vertical width=72' ]
 }
 
 @test "work margin passes a waiting-on-permission agent row through unchanged" {
@@ -108,9 +103,9 @@ EOF
   defs="$(sed -n '/^c_hdr=/,/^c_alert=/p' "$script")"
   run bash -c "$defs; $fn
     for s in 'waiting: permission 20m' 'waiting: dialog' input blocked stalled live working ready 'in review' done idle; do
-      printf '%s=%q\n' \"\$s\" \"\$(status_color \"\$s\" 0)\"
+      status_color \"\$s\" 0; printf '%s=%q\n' \"\$s\" \"\$STATUS_COLOR\"
     done
-    printf 'permission alert=%q\n' \"\$(status_color 'waiting: permission 20m' 1)\""
+    status_color 'waiting: permission 20m' 1; printf 'permission alert=%q\n' \"\$STATUS_COLOR\""
   [ "$status" -eq 0 ]
   [[ "$output" == *"waiting: permission 20m=$'\\E[1;38;5;208m'"* ]]
   [[ "$output" == *"waiting: dialog=$'\\E[1;38;5;208m'"* ]]
