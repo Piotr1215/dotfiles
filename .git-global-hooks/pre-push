@@ -5,14 +5,44 @@ set -eo pipefail
 # In the homelab repo Argo CD applies whatever main holds, so a force push
 # from a stale base drops the commits that landed since and reverts them live,
 # with no commit explaining it. A deliberate rewrite: git push --no-verify.
+# Also refuse to publish Piotr's words: see quotes_piotr.
 #
 # git passes the remote name in $1 and one line per ref on stdin:
 #   <local ref> <local oid> <remote ref> <remote oid>
 
 remote=${1:-remote}
+url=${2:-}
 refused=0
+quoting=""
+
+# A commit message in a public repo cannot be taken back, and agents like to
+# explain a change with Piotr's own words. A new commit that does is refused;
+# private repos may quote.
+# The repo is looked up only when a quote is found, and counts as public when
+# that fails. Where he is and when he is away cannot be matched by a pattern:
+# that stays with whoever writes the message.
+# shellcheck disable=SC1111 # the curly quotes are meant
+quotes_piotr() {
+    git log --format='%h %s %b%x00' "$@" 2>/dev/null | tr '\n' ' ' | tr '\0' '\n' |
+        grep -E "[Pp]iotr[^\"“]{0,80}[\"“][^\"”]{8,}[\"”]" | awk '{print $1}' || true
+}
+
+is_public() {
+    local slug seen
+    slug=$(sed -nE 's#^.*github\.com[:/]([^/]+/[^/]+)$#\1#p' <<<"${url%.git}")
+    [[ -n "$slug" ]] || return 1
+    seen=$(timeout 10 gh repo view "$slug" --json visibility --jq .visibility 2>/dev/null) || seen=PUBLIC
+    [[ "$seen" == PUBLIC ]]
+}
 
 while read -r _ local_oid remote_ref remote_oid; do
+    if [[ ! "$local_oid" =~ ^0+$ ]]; then
+        if [[ "$remote_oid" =~ ^0+$ ]]; then
+            quoting+=" $(quotes_piotr "$local_oid" --not --remotes="$remote" | xargs)"
+        else
+            quoting+=" $(quotes_piotr "$local_oid" "^$remote_oid" | xargs)"
+        fi
+    fi
     case "$remote_ref" in
         refs/heads/main | refs/heads/master) ;;
         *) continue ;;
@@ -31,6 +61,12 @@ while read -r _ local_oid remote_ref remote_oid; do
         refused=1
     fi
 done
+
+if [[ -n "${quoting// /}" ]] && is_public; then
+    echo "pre-push: this repo is public and these commit messages quote Piotr:${quoting}" >&2
+    echo "Say it in your own words, and leave out where he is and when he is away. The diff can stay as it is." >&2
+    exit 1
+fi
 
 if [[ "$refused" -eq 1 ]]; then
     echo "Rebase onto it instead: git pull --rebase $remote <branch>" >&2

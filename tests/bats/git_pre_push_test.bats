@@ -107,3 +107,50 @@ commit() {
 	[ "$status" -eq 0 ]
 	[ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ]
 }
+
+# A fake gh says what the repo is; the URL reaches the hook as git passes it.
+publish() { # publish <visibility or fail> <message>
+	mkdir -p "${TMP}/bin"
+	if [ "$1" = fail ]; then printf '#!/bin/sh\nexit 1\n'; else printf '#!/bin/sh\necho %s\n' "$1"; fi >"${TMP}/bin/gh"
+	chmod +x "${TMP}/bin/gh"
+	git commit -q --allow-empty -m "$2"
+	run env PATH="${TMP}/bin:$PATH" "$HOOK" origin "${3:-git@github.com:Piotr1215/thing.git}" \
+		<<<"refs/heads/main $(git rev-parse HEAD) refs/heads/main $(git rev-parse origin/main)"
+}
+
+QUOTE='fix: a thing
+
+Piotr, 24 Dec: "I do not want this
+in the open".'
+
+@test "a public repo refuses a message that quotes Piotr, across lines" {
+	publish PUBLIC "$QUOTE"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"$(git rev-parse --short HEAD)"* ]]
+	[[ "$output" == *"your own words"* ]]
+}
+
+@test "a private repo may quote him" {
+	publish PRIVATE "$QUOTE"
+	[ "$status" -eq 0 ]
+}
+
+@test "a repo that cannot be looked up counts as public" {
+	publish fail "$QUOTE"
+	[ "$status" -eq 1 ]
+}
+
+@test "his name without his words passes, and so does a short name in quotes" {
+	publish PUBLIC 'fix: piotr closes nothing now, every window is named "bash"'
+	[ "$status" -eq 0 ]
+}
+
+@test "a new branch is checked too, but only its own commits" {
+	publish PUBLIC "$QUOTE"
+	run env PATH="${TMP}/bin:$PATH" "$HOOK" origin https://github.com/Piotr1215/thing \
+		<<<"refs/heads/new $(git rev-parse HEAD) refs/heads/new 0000000000000000000000000000000000000000"
+	[ "$status" -eq 1 ]
+	run env PATH="${TMP}/bin:$PATH" "$HOOK" origin https://github.com/Piotr1215/thing \
+		<<<"refs/heads/new $(git rev-parse origin/main) refs/heads/new 0000000000000000000000000000000000000000"
+	[ "$status" -eq 0 ]
+}
