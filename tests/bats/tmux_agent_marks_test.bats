@@ -7,7 +7,7 @@ setup() {
 	private_tmux new-session -d -s marks -n work 'sleep 60'
 	private_tmux split-window -d -t marks: 'sleep 60'
 	# Only the marks are under test, so load just the lines that draw them.
-	grep -E '^(left_sep|right_sep)=|^set -g (window-status-format|pane-border-format) ' \
+	grep -E '^(left_sep|right_sep)=|^set -g (window-status(-current)?-format|pane-border-format) ' \
 		"$REPO_ROOT/.tmux.conf" >"$TMUX_SOCKET_DIR/marks.conf"
 	private_tmux source-file "$TMUX_SOCKET_DIR/marks.conf"
 	ACTIVE=$(private_tmux list-panes -t marks: -f '#{pane_active}' -F '#{pane_id}')
@@ -26,6 +26,7 @@ teardown() {
 
 set_pane() { private_tmux set-option -p -t "$1" "$2" "$3"; }
 window() { private_tmux display-message -p -t "$ACTIVE" "$(private_tmux show-options -gv window-status-format)"; }
+current() { private_tmux display-message -p -t "$ACTIVE" "$(private_tmux show-options -gv window-status-current-format)"; }
 border() { private_tmux display-message -p -t "$1" "$(private_tmux show-options -gv pane-border-format)"; }
 
 @test "no mark without a declaration" {
@@ -41,20 +42,29 @@ border() { private_tmux display-message -p -t "$1" "$(private_tmux show-options 
 	[[ "$(border "$ACTIVE")" != *✓* ]]
 }
 
-@test "the marks hide while the agent works again" {
+@test "the done mark hides while the agent works again" {
 	set_pane "$OTHER" @session_done sid
-	set_pane "$ACTIVE" @session_waits 1
 	set_pane "$OTHER" @claude_state working
+	[[ "$(window)" != *[✓?]* && "$(current)" != *[✓?]* ]]
+	[[ "$(border "$OTHER")" != *✓* ]]
+}
+
+@test "a question stays while the agent works and goes when Piotr types" {
+	set_pane "$ACTIVE" @session_waits 200
+	set_pane "$ACTIVE" @agent_human_input 100
 	set_pane "$ACTIVE" @claude_state working
-	[[ "$(window)" != *[✓?]* ]]
-	[[ "$(border "$OTHER")" != *✓* && "$(border "$ACTIVE")" != *\?* ]]
+	[[ "$(window)" == *"? work"* && "$(current)" == *"? work"* ]]
+	[[ "$(border "$ACTIVE")" == " ? "* ]]
+	set_pane "$ACTIVE" @agent_human_input 300
+	[[ "$(window)" != *\?* && "$(current)" != *\?* ]]
+	[[ "$(border "$ACTIVE")" != *\?* ]]
 }
 
 @test "waiting for Piotr wins over done in one window" {
 	set_pane "$OTHER" @session_done sid
 	set_pane "$OTHER" @claude_state idle
-	set_pane "$ACTIVE" @session_waits 1
-	set_pane "$ACTIVE" @claude_state idle
+	[[ "$(current)" == *"✓ work"* ]]
+	set_pane "$ACTIVE" @session_waits 200
 	[[ "$(window)" == *"? work"* && "$(window)" != *✓* ]]
 	[[ "$(border "$ACTIVE")" == " ? "* ]]
 }
