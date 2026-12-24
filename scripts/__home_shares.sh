@@ -3,7 +3,7 @@
 #
 # Its server has a home address, so elsewhere each look into /mnt/nas-vids (df, btop,
 # updatedb) hangs for 15 seconds and fails, and a Flatpak app started in that time does
-# not start at all: "bwrap: Can't bind mount /oldroot/mnt", LibreWolf on 23 Dec 2026.
+# not start at all: "bwrap: Can't bind mount /oldroot/mnt".
 # So the automount is off away from home. A drop-in holds it back at boot until this
 # script has seen the home LAN (fstab's noauto does not hold back an automount):
 #   /etc/systemd/system/mnt-nas\x2dvids.automount.d/home-only.conf
