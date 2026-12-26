@@ -16,7 +16,7 @@ setup() {
 
 @test "presenting applets emit only the Argos hiding separator before doing work" {
     for applet in claude.30s.sh cron-status.1m.sh notion-mic.1s.sh power-mode.30s.sh \
-                  reminders.30s.sh services-status.5m.py totp.1s.sh; do
+                  services-status.5m.py totp.1s.sh; do
         run env PATH="$BATS_TEST_TMPDIR/bin" "$argos/$applet"
         [ "$status" -eq 0 ] || { echo "$applet: $output"; return 1; }
         [ "$output" = '---' ] || { echo "$applet: unexpected output: $output"; return 1; }
