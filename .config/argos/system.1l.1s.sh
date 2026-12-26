@@ -28,17 +28,18 @@ cpu_usage=$(get_cpu_usage)
 # GPU power and VRAM. Watts, not usage: usage is the share of time the card did
 # anything, and a resting card clocks so low that drawing one window reads 50 to
 # 100%. On 26 Dec 2026 every sample above 50% drew under 30 W (desktop) or over
-# 50 W (a game), so only watts tell the two apart. The bar shows them as a
-# percentage of full power, like its neighbours, in steps of 10 to keep it calm:
-# 10 or 20% is the desktop, 100% a heavy game. hwmon.2l.10s.sh has the watts. The resource watcher holds NVML open and rewrites both
+# 50 W (a game), so only watts tell the two apart. The bar shows a
+# letter, because a moving number says nothing at a glance: L is the desktop, M
+# real work, H near the 100 W the firmware caps the card at. hwmon.2l.10s.sh has
+# the watts. The resource watcher holds NVML open and rewrites both
 # into current.json every ~2s, so reading that file costs no GPU wake-up. A
 # fresh nvidia-smi every second re-initialised the driver each time and spiked
 # the GPU on an idle desk (2026-11-09). nvidia-smi stays as the fallback for
 # when the watcher is down or its file is stale.
 watcher_state="${RESOURCE_WATCHER_STATE:-$HOME/.local/state/resource-watcher/current.json}"
-gpu_text="N/A "
+gpu_text="?"
 gpu_watts=""
-GPU_FULL_W=100 # the firmware caps the card here
+GPU_MEDIUM_W=40 GPU_HIGH_W=80
 vram_text="N/A  "
 vram_mib=""
 printf -v now '%(%s)T' -1
@@ -51,9 +52,9 @@ gpu_watts="${gpu_watts%%.*}"
 if [[ -n "$gpu_watts$vram_mib" ]]; then
     # Only use if it's actually a number (nvidia-smi may output error to stdout)
     if [[ "$gpu_watts" =~ ^[0-9]+$ ]]; then
-        gpu_percent=$(((gpu_watts * 10 + GPU_FULL_W / 2) / GPU_FULL_W * 10))
-        [ "$gpu_percent" -le 100 ] || gpu_percent=100
-        gpu_text=$(printf "%3d%%" "$gpu_percent")
+        gpu_text="L"
+        [ "$gpu_watts" -le "$GPU_MEDIUM_W" ] || gpu_text="M"
+        [ "$gpu_watts" -le "$GPU_HIGH_W" ] || gpu_text="H"
     else
         gpu_watts=""
     fi
@@ -88,15 +89,12 @@ else
     cpu_color="#44ff44"
 fi
 
-if [ -n "$gpu_watts" ]; then
-    if [ "$gpu_percent" -gt 40 ]; then
-        gpu_color="#ff9900"
-    else
-        gpu_color="#44ff44"
-    fi
-else
-    gpu_color="#666666"
-fi
+case "$gpu_text" in
+    H) gpu_color="#ff9900" ;;
+    M) gpu_color="#f1fa8c" ;;
+    L) gpu_color="#44ff44" ;;
+    *) gpu_color="#666666" ;;
+esac
 
 # VRAM: the 12 GB card spills to system RAM above ~10.5 GB and every EVE client
 # slows to PCIe speed. Slow is not an emergency, and red means one to Piotr

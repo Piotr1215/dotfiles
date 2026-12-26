@@ -38,7 +38,7 @@ calls() {
 @test "system applet reads a fresh watcher file and never runs nvidia-smi" {
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"> 10%<"* ]]
+    [[ "$output" == *">L<"* ]]
     [[ "$output" == *" 1.1G"* ]]
     [ "$(calls)" -eq 0 ]
 }
@@ -47,7 +47,7 @@ calls() {
     touch -d '-1 minute' "$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"> 80%<"* ]]
+    [[ "$output" == *">M<"* ]]
     [[ "$output" == *" 2.0G"* ]]
     [ "$(calls)" -eq 1 ]
 }
@@ -56,7 +56,7 @@ calls() {
     rm -f "$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"> 80%<"* ]]
+    [[ "$output" == *">M<"* ]]
     [ "$(calls)" -eq 1 ]
 }
 
@@ -64,7 +64,7 @@ calls() {
     echo '{"gpu":null}' >"$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"N/A"* ]]
+    [[ "$output" == *"<span color='#666666'>?</span>"* ]]
     [ "$(calls)" -eq 0 ]
 }
 
@@ -113,19 +113,19 @@ calls() {
     echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":95,"power_w":98.7}}' >"$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"<span color='#ff9900'>100%</span>"* ]]
+    [[ "$output" == *"<span color='#ff9900'>H</span>"* ]]
     [[ "$output" != *"#ff4444"* ]]
 }
 
 # A resting card reads up to 100% usage from drawing one window (26 Dec 2026).
-@test "desktop power reads low and green however busy the card says it is" {
-    for w in 5.1 14.47; do
+@test "desktop power is a green L however busy the card says it is" {
+    for w in 5.1 14.47 40.9; do
         echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":96,"power_w":'$w'}}' >"$RESOURCE_WATCHER_STATE"
         run bash "$ARGOS/system.1l.1s.sh"
         [ "$status" -eq 0 ]
-        [[ "$output" == *"<span color='#44ff44'> 10%</span>"* ]]
+        [[ "$output" == *"<span color='#44ff44'>L</span>"* ]]
     done
-    echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":96,"power_w":59.2}}' >"$RESOURCE_WATCHER_STATE"
+    echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":96,"power_w":41}}' >"$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
-    [[ "$output" == *"<span color='#ff9900'> 60%</span>"* ]]
+    [[ "$output" == *"<span color='#f1fa8c'>M</span>"* ]]
 }
