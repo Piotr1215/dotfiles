@@ -259,7 +259,8 @@ fi
 #   caller   cron vs a hand re-run. "works when I run it" is the most common
 #            false lead, and this settles it without guessing. cron means the
 #            cron daemon is an ancestor, systemd that a unit started the wrapper
-#            (project-view.service); a script or agent with no terminal is
+#            (project-view.service), at that atd did (a packet's repeat); a
+#            script or agent with no terminal is
 #            manual (until 11 Dec every run without a terminal read as cron).
 #   resolves the target after symlinks, with its mtime. A crontab line pointing
 #            at a stale duplicate of a script is invisible in the command line
@@ -271,6 +272,7 @@ cron_run_caller() {
     while [ "${pid:-0}" -gt 1 ] && [ "$n" -lt 16 ]; do
         comm=$(cat "${CRON_RUN_PROC}/${pid}/comm" 2>/dev/null) || break
         [ "$comm" = cron ] && { echo cron; return; }
+        [ "$comm" = atd ] && { echo at; return; }
         [ "$n" -eq 0 ] && [ "$comm" = systemd ] && { echo systemd; return; }
         pid=$(awk '/^PPid:/ {print $2}' "${CRON_RUN_PROC}/${pid}/status" 2>/dev/null) || break
         n=$((n + 1))
@@ -280,7 +282,8 @@ cron_run_caller() {
 if [ -t 0 ]; then caller="interactive"; else caller=$(cron_run_caller); fi
 
 # Home infrastructure rule (Piotr, 18 Nov): CRON_NEEDS on the crontab line
-# lists what the job relies on, "mount:/mnt/nas-backup" or "tcp:host:port".
+# lists what the job relies on, "mount:/mnt/nas-backup", "tcp:host:port" or
+# "home-lan". Every backup job has home-lan; a tunnel that reaches the NAS is not enough.
 # If one is not reachable the job does not start: state "skipped", exit 75,
 # never an error. 75 is not success to __cron_every.sh, so the next tick
 # retries. A run that fails while one is unreachable is recorded the same way.
@@ -294,6 +297,7 @@ needs_unmet() {
             mount:/*) { [[ ! -x "$net_place" ]] || "$net_place" has mount "${spec#mount:}"; } &&
                 timeout 10 mountpoint -q "${spec#mount:}" &&
                 timeout -k 2 10 touch "${spec#mount:}/.cron-probe" 2>/dev/null ;;
+            home-lan) "$net_place" has home-lan ;;
             tcp:*:*) h="${spec#tcp:}"; timeout 10 bash -c ': <"/dev/tcp/$1/$2"' _ "${h%:*}" "${h##*:}" 2>/dev/null ;;
             *) echo "malformed CRON_NEEDS entry: ${spec}" >&2; false ;;
         esac || { echo "${spec#*:}"; return 0; }

@@ -14,6 +14,7 @@ setup() {
   export BACKUP_SUCCESS_STAMP="${WORK}/backup-last-success"
   export BACKUP_HOLD_FILE="${WORK}/backup-hold"
   export CRON_STATE_DIR="${WORK}/state"
+  export BACKUP_NET_PLACE=/bin/true
   # The cron wrapper expands Taskwarrior recurrence first (cac3271); the real
   # task binary hung for 33 min in the test cage on 14 Dec, so it is a no-op here.
   export TASKWARRIOR_BIN=/bin/true
@@ -57,6 +58,13 @@ stamp_hours_ago() {
 
   [ "$status" -eq 0 ]
   [ "$output" = "OK: last successful backup 0h ago, task list synced 0h ago" ]
+  [ ! -e "$CALLS" ]
+}
+
+@test "away from the home LAN an old backup is no alert" {
+  echo 0 >"$BACKUP_SUCCESS_STAMP"
+  BACKUP_NET_PLACE=/bin/false PATH="${WORK}/bin:$PATH" run bash "$WATCHDOG"
+  [ "$status" -eq 0 ]
   [ ! -e "$CALLS" ]
 }
 

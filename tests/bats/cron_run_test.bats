@@ -692,6 +692,11 @@ pause_lib() {
   run "$BIN/cron" "$CRON_RUN" job -- /bin/true
   [ "$status" -eq 0 ]
   grep -q 'run start: job (pid [0-9]*, cron)' "$LOG"
+  printf '#!/bin/bash\n"$@"\n' >"$BIN/atd"
+  chmod +x "$BIN/atd"
+  run "$BIN/atd" "$CRON_RUN" job -- /bin/true
+  [ "$status" -eq 0 ]
+  grep -q 'run start: job (pid [0-9]*, at)' "$LOG"
   printf '#!/bin/bash\n"$@"\n' >"$BIN/systemd"
   chmod +x "$BIN/systemd"
   run "$BIN/systemd" "$CRON_RUN" job -- /bin/true
@@ -820,4 +825,19 @@ recurrence_stub() {
   [ "$(jq -r .state "${CRON_STATE_DIR}/taskwarrior-recurrence.json")" = error ]
   grep -q 'database is locked' <<<"$(jq -r .message "${CRON_STATE_DIR}/taskwarrior-recurrence.json")"
   [ ! -e "${CRON_STATE_DIR}/.taskwarrior-recurrence.ok" ]
+}
+
+# Piotr, 23 Dec 2026: no backups away from the home LAN, whatever Tailscale reaches.
+@test "a job that needs the home LAN is skipped away from it and runs on it" {
+  export CRON_STATE_DIR="$BATS_TEST_TMPDIR/home-lan-state"
+  printf '#!/bin/sh\n[ "$*" = "has home-lan" ] && exit "$AWAY"\n' >"$BATS_TEST_TMPDIR/net-place"
+  chmod +x "$BATS_TEST_TMPDIR/net-place"
+  export CRON_NET_PLACE="$BATS_TEST_TMPDIR/net-place" CRON_NEEDS=home-lan
+  run_it() { run bash "$BATS_TEST_DIRNAME/../../scripts/__cron_run.sh" lanjob -- touch "$BATS_TEST_TMPDIR/ran"; }
+  AWAY=1 run_it
+  [ "$status" -eq 75 ]
+  [ ! -e "$BATS_TEST_TMPDIR/ran" ]
+  AWAY=0 run_it
+  [ "$status" -eq 0 ]
+  [ -e "$BATS_TEST_TMPDIR/ran" ]
 }

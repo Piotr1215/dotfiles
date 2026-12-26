@@ -20,6 +20,11 @@ setup() {
 	# Snapshots go to the restic stub on PATH, never through real sudo to the
 	# read-all copy (backup_restic_snapshot_test.bats covers that route).
 	export BACKUP_RESTIC_READER=
+	# The script refuses to run away from home, so a test says where it is.
+	export BACKUP_TEST_LAN=on
+	# Its own videos share too: the real one is mounted at home only.
+	export BACKUP_TEST_VIDEOS_ROOT="$BATS_TEST_TMPDIR/videos-share"
+	mkdir -p "$BACKUP_TEST_VIDEOS_ROOT"
 }
 
 @test "__backup.sh runs on with no X session" {
@@ -379,6 +384,16 @@ EOF
 	[ "$(grep -c '^msmtp' "$T/calls")" -eq 1 ]
 }
 
+@test "away from the home LAN nothing is backed up and nobody is told" {
+	skip_if_encrypted "$BACKUP"
+	setup_mirror_stubs
+	PATH="$stubs:$PATH" TMPDIR="$T" BACKUP_TEST_HOME="$T/source" BACKUP_TEST_LAN=off \
+		BACKUP_HOLD_FILE="$T/no-hold" BACKUP_TEST_ROOT="$T/nas" run bash "$BACKUP"
+	[ "$status" -eq 75 ]
+	! grep -Eq '^(rsync|restic|msmtp|dunstify|notify-send)' "$T/calls"
+	[ ! -e "$HOME/.local/state/backup-last-success" ]
+}
+
 @test "a clean run exits 0 and writes the success stamp" {
 	skip_if_encrypted "$BACKUP"
 	setup_mirror_stubs
@@ -577,10 +592,6 @@ PY
 		PATH="$stubs:$PATH" TMPDIR="$T" BACKUP_TEST_HOME="$T/source" BACKUP_HOLD_FILE="$T/none" BACKUP_TEST_ROOT="$T/nas" \
 			BACKUP_TEST_VIDEOS_ROOT="$T/vids" BACKUP_TEST_X11_DIR="$T/no-x11" run bash "$BACKUP"
 	}
-	BACKUP_TEST_LAN=off videos_run
-	[[ "$output" == *"videos: off LAN, the videos share is reachable only on the LAN; skipped"* ]]
-	! grep -Fq "<$T/vids/serval-videos/>" "$T/calls"
-	: >"$T/calls"
 	BACKUP_TEST_LAN=on videos_run
 	[[ "$output" == *"videos: $T/vids is not mounted or not writable; skipped"* ]]
 	! grep -Fq "<$T/vids/serval-videos/>" "$T/calls"

@@ -44,6 +44,12 @@ stale() {
 	exit 2
 }
 
+# Off the home LAN no backup runs, so an old one is no fault.
+if ! "${BACKUP_NET_PLACE:-$HOME/.claude/scripts/__net_place.sh}" has home-lan; then
+	echo "OK: not on the home LAN, backups are suspended"
+	exit 0
+fi
+
 # A hold skips the nightly NAS mirrors without failing anything, so it pages
 # every morning it is left in place, before the next 20:00 run skips again.
 # Piotr, 8 Nov, after a hold sat unnoticed: "what if I would have forgotten".
