@@ -25,28 +25,32 @@ get_cpu_usage() {
 # Get all values
 cpu_usage=$(get_cpu_usage)
 
-# GPU usage and VRAM. The resource watcher holds NVML open and rewrites both
+# GPU power and VRAM. Watts, not usage: usage is the share of time the card did
+# anything, and a resting card clocks so low that drawing one window reads 50 to
+# 100%. On 26 Dec 2026 every sample above 50% drew under 30 W (desktop) or over
+# 50 W (a game), so only watts tell the two apart. The resource watcher holds NVML open and rewrites both
 # into current.json every ~2s, so reading that file costs no GPU wake-up. A
 # fresh nvidia-smi every second re-initialised the driver each time and spiked
 # the GPU on an idle desk (2026-11-09). nvidia-smi stays as the fallback for
 # when the watcher is down or its file is stale.
 watcher_state="${RESOURCE_WATCHER_STATE:-$HOME/.local/state/resource-watcher/current.json}"
 gpu_text="N/A "
-gpu_usage=""
+gpu_watts=""
 vram_text="N/A  "
 vram_mib=""
 printf -v now '%(%s)T' -1
 if [[ -r "$watcher_state" ]] && (( now - $(stat -c %Y "$watcher_state" 2>/dev/null || echo 0) < 10 )); then
-    IFS='|' read -r gpu_usage vram_mib < <(jq -r '"\(.gpu.utilization_percent // "")|\(if .gpu.vram_used_mib == null then "" else (.gpu.vram_used_mib | floor) end)"' "$watcher_state" 2>/dev/null)
+    IFS='|' read -r gpu_watts vram_mib < <(jq -r '"\(.gpu.power_w // "")|\(if .gpu.vram_used_mib == null then "" else (.gpu.vram_used_mib | floor) end)"' "$watcher_state" 2>/dev/null)
 elif command -v nvidia-smi &> /dev/null; then
-    IFS=', ' read -r gpu_usage vram_mib _ < <(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
+    IFS=', ' read -r gpu_watts vram_mib _ < <(nvidia-smi --query-gpu=power.draw,memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
 fi
-if [[ -n "$gpu_usage$vram_mib" ]]; then
+gpu_watts="${gpu_watts%%.*}"
+if [[ -n "$gpu_watts$vram_mib" ]]; then
     # Only use if it's actually a number (nvidia-smi may output error to stdout)
-    if [[ "$gpu_usage" =~ ^[0-9]+$ ]]; then
-        gpu_text=$(printf "%3d%%" $gpu_usage)
+    if [[ "$gpu_watts" =~ ^[0-9]+$ ]]; then
+        gpu_text=$(printf "%3dW" "$gpu_watts")
     else
-        gpu_usage=""
+        gpu_watts=""
     fi
     if [[ "$vram_mib" =~ ^[0-9]+$ ]]; then
         vram_text=$(printf "%4.1fG" "$(echo "$vram_mib / 1024" | bc -l)")
@@ -79,8 +83,8 @@ else
     cpu_color="#44ff44"
 fi
 
-if [ -n "$gpu_usage" ]; then
-    if [ "$gpu_usage" -gt 50 ]; then
+if [ -n "$gpu_watts" ]; then
+    if [ "$gpu_watts" -gt 40 ]; then
         gpu_color="#ff9900"
     else
         gpu_color="#44ff44"

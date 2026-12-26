@@ -16,7 +16,7 @@ setup() {
 #!/usr/bin/env bash
 echo called >>"$WORK/nvidia-smi.calls"
 case "\$*" in
-    *utilization.gpu,memory.used*) echo "77, 2048, 12227" ;;
+    *power.draw,memory.used*) echo "77.41, 2048" ;;
     *temperature.gpu*) echo "66" ;;
     *power.draw*) echo "33.30" ;;
 esac
@@ -38,7 +38,7 @@ calls() {
 @test "system applet reads a fresh watcher file and never runs nvidia-smi" {
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *" 12%"* ]]
+    [[ "$output" == *" 14W"* ]]
     [[ "$output" == *" 1.1G"* ]]
     [ "$(calls)" -eq 0 ]
 }
@@ -47,7 +47,7 @@ calls() {
     touch -d '-1 minute' "$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *" 77%"* ]]
+    [[ "$output" == *" 77W"* ]]
     [[ "$output" == *" 2.0G"* ]]
     [ "$(calls)" -eq 1 ]
 }
@@ -56,7 +56,7 @@ calls() {
     rm -f "$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *" 77%"* ]]
+    [[ "$output" == *" 77W"* ]]
     [ "$(calls)" -eq 1 ]
 }
 
@@ -109,10 +109,18 @@ calls() {
 
 # Busy is not an emergency: the thermal target protects the machine, and no
 # alert fires on usage, so CPU and GPU usage stop at orange (26 Nov 2026).
-@test "GPU usage at 95% is orange, not red" {
-    echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":95}}' >"$RESOURCE_WATCHER_STATE"
+@test "a GPU at full power is orange, not red" {
+    echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":95,"power_w":98.7}}' >"$RESOURCE_WATCHER_STATE"
     run bash "$ARGOS/system.1l.1s.sh"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"<span color='#ff9900'> 95%</span>"* ]]
+    [[ "$output" == *"<span color='#ff9900'> 98W</span>"* ]]
     [[ "$output" != *"#ff4444"* ]]
+}
+
+# A resting card reads up to 100% usage from drawing one window (26 Dec 2026).
+@test "a busy reading at desktop power stays green" {
+    echo '{"gpu":{"vram_used_mib":2000,"utilization_percent":96,"power_w":14.47}}' >"$RESOURCE_WATCHER_STATE"
+    run bash "$ARGOS/system.1l.1s.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"<span color='#44ff44'> 14W</span>"* ]]
 }
