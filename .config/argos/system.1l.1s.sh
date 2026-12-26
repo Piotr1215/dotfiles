@@ -28,7 +28,9 @@ cpu_usage=$(get_cpu_usage)
 # GPU power and VRAM. Watts, not usage: usage is the share of time the card did
 # anything, and a resting card clocks so low that drawing one window reads 50 to
 # 100%. On 26 Dec 2026 every sample above 50% drew under 30 W (desktop) or over
-# 50 W (a game), so only watts tell the two apart. The resource watcher holds NVML open and rewrites both
+# 50 W (a game), so only watts tell the two apart. The bar shows them as a
+# percentage of full power, like its neighbours, in steps of 10 to keep it calm:
+# 10 or 20% is the desktop, 100% a heavy game. hwmon.2l.10s.sh has the watts. The resource watcher holds NVML open and rewrites both
 # into current.json every ~2s, so reading that file costs no GPU wake-up. A
 # fresh nvidia-smi every second re-initialised the driver each time and spiked
 # the GPU on an idle desk (2026-11-09). nvidia-smi stays as the fallback for
@@ -36,6 +38,7 @@ cpu_usage=$(get_cpu_usage)
 watcher_state="${RESOURCE_WATCHER_STATE:-$HOME/.local/state/resource-watcher/current.json}"
 gpu_text="N/A "
 gpu_watts=""
+GPU_FULL_W=100 # the firmware caps the card here
 vram_text="N/A  "
 vram_mib=""
 printf -v now '%(%s)T' -1
@@ -48,7 +51,9 @@ gpu_watts="${gpu_watts%%.*}"
 if [[ -n "$gpu_watts$vram_mib" ]]; then
     # Only use if it's actually a number (nvidia-smi may output error to stdout)
     if [[ "$gpu_watts" =~ ^[0-9]+$ ]]; then
-        gpu_text=$(printf "%3dW" "$gpu_watts")
+        gpu_percent=$(((gpu_watts * 10 + GPU_FULL_W / 2) / GPU_FULL_W * 10))
+        [ "$gpu_percent" -le 100 ] || gpu_percent=100
+        gpu_text=$(printf "%3d%%" "$gpu_percent")
     else
         gpu_watts=""
     fi
@@ -84,7 +89,7 @@ else
 fi
 
 if [ -n "$gpu_watts" ]; then
-    if [ "$gpu_watts" -gt 40 ]; then
+    if [ "$gpu_percent" -gt 40 ]; then
         gpu_color="#ff9900"
     else
         gpu_color="#44ff44"
