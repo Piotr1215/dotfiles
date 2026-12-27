@@ -1,7 +1,6 @@
 // Vimium C keeps a scroll position for a mark and nothing else, so after a jump
-// the place itself has to be found again by eye. This remembers the text that
-// was selected when a mark was set and lights it up on arrival, or else the first
-// text on the screen.
+// the place itself has to be found again by eye. Remember the selected text or
+// a visible excerpt. A jump to an older mark can supply its missing excerpt.
 const api = globalThis.browser ?? chrome;
 const topFrame = window === window.top;
 const FLASH_MS = 2000;
@@ -31,7 +30,6 @@ window.addEventListener("vimiumMark", async (event) => {
     if (!("local" in event.relatedTarget.dataset)) api.runtime.sendMessage({ made: { url: location.href, x, y } });
     return remember(x, y);
   }
-  if (!topFrame) return;
   const [x, y] = place.split(",").map(Number);
   if (box !== document.scrollingElement) box.scrollTo({ left: x, top: y, behavior: "instant" });
   // Smooth scrolling is still on its way here, so wait until the page stands.
@@ -66,10 +64,14 @@ if (topFrame) {
 async function remember(x, y) {
   if (api.extension.inIncognitoContext) return;
   const text = getSelection().toString().trim();
-  const description = (text || firstText()?.toString() || "").replace(/\s+/g, " ").trim().slice(0, 100);
-  if (!description) return;
   const key = spotKey(x, y);
   const { spots = [] } = await api.storage.local.get("spots");
+  return saveSpot(spots, key, text, text || firstText()?.toString() || "");
+}
+
+async function saveSpot(spots, key, text, excerpt) {
+  const description = excerpt.replace(/\s+/g, " ").trim().slice(0, 100);
+  if (!description) return;
   const kept = spots.filter((spot) => spot.key !== key).slice(1 - REMEMBERED);
   await api.storage.local.set({ spots: [...kept, { key, text: text.slice(0, 2000), description }] });
 }
@@ -95,7 +97,9 @@ async function arrive(x, y) {
 
 async function flash(x, y) {
   const { spots = [] } = await api.storage.local.get("spots");
-  const spot = spots.find(({ key }) => key === spotKey(x, y));
+  const key = spotKey(x, y);
+  const spot = spots.find((each) => each.key === key);
+  if (!topFrame && spot) return;
   const marked = spot?.text && findText(spot.text);
   // Lists move on between visits, and then the text counts for more than the place.
   if (marked) {
@@ -103,7 +107,14 @@ async function flash(x, y) {
     if (bottom < 0 || top > innerHeight) marked.startContainer.parentElement.scrollIntoView({ block: "center" });
   }
   const range = marked || firstText();
-  if (range) light(range, Boolean(marked));
+  if (!range) return;
+  if (topFrame) light(range, Boolean(marked));
+  if (spot || api.extension.inIncognitoContext) return;
+  // Only name a mark if Vimium actually reached its saved position.
+  const box = topFrame ? scroller() : document.scrollingElement;
+  if (box && Math.abs(box.scrollLeft - x) < 2 && Math.abs(box.scrollTop - y) < 2) {
+    await saveSpot(spots, key, "", range.toString());
+  }
 }
 
 function textNodes(root) {

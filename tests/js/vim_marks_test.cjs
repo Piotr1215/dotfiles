@@ -44,16 +44,16 @@ test("the picker uses saved text for each position and labels untitled Claude ar
   ]);
 });
 
-test("setting an iframe mark saves an excerpt at that position", async () => {
+function iframeMarks() {
   const listeners = new Map();
   const storage = { spots: [] };
-  let selection = "Selected\nwords";
   const scroller = { scrollLeft: 0, scrollTop: 140 };
   const globals = {
     window: { top: {}, addEventListener: (name, handler) => listeners.set(name, handler) },
     document: { scrollingElement: scroller },
     location: { href: `${url}#fragment` },
-    getSelection: () => selection,
+    setTimeout: (callback) => callback(),
+    getSelection: () => "",
     browser: {
       extension: { inIncognitoContext: false },
       runtime: { sendMessage() {} },
@@ -62,9 +62,16 @@ test("setting an iframe mark saves an excerpt at that position", async () => {
   };
   load("landing.js", globals);
   globals.firstText = () => "Text on screen";
-  const createMark = () => listeners.get("vimiumMark")({ relatedTarget: { textContent: "", dataset: {} } });
+  const markEvent = (textContent) => listeners.get("vimiumMark")({ relatedTarget: { textContent, dataset: {} } });
+  return { globals, listeners, markEvent, scroller, storage };
+}
+
+test("setting an iframe mark saves an excerpt at that position", async () => {
+  const { globals, listeners, markEvent, scroller, storage } = iframeMarks();
+  globals.getSelection = () => "Selected\nwords";
+  const createMark = () => markEvent("");
   await createMark();
-  selection = "";
+  globals.getSelection = () => "";
   scroller.scrollTop = 300;
   await createMark();
   assert.deepEqual(Array.from(storage.spots, ({ key, text, description }) => [key, text, description]), [
@@ -72,4 +79,19 @@ test("setting an iframe mark saves an excerpt at that position", async () => {
     [`${url}|0,300`, "", "Text on screen"],
   ]);
   assert.equal(listeners.has("keydown"), false);
+});
+
+test("jumping to an older iframe mark fills the excerpt once the page reaches it", async () => {
+  const { globals, markEvent, scroller, storage } = iframeMarks();
+  await markEvent("0,300");
+  assert.equal(storage.spots.length, 0);
+
+  scroller.scrollTop = 300;
+  await markEvent("0,300");
+  assert.equal(storage.spots[0].key, `${url}|0,300`);
+  assert.equal(storage.spots[0].description, "Text on screen");
+
+  globals.firstText = () => "Changed text";
+  await markEvent("0,300");
+  assert.equal(storage.spots[0].description, "Text on screen");
 });
