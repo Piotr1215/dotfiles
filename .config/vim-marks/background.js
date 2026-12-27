@@ -48,9 +48,20 @@ async function marksFor(tab) {
   const page = tab.url.split("#")[0];
   // History on disk lags behind, so a page opened a moment ago is named by its tab.
   const titles = new Map((await api.tabs.query({})).map(({ url, title }) => [url, title]));
+  const { spots = [] } = await api.storage.local.get("spots");
+  const descriptions = new Map(spots.map(({ key, text, description }) => [key, description || text]));
   return marks
     .filter((mark) => !mark.local || mark.url === page)
-    .map((mark) => ({ ...mark, title: mark.title || titles.get(mark.url) || "" }));
+    .map((mark) => {
+      const { url, x, y } = mark;
+      const key = `${url.split("#")[0]}|${x},${y}`;
+      const artifact = /^https?:\/\/(?:[^./]+\.)?frame\.claudeusercontent\.com\/_f\//i.test(url);
+      return {
+        ...mark,
+        title: mark.title || titles.get(url) || (artifact ? "Claude artifact" : ""),
+        description: descriptions.get(key) || "",
+      };
+    });
 }
 
 async function openPin(url) {

@@ -3,13 +3,14 @@
 // was selected when a mark was set and lights it up on arrival, or else the first
 // text on the screen.
 const api = globalThis.browser ?? chrome;
+const topFrame = window === window.top;
 const FLASH_MS = 2000;
 const ARRIVE_MS = 8000;
 const REMEMBERED = 200;
 
 // The panel takes its letters here, ahead of the page: this runs before any of
 // the page's own scripts, so their shortcuts never see them.
-window.addEventListener("keydown", (event) => window.vimMarksKey?.(event), true);
+if (topFrame) window.addEventListener("keydown", (event) => window.vimMarksKey?.(event), true);
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const spotKey = (x, y) => `${location.href.split("#")[0]}|${x},${y}`;
@@ -20,7 +21,8 @@ const spotKey = (x, y) => `${location.href.split("#")[0]}|${x},${y}`;
 window.addEventListener("vimiumMark", async (event) => {
   if (!event.relatedTarget) return;
   const place = event.relatedTarget.textContent;
-  const box = scroller();
+  const box = topFrame ? scroller() : document.scrollingElement;
+  if (!box) return;
   if (!place) {
     const [x, y] = [box.scrollLeft | 0, box.scrollTop | 0];
     if (box !== document.scrollingElement) event.relatedTarget.textContent = `${x},${y}`;
@@ -29,6 +31,7 @@ window.addEventListener("vimiumMark", async (event) => {
     if (!("local" in event.relatedTarget.dataset)) api.runtime.sendMessage({ made: { url: location.href, x, y } });
     return remember(x, y);
   }
+  if (!topFrame) return;
   const [x, y] = place.split(",").map(Number);
   if (box !== document.scrollingElement) box.scrollTo({ left: x, top: y, behavior: "instant" });
   // Smooth scrolling is still on its way here, so wait until the page stands.
@@ -54,17 +57,21 @@ function scroller() {
 
 // A page that Vimium C had to reopen is left at the top, so the background
 // script sends the position here once the page has loaded.
-api.runtime.onMessage.addListener(({ land }) => {
-  if (land) arrive(...land);
-});
+if (topFrame) {
+  api.runtime.onMessage.addListener(({ land }) => {
+    if (land) arrive(...land);
+  });
+}
 
 async function remember(x, y) {
+  if (api.extension.inIncognitoContext) return;
   const text = getSelection().toString().trim();
-  if (text.length < 2 || api.extension.inIncognitoContext) return;
+  const description = (text || firstText()?.toString() || "").replace(/\s+/g, " ").trim().slice(0, 100);
+  if (!description) return;
   const key = spotKey(x, y);
   const { spots = [] } = await api.storage.local.get("spots");
   const kept = spots.filter((spot) => spot.key !== key).slice(1 - REMEMBERED);
-  await api.storage.local.set({ spots: [...kept, { key, text: text.slice(0, 2000) }] });
+  await api.storage.local.set({ spots: [...kept, { key, text: text.slice(0, 2000), description }] });
 }
 
 // Pages grow and move while they load, so hold the position until it has stayed
@@ -89,7 +96,7 @@ async function arrive(x, y) {
 async function flash(x, y) {
   const { spots = [] } = await api.storage.local.get("spots");
   const spot = spots.find(({ key }) => key === spotKey(x, y));
-  const marked = spot && findText(spot.text);
+  const marked = spot?.text && findText(spot.text);
   // Lists move on between visits, and then the text counts for more than the place.
   if (marked) {
     const { top, bottom } = marked.getBoundingClientRect();

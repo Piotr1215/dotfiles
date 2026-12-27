@@ -53,7 +53,10 @@
       row.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
       cell(row, mark.letter, "display:inline-block;width:2ch;color:#50fa7b;font-weight:bold");
       if (mark.local) cell(row, "(this page) ", "color:#ffb86c;white-space:pre");
-      if (mark.title) cell(row, mark.title + "  ", "white-space:pre");
+      const description = mark.description?.replace(/\s+/g, " ").trim() || "";
+      const excerpt = description.length > 72 ? `${description.slice(0, 72).trimEnd()}…` : description;
+      if (excerpt) cell(row, `“${excerpt}”  `, "white-space:pre");
+      if (mark.title) cell(row, mark.title + "  ", excerpt ? "color:#a7abca;white-space:pre" : "white-space:pre");
       cell(row, mark.url.replace(/^https?:\/\//, ""), "color:#6272a4");
       panel.append(row);
       rows.set(mark.letter, { mark, row });
