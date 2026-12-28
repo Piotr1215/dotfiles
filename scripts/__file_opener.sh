@@ -8,6 +8,10 @@ set -eo pipefail
 # Set PATH to include user binaries (tmux popup has minimal PATH)
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$PATH"
 
+# fzf waits 100 ms after Esc for the rest of a longer key. tmux hands a popup every key
+# in one piece, so that wait only made the picker slow to close.
+export ESCDELAY=10
+
 
 # Detect if running in tmux popup and adjust terminal settings
 if [[ -n "$TMUX" ]] && [[ "$TERM" == "tmux-256color" || "$TERM" == "screen-256color" ]]; then

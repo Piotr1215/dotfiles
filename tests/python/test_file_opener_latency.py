@@ -11,6 +11,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[2]
+CHOICES = REPO / "scripts/__file_opener_choices.sh"
 
 
 class FileOpenerLatencyTests(unittest.TestCase):
@@ -180,6 +181,30 @@ kill -KILL -- -"$producer"
         out, _ = self.run_script("__file_opener_choices.sh")
         self.assertTrue(out.endswith("/cached/file\n"), out)
         self.assertFalse((self.root / "scanning").exists())
+
+    def test_old_list_shows_before_the_scan_ends(self):
+        cache = self.root / "cache"
+        cache.write_text("/cached/file\n")
+        os.utime(cache, (1, 1))
+        with subprocess.Popen(["bash", str(CHOICES)], env=self.env | {"SCAN_DELAY": "4"},
+                              stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+            started = time.monotonic()
+            while process.stdout.readline() != "/cached/file\n":
+                self.assertLess(time.monotonic() - started, 2)
+            self.assertLess(time.monotonic() - started, 2)
+            os.killpg(process.pid, signal.SIGKILL)
+
+    def test_scan_adds_only_new_files_after_the_old_list(self):
+        cache = self.root / "cache"
+        known = str(self.home / "dev/a file.md")
+        for old, expected in ((["/cached/file"], ["/cached/file", known]),
+                              ([known, "/cached/file"], [known, "/cached/file"])):
+            with self.subTest(old=old):
+                cache.write_text("\n".join(old) + "\n")
+                os.utime(cache, (1, 1))
+                out, _ = self.run_script(CHOICES.name)
+                self.assertEqual([x for x in out.splitlines() if x.startswith("/")], expected)
+                self.assertEqual(cache.read_text(), known + "\n")
 
     def test_failed_scan_preserves_stale_cache(self):
         cache = self.root / "cache"
