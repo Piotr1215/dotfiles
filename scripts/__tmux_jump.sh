@@ -5,6 +5,13 @@
 set -eo pipefail
 
 raw="${1:-}"
+# --pane %N goes to that pane whatever runs in it: sng lists sessions that are not on the bus. A bare
+# %N stays a tagged agent's only, which the sudo gate's jumps rely on.
+untagged=''
+if [ "$raw" = --pane ]; then
+  untagged=1 raw="${2:-}"
+  [[ "$raw" =~ ^%[0-9]+$ ]] || exit 0
+fi
 token="${raw#jump:}"
 token="${token#agent://}"
 [ -n "$token" ] || exit 0
@@ -46,7 +53,7 @@ mapfile -t panes < <(tmux list-panes -a \
 matches=()
 for row in "${panes[@]}"; do
   IFS='|' read -r s wn p tag <<<"$row"
-  [ -n "$tag" ] || continue
+  [ -n "$tag" ] || [ -n "$untagged" ] || continue
   # A pane id, from the sudo gate's SU menu and Alt+n (28 Nov): still a live tagged pane.
   if [[ "$token" =~ ^%[0-9]+$ ]]; then
     [ "$p" = "$token" ] || continue

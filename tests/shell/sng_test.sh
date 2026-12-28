@@ -26,6 +26,22 @@ check() { [[ "$2" == "$3" ]] && echo "PASS: $1" || { echo "FAIL: $1"; printf 'wa
 
 check 'a name goes to the jump script' 'jump file-notes-picker' "$("$SNG" file-notes-picker)"
 check 'the list has only named agents, Gordon by his own name' $'file-notes-picker\ngordon' "$("$SNG" --list | cut -f2 | sort)"
-check 'a picked row jumps by its pane' 'jump %23' "$(PICK=file-notes on_terminal)"
+check 'a picked row jumps by its pane, tagged or not' 'jump --pane %23' "$(PICK=file-notes on_terminal)"
 check 'closing the list jumps nowhere' '' "$(PICK=nobody on_terminal)"
+# A row whose last field is "off" is a session that is not on the bus.
+cat >"$T/off" <<'EOF'
+#!/bin/sh
+case $1 in join) shift; echo "asked $*" ;; esac
+EOF
+mkdir "$T/copy"
+cp "$SNG" "$T/copy/__sng.sh"
+cp "$T/off" "$T/copy/__sng.py"
+chmod +x "$T"/copy/*
+export SNG_ROWS="$T/shown"
+printf '%%7\tada\tada shown\t!\0%%9\tstray\tstray shown\toff\0' >"$SNG_ROWS"
+"$T/copy/__sng.sh" --key tell '' >/dev/null
+check 'telling all says whom it does not reach' 'Enter:send to all but the 1 off the bus  Esc:cancel ' "$(cat "$SNG_ROWS.said")"
+"$T/copy/__sng.sh" --key join %9 %7 >/dev/null
+check 'C-x asks the rows it was pressed on' 'asked %9 %7 ' "$(cat "$SNG_ROWS.said")"
+unset SNG_ROWS
 check 'with no terminal the list opens in a popup' 'tmux display-popup' "$(setsid -w "$SNG" </dev/null)"

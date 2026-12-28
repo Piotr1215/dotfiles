@@ -13,6 +13,9 @@
 # bus message as Piotr's yes. C-s tells or asks
 # all of them at once, as sna does, or types it into the prompts of those marked with Tab.
 #
+# Sessions that are not on the agents bus stand after the agents, marked with a circle. C-x asks
+# the one under the cursor, or the marked ones, to join; a message to all does not reach them.
+#
 # A program and not a zsh function, so it also works after ! in Claude Code, which has
 # no terminal: there the list opens in a tmux popup.
 # Exit: 0 went somewhere or opened the popup, 1 nothing picked, 2 no agents.
@@ -26,7 +29,7 @@ keys='Enter:go  C-r:reply  Tab:mark  C-s:tell all, or the marked
 C-v:paste, pictures too  PgDn/PgUp:scroll answer
 C-g:next that needs you or has news
 C-l:its screen  C-o:links  C-t:type name  C-y:copy name
-Esc:back'
+C-x:ask a session to join the bus  Esc:back'
 # Nothing on this screen moves: the prompts have one width, every row and the card's header one
 # height, and all that the list has to say goes to a line of the footer that is always there.
 list_prompt='agents> '
@@ -41,6 +44,9 @@ list_width() {
     [[ -n "$all" ]] || read -r _ all < <({ stty size </dev/tty; } 2>/dev/null)
     echo $((${all:-160} * 32 / 100 - 4))
 }
+
+# How many rows are sessions that are not on the bus, which a message to all does not reach.
+off_bus() { tr '\n\0' ' \n' <"$SNG_ROWS" | awk -F'\t' '$4 == "off" { n++ } END { print n + 0 }'; }
 
 # Says $1 on the message line of the footer; "" clears it.
 say() { tr '\n' ' ' <<<"$1" >"$SNG_ROWS.said"; printf 'transform-footer(%s --footer)' "$self"; }
@@ -75,6 +81,9 @@ key() {
             local said
             if [[ "$writing" == all && -n "${text// /}" ]]; then
                 "${SNG_SNA:-$here/__sna.sh}" --human "$text" >/dev/null 2>&1 && said='sent to all agents' || said='not every group of agents got it'
+                local off
+                off=$(off_bus)
+                ((!off)) || said+=", not the $off off the bus"
             else
                 said=$("$facts" say "$pane" "$text")
                 # What did not go out stays in the line, so he need not write it again.
@@ -88,8 +97,14 @@ key() {
             if ((${FZF_SELECT_COUNT:-0})); then
                 echo "unbind(change,tab)+disable-search+clear-query+change-prompt($marked_prompt)+$(say "Enter:send to the $FZF_SELECT_COUNT marked  Esc:cancel")"
             else
-                echo "unbind(change,tab)+disable-search+clear-query+change-prompt($all_prompt)+$(say "Enter:send to every agent  Esc:cancel")"
+                local off to='every agent'
+                off=$(off_bus)
+                ((!off)) || to="all but the $off off the bus"
+                echo "unbind(change,tab)+disable-search+clear-query+change-prompt($all_prompt)+$(say "Enter:send to $to  Esc:cancel")"
             fi ;;
+        join)
+            [[ -z "$writing" ]] || return 0
+            echo "clear-multi+$(say "$("$facts" join "${@:2}")")" ;;
         # The message goes to the row under the cursor, so the footer always names it.
         focus) rm -f "$SNG_ROWS.scrolled"; [[ "$writing" != one ]] || say "Enter:send to $name  Esc:cancel" ;;
         screen)
@@ -159,6 +174,7 @@ case "${1:-}" in
             --bind "esc:transform($self --key esc)" \
             --bind "ctrl-r:transform($self --key reply {1} {2})" \
             --bind "ctrl-s:transform($self --key tell {+2})" \
+            --bind "ctrl-x:transform($self --key join {+1})" \
             --bind "ctrl-v:transform($self --key paste {1} {2})" \
             --bind "ctrl-g:transform($self --key news {q})" \
             --bind "ctrl-l:transform($self --key screen)" \
@@ -169,6 +185,7 @@ case "${1:-}" in
             --bind "focus:transform($self --key focus {1} {2})" \
             --bind 'change:transform([[ -n {q} ]] && echo first || echo track-current)' --sync --bind "start:pos($(($(next_news 0) + 0)))" \
             --bind "every(3):bg-transform($self --key tick)" <"$SNG_ROWS") || exit 1
-        # The pane id tells two agents of one name apart.
-        "$jump" "${picked%%$'\t'*}" ;;
+        # By pane, which is what a row is: it tells two agents of one name apart, and a session started
+        # by hand has no agent's tag for the jump script to know it by.
+        "$jump" --pane "${picked%%$'\t'*}" ;;
 esac

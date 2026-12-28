@@ -85,7 +85,7 @@ teardown() {
 
 jump_from() { # jump_from CURRENT-PANE TOKEN
   : > "$CMDLOG"
-  run env -u TMUX -u TMUX_PANE PATH="$BIN:$PATH" FAKE_CURRENT_PANE="$1" FAKE_CLIENT_PID="${FAKE_CLIENT_PID:-}" FAKE_WINDOW_PID="${FAKE_WINDOW_PID:-}" "$SCRIPT" "$2"
+  run env -u TMUX -u TMUX_PANE PATH="$BIN:$PATH" FAKE_CURRENT_PANE="$1" FAKE_CLIENT_PID="${FAKE_CLIENT_PID:-}" FAKE_WINDOW_PID="${FAKE_WINDOW_PID:-}" "$SCRIPT" "${@:2}"
 }
 
 switched_to() {
@@ -112,6 +112,15 @@ landed_on() { # landed_on PANE: the pane is the active pane of its session's cur
   jump_from "$PLAIN" "$WORKER_SHELL"
   [ -z "$(switched_to)" ]
   grep -q "^notify tmux-jump no live agent for $WORKER_SHELL" "$CMDLOG"
+}
+
+@test "--pane lands on an untagged pane, and takes a pane id only" {
+  # sng's rows for sessions that are not on the bus.
+  jump_from "$PLAIN" --pane "$WORKER_SHELL"
+  [ "$status" -eq 0 ]
+  landed_on "$WORKER_SHELL"
+  jump_from "$PLAIN" --pane scratch-1923
+  [ -z "$(switched_to)" ]
 }
 
 @test "the cockpit's gordon token resolves to the pane tagged triage" {

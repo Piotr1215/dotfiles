@@ -1,12 +1,17 @@
 #!/usr/bin/python3
 """Facts and actions behind sng (__sng.sh), the picker of live agents.
 
+A session that never joined the agents bus is listed too, after the agents and under the name of its
+tmux session, so that it can be asked to join. One started by hand has no agent's tag on its pane even
+after it joins: the mark its register call leaves there (__lib_bus_join.sh) gives its name.
+
   rows             pane id, name, the shown row and a ! when it needs Piotr or has news, per agent, by name;
                    rows WIDTH FILE also writes the summary to FILE, from the same look at the agents
   summary          how many agents need Piotr or work, and who holds the graphics card
   screen PANE      the pane's screen, redrawn as it changes, without its empty prompt
   card PANE        that agent in the style of the Alt+M panel: its state, Piotr's last words to it, its last to him
   say PANE TEXT    type TEXT into the agent's prompt and send it
+  join PANE...     type the request to join the bus into those of the panes whose session is not on it
 """
 import functools
 import glob
@@ -28,7 +33,7 @@ SESSIONS = os.environ.get('SNG_SESSIONS', f'{HOME}/.claude*/sessions')
 PROJECTS = os.environ.get('SNG_PROJECTS', f'{HOME}/.claude*/projects')
 IN_FRONT = '&&:#{pane_active},#{&&:#{window_active},#{session_attached}}'   # tmux: is it on his screen
 FIELDS = ('pane_id', '@agent_name', 'session_name', 'pane_pid', '@claude_state', '@claude_state_since', '@agent_wait',
-          '@session_waits', '@agent_human_input', '@agent_resumed', '@claude_goal', '@claude_goal_full', '@claude_label', '@agent_model', '@agent_resume_handle', '@agent_seen', '@agent_prs', 'pane_current_path', IN_FRONT)
+          '@session_waits', '@agent_human_input', '@agent_resumed', '@claude_goal', '@claude_goal_full', '@claude_label', '@agent_model', '@agent_resume_handle', '@agent_seen', '@agent_prs', 'pane_current_path', 'pane_tty', '@agent_bus', '@agent_bus_name', IN_FRONT)
 ANSI = re.compile(r'\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b]*\x1b\\')
 RULE = re.compile(r'^─{10,}')
 JOB = re.compile(r'/tasks/([^/]+)\.output$')   # what an agent leaves running writes here
@@ -39,6 +44,13 @@ OLLAMA = ':11434'   # agents use the graphics card through it, so its clients ar
 # per pane, loading the library that draws them costs more than the rest of a card) and where session files are.
 KEPT = os.environ.get('SNG_KEPT', f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/sng-kept")
 TICKS = os.sysconf('SC_CLK_TCK')
+# Who stays off the bus and what asks a session to join are the auto-join's own, so both come from its file.
+JOIN_LIB = os.environ.get('SNG_JOIN_LIB', f'{HOME}/.claude/scripts/__lib_bus_join.sh')
+JOIN_KEY = 'C-x'
+# Arguments that make a program answer one prompt and end, and those that make it a server.
+ONE_SHOT = {'claude': {'-p', '--print', '--input-format'}, 'codex': {'exec', 'e', 'review'},
+            'agy': {'-p', '--print', '--prompt', '--input-format'}}
+SERVERS = {'app-server', 'mcp-server', 'exec-server', 'mcp'}
 NOT_TYPED = re.compile(r'<(dm|bcast|channel|environment_context|skill|hook_prompt)\b|# AGENTS\.md')   # in Codex these come in as his messages
 # His message over the bus, as Claude Code records it and as Codex does.
 HUMAN = re.compile(r'(?:\A<channel [^>]*from_agent="human[^>]*>\s*<(?:bcast|dm)[^>]*> [\d:]+ \[[^]]*\]'
@@ -102,18 +114,74 @@ def running(pid, uptime):
     return head.partition('(')[2], max(0, int(uptime - int(rest.split()[19]) / TICKS))
 
 
-def agents(only=None):
-    """The panes that hold an agent, or just pane ONLY, each with the processes under it."""
+def join_lib(script, pid=None):
+    """What SCRIPT prints with the auto-join's file read, in the environment of process PID when one is
+    given, or None when it fails."""
+    env = None
+    if pid:
+        try:
+            with open(f'/proc/{pid}/environ', 'rb') as f:
+                env = dict(x.split(b'=', 1) for x in f.read().split(b'\0') if b'=' in x)
+        except OSError:
+            return None
+    done = subprocess.run(['/bin/bash', '-p', '-c', f'source "$1" && {script}', '_', JOIN_LIB],
+                          env=env, capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def session_of(pane):
+    """The process of a session somebody can talk to in this pane, or None: a program that answers one
+    prompt and ends (claude -p, codex exec) is none, nor is one the auto-join leaves off the bus."""
+    for pid in pane['family']:
+        args = command_line(pid)
+        program = os.path.basename(args[0])
+        if program not in ONE_SHOT or SERVERS & set(args[1:]):
+            continue
+        if ONE_SHOT[program] & set(args[1:]) or join_lib('! bus_join_exempt', pid) is None:
+            return None
+        return pid
+    return None
+
+
+def in_front(pane, pid):
+    """True when what is typed into the pane goes to this process: not when it is stopped, in the
+    background, or in a terminal of its own inside an editor."""
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            field = f.read().rpartition(')')[2].split()
+        return field[2] == field[5] and int(field[4]) == os.stat(pane['pane_tty']).st_rdev
+    except (OSError, KeyError, IndexError):
+        return False
+
+
+def alive(mark):
+    """True while the process that a pid:starttime mark names still runs."""
+    pid, _, start = mark.partition(':')
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            return bool(start) and f.read().rpartition(')')[2].split()[19] == start
+    except (OSError, IndexError):
+        return False
+
+
+def agents(only=None, untagged=True):
+    """The panes that hold an agent, or just pane ONLY, each with the processes under it. With UNTAGGED
+    also those no launcher named: sessions started by hand, on the bus or not."""
     found = []
     for line in tmux('list-panes', '-a', '-F', '\x1f'.join('#{' + f + '}' for f in FIELDS)).splitlines():
         pane = dict(zip(FIELDS, line.split('\x1f')))
-        if not pane.get('@agent_name') or only not in (None, pane['pane_id']):
+        if only not in (None, pane.get('pane_id')):
             continue
+        pane['tagged'] = bool(pane.get('@agent_name'))
+        if not pane['tagged'] and not untagged:
+            continue
+        joined = not pane['tagged'] and alive(pane.get('@agent_bus', ''))
+        pane['off_bus'] = not pane['tagged'] and not joined
         # The names __tmux_jump.sh answers to.
-        pane['name'] = pane['@agent_name']
-        if pane['name'] == 'triage':
+        pane['name'] = pane.get('@agent_name') or (joined and pane.get('@agent_bus_name')) or pane.get('session_name', '')
+        if pane['tagged'] and pane['name'] == 'triage':
             pane['name'] = 'gordon' if pane['session_name'] == 'task' else pane['session_name']
-        elif pane['name'] == 'intake':
+        elif pane['tagged'] and pane['name'] == 'intake':
             pane['name'] = 'kendra'
         found.append(pane)
     # What each pane started, and the commands an agent left running after it stopped talking.
@@ -140,7 +208,8 @@ def agents(only=None):
         # A loop that sleeps and looks again does no work: the agent waits. What such a loop looks with is gone at once.
         pane['watches'] = any(name in SLEEPERS for name, _ in at_work) and all(
             name in SLEEPERS or name in SHELLS or seconds < 3 for name, seconds in at_work)
-    return found
+        pane['session'] = None if pane['tagged'] else session_of(pane)
+    return [p for p in found if not p['off_bus'] or p['session']]
 
 
 def cpu_seconds(agent):
@@ -231,6 +300,11 @@ def settled():
     return last
 
 
+def filed(events, pane):
+    """What the agent last recorded, filed under its bus name: a session off the bus has nothing there."""
+    return {} if pane['off_bus'] else events.get(pane['name'], {})
+
+
 def note(name, spoke):
     """The agent's own latest line on the Alt+M board, unless Piotr has spoken to it since."""
     try:
@@ -306,7 +380,8 @@ def task_of(pane):
     # The goal is cut for the status bar. A program that sets a new one may leave the old whole one behind.
     goal, whole = pane['@claude_goal'].strip('" '), pane['@claude_goal_full'].strip('" ')
     goal = whole if goal.endswith('...') and whole.startswith(goal[:-3]) else goal
-    return note(pane['name'], min(spoke, pane['job'] or spoke)) or goal.replace('##', '#')
+    own = '' if pane['off_bus'] else note(pane['name'], min(spoke, pane['job'] or spoke))
+    return own or goal.replace('##', '#')
 
 
 def describe(pane, event):
@@ -339,26 +414,30 @@ def describe(pane, event):
 def unread(pane, state, since):
     """An answer Piotr has not seen: neither its pane nor its card was in front of him since.
     An agent that only answered another agent has no news for him."""
-    if state in ('working', 'needs you') or since <= number(pane['@agent_seen']):
+    if pane['off_bus'] or state in ('working', 'needs you') or since <= number(pane['@agent_seen']):
         return False
     return pane.get(IN_FRONT) != '1' and last_words(pane).get('asked by') == 'piotr'
 
 
 def rows(wide=None, facts=None):
     """One line per agent, or with WIDE a small card of that width each, ended by a NUL for fzf."""
-    panes, events, now = agents(), settled(), time.time()
+    # --list and completion have the tagged agents only: the jump script knows no other names.
+    panes, events, now = agents(untagged=bool(wide)), settled(), time.time()
     held, _ = card_holders(panes)
     width = max((len(p['name']) for p in panes), default=0)
     out, states = [], []
     for pane in panes:
-        state, since, text = describe(pane, events.get(pane['name'], {}))
+        state, since, text = describe(pane, filed(events, pane))
         states.append(state)
         name, hue, old = pane['name'], COLOUR.get(state, '0'), age(since, now)
         new = unread(pane, state, number(pane['@claude_state_since']))
-        dot = '\x1b[1;38;5;215m●\x1b[0m' if new else ' '
+        off = pane['off_bus']
+        dot = '\x1b[38;5;248m○\x1b[0m' if off else '\x1b[1;38;5;215m●\x1b[0m' if new else ' '
         text = ' '.join((text or re.sub(r'[#*`|]|\|?-{3,}', '', last_words(pane).get('said', ''))).split())
         if pane['pane_id'] in held:
             text = f"VRAM {held[pane['pane_id']] / 1024:.1f}G  {text}"
+        if off:
+            text = f'not on the bus · {text}'
         if wide:
             most = max(int(wide), 50)
             # Fixed columns: the eye runs down the names on the left and the states on the right.
@@ -369,19 +448,24 @@ def rows(wide=None, facts=None):
             shown += ''.join(f'\n  \x1b[38;5;248m{x}\x1b[0m' for x in says)
         else:
             shown = f"{name:<{width}}{dot}\x1b[{hue}m{state:<9}\x1b[0m {old:>5}  {text}"
-        out.append((name, f"{pane['pane_id']}\t{name}\t{shown}\t{'!' if new or state == 'needs you' else ''}"))
+        flag = 'off' if off else '!' if new or state == 'needs you' else ''   # C-g stops at a !
+        out.append(((off, name), f"{pane['pane_id']}\t{name}\t{shown}\t{flag}"))
     remember_cpu(panes)
     if facts:
         with open(facts, 'w') as f:
             print(totals(panes, states, *card_holders(panes)), file=f)
-    # By name, never by state: a row that moves on its own is lost to the eye.
+    # By name, never by state: a row that moves on its own is lost to the eye. Sessions off the bus come
+    # after all agents, so one that starts or ends moves no agent.
     for _, line in sorted(out):
         print(line, end='\0' if wide else '\n')
 
 
 def totals(panes, states, held, gpu):
     """The two lines of the summary."""
-    line = f"{len(panes)} live, {states.count('needs you')} need you, {states.count('working')} working"
+    on = [state for pane, state in zip(panes, states) if not pane['off_bus']]
+    line = f"{len(on)} live, {on.count('needs you')} need you, {on.count('working')} working"
+    if off := len(panes) - len(on):
+        line += f', {off} not on the bus'
     names = {p['pane_id']: p['name'] for p in panes}
     owners = ', '.join(names.get(p, p) for p in sorted(held, key=held.get, reverse=True)) or 'no agent'
     line += (f"\ngraphics card {gpu.get('utilization_percent') or 0:.0f}%, {gpu.get('vram_used_mib', 0) / 1024:.1f} of "
@@ -391,7 +475,7 @@ def totals(panes, states, held, gpu):
 
 def summary():
     panes, events = agents(), settled()
-    states = [describe(p, events.get(p['name'], {}))[0] for p in panes]
+    states = [describe(p, filed(events, p))[0] for p in panes]
     print(totals(panes, states, *card_holders(panes)))
 
 
@@ -463,7 +547,7 @@ def transcript(agent):
     file open; the pane's handle can name an earlier one."""
     if 'transcript' in agent:   # a card asks three times
         return agent['transcript']
-    sessions = {agent['@agent_resume_handle'], settled().get(agent['name'], {}).get('session')} - {'', None}
+    sessions = {agent['@agent_resume_handle'], filed(settled(), agent).get('session')} - {'', None}
     for pid in agent['family']:
         for folder in session_dirs():
             try:
@@ -680,8 +764,9 @@ def pull_requests(agent, path):
     """What the agent opened, newest first, as the Alt+M panel has it, else as its session file does."""
     refs = agent['@agent_prs'].split()[::-1]
     try:
-        with open(f"{NOTES}/{agent['name']}.txt") as f:
-            refs += re.findall(r'\| pr=(\S+#\d+)', f.read())
+        if not agent['off_bus']:
+            with open(f"{NOTES}/{agent['name']}.txt") as f:
+                refs += re.findall(r'\| pr=(\S+#\d+)', f.read())
     except OSError:
         pass
     if not refs and path:
@@ -704,7 +789,7 @@ def card(pane):
         return
     now, full = time.time(), int(os.environ.get('FZF_PREVIEW_COLUMNS', '80')) - 1
     wide = min(full, 130)   # longer lines are hard to read, so his words and the answer keep to this
-    state, since, text = describe(agent, settled().get(agent['name'], {}))
+    state, since, text = describe(agent, filed(settled(), agent))
     held, _ = card_holders([agent])
     if 'FZF_PREVIEW_COLUMNS' in os.environ:   # it is in front of him now
         tmux('set-option', '-p', '-t', pane, '@agent_seen', str(int(now)))
@@ -716,17 +801,20 @@ def card(pane):
     branch = subprocess.run(['git', '-C', place, 'branch', '--show-current'], capture_output=True, text=True, check=False).stdout.strip()
     job, command = jobs(agent, path)
     task = task_of(agent) if state in ('needs you', 'waits') else text
-    if task and task == note(agent['name'], 0):   # its own words, which nobody updates for it
+    if task and not agent['off_bus'] and task == note(agent['name'], 0):   # its own words, which nobody updates for it
         task += f" · written {age(os.path.getmtime(f"{NOTES}/{agent['name']}.txt"), now)} ago"
     # What a status promises stands in its row: needs you and waits in NEEDS, working in NOW, job runs
     # in JOB. The same rows with the same height for every agent, so each fact has its own place on the
     # screen. Only the answer, the last one, is as long as it is; fzf scrolls it.
+    needs = text if state in ('needs you', 'waits') else ''
+    if agent['off_bus']:
+        needs = f'not on the bus: {JOIN_KEY} asks it to join' + (f' · {needs}' if needs else '')
     facts = [
         ('AGENT', 1, agent['name'], '1'),
         ('RUNS ON', 1, runs_on(agent, path), '0'),
         ('TASK', 1, task, '0'),
         ('STATUS', 1, f'{state} {age(since, now)}', COLOUR.get(state, '0')),
-        ('NEEDS', 2, text if state in ('needs you', 'waits') else '', '0'),
+        ('NEEDS', 2, needs, '0'),
         ('NOW', 1, re.sub(r'^mcp__(.+?)__', r'\1: ', agent['@claude_label']) or 'thinks' if state == 'working' else '', '2'),
         ('JOB', 1, job, '32'),
         ('', 1, command, '2'),
@@ -776,6 +864,9 @@ def say(pane, text):
     # There the first key would answer the question.
     if agent['@agent_wait']:
         return f"not sent: {agent['name']} shows a permission question, Enter goes there"
+    # A launched agent's pane is its own; a session found in a pane may sit behind a shell or an editor.
+    if not agent['tagged'] and not in_front(agent, agent['session']):
+        return f"not sent: typing in that pane does not reach {agent['name']}, Enter goes there"
     prompts = [x for x in tmux('capture-pane', '-ep', '-t', pane).splitlines() if re.match(r'\s*[❯›]', ANSI.sub('', x))]
     if not prompts:
         return f"not sent: no prompt on the screen of {agent['name']}"
@@ -803,11 +894,32 @@ def say(pane, text):
     return f"sent to {agent['name']}"
 
 
+def join(*panes):
+    """Types the auto-join's request into those of PANES whose session is not on the bus."""
+    ask, found = join_lib('printf %s "$BUS_JOIN_ASK"'), {p['pane_id']: p for p in agents()}
+    asked, no = [], []
+    for pane in panes:
+        agent = found.get(pane)
+        if agent is None:
+            no.append('that session is gone')
+        elif not agent['off_bus']:
+            no.append(f"{agent['name']} is on the bus already")
+        elif (said := say(pane, ask or '')).startswith('sent to '):
+            asked.append(agent['name'])
+        else:
+            no.append(said)
+    if len(panes) == 1:
+        return f'asked {asked[0]} to join' if asked else no[0]
+    return f'asked {len(asked)} of {len(panes)} to join' + (f'; {no[0]}' if no else '')
+
+
 if __name__ == '__main__':
     command, args = (sys.argv[1] if len(sys.argv) > 1 else ''), sys.argv[2:]
     try:
         if command == 'say':
             print(say(*args))
+        elif command == 'join':
+            print(join(*args))
         elif command in ('rows', 'summary', 'screen', 'card'):
             {'rows': rows, 'summary': summary, 'screen': screen, 'card': card}[command](*args)
         else:
