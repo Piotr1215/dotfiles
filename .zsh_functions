@@ -35,6 +35,23 @@ function snd() {
     esac
 }
 
+# sna <message...>: broadcast to every live group on the agents bus, as snt does to
+# tasks. The bus has no address for all groups, so this sends one message per group.
+# The human group is left out: only Piotr's own phone and voice bridges are in it.
+function sna() {
+    (( $# )) || { print -u2 'usage: sna <message...>'; return 1 }
+    local helper="${AGENTS_PRESENCE_HELPER:-$HOME/dev/dotfiles/scripts/__agents_presence.sh}"
+    local group rc=0
+    local -a groups
+    groups=(${(f)"$("$helper" --groups)"})
+    groups=(${groups:#human})
+    (( ${#groups} )) || { print -u2 'sna: no live groups on the bus'; return 1 }
+    for group in $groups; do
+        snd -g "$group" "$@" || rc=$?
+    done
+    return $rc
+}
+
 # Need to alias this because regular ddg doesn't open firefox any more
 function ddg_function() {
     web_search duckduckgo "$@"
