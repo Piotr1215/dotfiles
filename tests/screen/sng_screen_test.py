@@ -211,13 +211,16 @@ try:
     check('a search for a session off the bus keeps the line above it',
           now.get('line', 99) < now.get('wild', 0) and 'alpha' not in now and chosen() == 'wild', (now, chosen()))
     press(CTRL_U, b'gam')
-    check('a search for an agent has no line', 'line' not in places() and chosen() == 'gamma', places())
+    now = places()
+    check('a search for an agent keeps the line below it',
+          now.get('gamma', 99) < now.get('line', 0) and 'wild' not in now and chosen() == 'gamma', (now, chosen()))
     press(CTRL_U)
     stays('the searches cleared', 'gamma')
 
     press(DOWN)
     shown = press(CTRL_X, wait=2)
     stays('C-x', 'stray')
+    check('the card says it is not', bool(re.search(r'AGENT: +stray · not on the bus, C-x asks it to join', '\n'.join(screen.display))))
     check('it was asked to join under its session name', got('stray') == ['join as stray'] and 'asked stray to join' in shown, got('stray'))
     pid = tmux('display', '-p', '-t', panes['stray'], '#{pane_pid}')
     began = Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[19]
@@ -233,6 +236,17 @@ try:
     popup()
     now = places()
     check('opened again it stands by its name', now.get('aaron', 99) < now.get('alpha', 0), now)
+
+    check('the card says the chosen one is on the bus', bool(re.search(rf'AGENT: +{chosen()} · on the bus', look(1))), chosen())
+    tmux('kill-session', '-t', 'wild')
+    shown = look(8)
+    now = places()
+    check('with none off the bus the line stays and says so',
+          now.get('gamma', 99) < now.get('line', 0) and '── not on the bus: none' in shown, now)
+    press(DOWN, DOWN, DOWN, DOWN, DOWN, DOWN)
+    check('the last agent is the last stop', chosen() == 'gamma' and places() == now, (chosen(), places()))
+    click(0, now['line'])
+    check('a click on that line leaves the cursor on an agent', chosen() == 'gamma', chosen())
 finally:
     tmux('kill-server')
     shutil.rmtree(folder, ignore_errors=True)

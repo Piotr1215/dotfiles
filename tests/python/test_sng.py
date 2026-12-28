@@ -223,7 +223,8 @@ def test_a_dot_marks_an_answer_he_has_not_seen(bus):
 def test_the_list_can_be_small_cards(bus):
     bus.agent('a', claude_state='working', claude_goal='a long story ' * 20)
     bus.agent('b', claude_state='idle')
-    cards = sorted(bus.sng('rows', '60').rstrip('\0').split('\0'))
+    *cards, line = sorted(bus.sng('rows', '60').rstrip('\0').split('\0'), key=lambda x: x.startswith('line\t'))
+    assert '── not on the bus: none ──' in line   # there with no such session too
     assert len(cards) == 2
     first = cards[0].split('\t')[2].splitlines()
     assert len(first) == 3 and first[0].split()[0] == 'a' and re.search(r'working +\S*$', first[0]) and first[2].endswith('…')
@@ -396,7 +397,8 @@ def test_a_session_off_the_bus_stands_after_the_agents_and_counts_for_none(bus):
     assert [r.split('\t')[1] for r in bus.sng('rows').splitlines()] == ['zed']   # --list and completion: agents only
     assert bus.sng('summary').splitlines()[0] == '1 live, 0 need you, 1 working, 1 not on the bus'
     card = bus.sng('card', pane)
-    assert re.search(r'AGENT: +aaa', card) and re.search(r'NEEDS: +not on the bus: C-x asks it to join', card)
+    assert re.search(r'AGENT: +aaa · not on the bus, C-x asks it to join\n', card) and re.search(r'NEEDS: +a permission question', card)
+    assert re.search(r'AGENT: +zed · on the bus\n', bus.sng('card', bus.tmux('list-panes', '-t', 's-zed', '-F', '#{pane_id}')))
     assert re.search(r'RUNS ON: +Claude', card)
 
 
@@ -424,7 +426,8 @@ def test_it_asks_a_session_to_join_and_leaves_an_agent_alone(bus):
     bus.tmux('set', '-p', '-t', pane, '@agent_bus', f'{pid}:{start}')
     bus.tmux('set', '-p', '-t', pane, '@agent_bus_name', 'joined')
     rows = bus.sng('rows', '60').split('\0')[:-1]
-    assert [r.split('\t')[1] for r in rows] == ['a', 'joined'] and '○' not in rows[1] and 'not on the bus' not in rows[1]
+    assert [r.split('\t')[1] for r in rows] == ['a', 'joined', ''] and '○' not in rows[1] and 'not on the bus' not in rows[1]
+    assert [r.split('\t')[1] for r in bus.sng('rows').splitlines()] == ['a', 'joined']   # completion: it has a name now
     assert bus.sng('summary').splitlines()[0].startswith('2 live,')
     assert bus.sng('join', pane) == 'joined is on the bus already\n'
     bus.tmux('set', '-p', '-t', pane, '@agent_bus', f'{pid}:1')   # a mark left by a process that is gone
@@ -458,6 +461,6 @@ def test_no_row_changes_its_place_while_the_list_is_open(bus):
     with open(f'/proc/{pid}/stat') as f:
         bus.tmux('set', '-p', '-t', late, '@agent_bus', f"{pid}:{f.read().rpartition(')')[2].split()[19]}")
     bus.tmux('set', '-p', '-t', late, '@agent_bus_name', 'aaron')
-    assert names() == ['mid', 'abe', 'aaron']   # joined: the end of the agents, and no line is left
+    assert names() == ['mid', 'abe', 'aaron', '']   # joined: the end of the agents, the line below it
     open_list.write_text('')   # opened again
-    assert names() == ['aaron', 'abe', 'mid']
+    assert names() == ['aaron', 'abe', 'mid', '']

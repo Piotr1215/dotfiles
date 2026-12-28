@@ -69,7 +69,8 @@ key() {
     case "$1" in
         reply) echo "unbind(change,tab)+disable-search+clear-query+change-prompt($reply_prompt)+$(say "Enter:send to $name  Esc:cancel")" ;;
         enter)
-            [[ -n "$writing" ]] || { echo clear-multi+accept; return; }
+            # A query can leave the line alone in the list, and it leads nowhere.
+            [[ -n "$writing" ]] || { [[ "$pane" == line ]] || echo clear-multi+accept; return; }
             if [[ "$writing" == marked ]]; then
                 local said no='' sent=0 to
                 for to in "${@:5}"; do

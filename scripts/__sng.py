@@ -166,19 +166,19 @@ def alive(mark):
         return False
 
 
-def agents(only=None, untagged=True):
-    """The panes that hold an agent, or just pane ONLY, each with the processes under it. With UNTAGGED
-    also those no launcher named: sessions started by hand, on the bus or not."""
+def agents(only=None, off=True):
+    """The panes that hold an agent, or just pane ONLY, each with the processes under it: those a
+    launcher named, those that joined the bus on their own and, with OFF, those not on the bus."""
     found = []
     for line in tmux('list-panes', '-a', '-F', '\x1f'.join('#{' + f + '}' for f in FIELDS)).splitlines():
         pane = dict(zip(FIELDS, line.split('\x1f')))
         if only not in (None, pane.get('pane_id')):
             continue
         pane['tagged'] = bool(pane.get('@agent_name'))
-        if not pane['tagged'] and not untagged:
-            continue
         joined = not pane['tagged'] and alive(pane.get('@agent_bus', ''))
         pane['off_bus'] = not pane['tagged'] and not joined
+        if pane['off_bus'] and not off:
+            continue
         # The names __tmux_jump.sh answers to.
         pane['name'] = pane.get('@agent_name') or (joined and pane.get('@agent_bus_name')) or pane.get('session_name', '')
         if pane['tagged'] and pane['name'] == 'triage':
@@ -434,11 +434,11 @@ def places_before():
 
 def rows(wide=None, facts=None):
     """One line per agent, or with WIDE a small card of that width each, ended by a NUL for fzf."""
-    # --list and completion have the tagged agents only: the jump script knows no other names.
-    panes, events, now = agents(untagged=bool(wide)), settled(), time.time()
+    # --list and completion give names to go to, and a session off the bus has none.
+    panes, events, now = agents(off=bool(wide)), settled(), time.time()
     held, _ = card_holders(panes)
     width = max((len(p['name']) for p in panes), default=0)
-    out, states, below, before = [], [], [], places_before() if wide else {}
+    out, states, words, before = [], [], [], places_before() if wide else {}
     for pane in panes:
         state, since, text = describe(pane, filed(events, pane))
         states.append(state)
@@ -450,7 +450,7 @@ def rows(wide=None, facts=None):
         if pane['pane_id'] in held:
             text = f"VRAM {held[pane['pane_id']] / 1024:.1f}G  {text}"
         if off:
-            text = f'not on the bus · {text}'
+            text = f'not on the bus · {text}' if text else 'not on the bus'
         if wide:
             most = max(int(wide), 50)
             # Fixed columns: the eye runs down the names on the left and the states on the right.
@@ -463,18 +463,19 @@ def rows(wide=None, facts=None):
             shown = f"{name:<{width}}{dot}\x1b[{hue}m{state:<9}\x1b[0m {old:>5}  {text}"
         flag = 'off' if off else '!' if new or state == 'needs you' else ''   # C-g stops at a !
         out.append(((off, before.get((pane['pane_id'], off), math.inf), name), f"{pane['pane_id']}\t{name}\t{shown}\t{flag}"))
-        if off:
-            below.append(' '.join(ANSI.sub('', shown).split()))
+        words.append(' '.join(ANSI.sub('', shown).split()))
     remember_cpu(panes)
     if facts:
         with open(facts, 'w') as f:
             print(totals(panes, states, *card_holders(panes)), file=f)
-    if wide and below:
+    if wide:
         most = max(int(wide), 50)
-        line = f"── not on the bus {'─' * (most - 18)}"
-        # fzf has no row that a query leaves alone. This one holds the text of the rows below it, past
-        # its right edge, so it stays while a query finds one of them and goes with the last.
-        out.append(((True, -1, ''), f"{LINE}\t\t\x1b[38;5;244m{line}\x1b[0m{' ' * most}\x1b[8m{' '.join(below)}\x1b[0m\t"))
+        # There with none below it too: a line that is missing reads as a line that is broken.
+        label = 'not on the bus' if any(p['off_bus'] for p in panes) else 'not on the bus: none'
+        line = f"── {label} {'─' * (most - len(label) - 4)}"
+        # fzf has no row that a query leaves alone. This one holds the text of every row, past its
+        # right edge, so it stays as long as a query finds any of them.
+        out.append(((True, -1, ''), f"{LINE}\t\t\x1b[38;5;244m{line}\x1b[0m{' ' * most}\x1b[8m{' '.join(words)}\x1b[0m\t"))
     # By name, never by state: a row that moves on its own is lost to the eye. Sessions off the bus come
     # after all agents, so one that starts or ends moves no agent.
     for _, line in sorted(out):
@@ -828,10 +829,9 @@ def card(pane):
     # in JOB. The same rows with the same height for every agent, so each fact has its own place on the
     # screen. Only the answer, the last one, is as long as it is; fzf scrolls it.
     needs = text if state in ('needs you', 'waits') else ''
-    if agent['off_bus']:
-        needs = f'not on the bus: {JOIN_KEY} asks it to join' + (f' · {needs}' if needs else '')
+    on_bus = f'not on the bus, {JOIN_KEY} asks it to join' if agent['off_bus'] else 'on the bus'
     facts = [
-        ('AGENT', 1, agent['name'], '1'),
+        ('AGENT', 1, f"{agent['name']}\x1b[22;38;5;248m · {on_bus}", '1'),
         ('RUNS ON', 1, runs_on(agent, path), '0'),
         ('TASK', 1, task, '0'),
         ('STATUS', 1, f'{state} {age(since, now)}', COLOUR.get(state, '0')),
