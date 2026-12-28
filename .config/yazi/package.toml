@@ -1,7 +1,8 @@
-[[plugin.deps]]
-use = "dedukun/bookmarks"
-rev = "600f87c"
-hash = "2d286d11115903311b4a7d7ab11ae4dd"
+# bookmarks.yazi is vendored in plugins/, not listed here: upstream 9ef1254 still
+# calls ya.mgr_emit, which yazi 26.9 removed, so the copy uses ya.emit instead.
+# `ya pkg` would overwrite that fix.
+[plugin]
+deps = []
 
 [flavor]
 deps = []
