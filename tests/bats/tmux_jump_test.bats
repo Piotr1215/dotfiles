@@ -11,8 +11,10 @@ setup() {
   SOCKET="tmux-jump-${BATS_TEST_NUMBER}-$$"
   CMDLOG="${BATS_TEST_TMPDIR}/tmux-commands"
   : > "$CMDLOG"
-  PLAIN=$(tmux -L "$SOCKET" -f /dev/null new-session -d -s home -x 200 -y 60 -P -F '#{pane_id}')
+  PLAIN=$(tmux -L "$SOCKET" -f /dev/null new-session -d -s home -x 200 -y 60 -P -F "#{pane_id}" cat)
   tmux -L "$SOCKET" set -g base-index 1
+  # Plain panes: a login shell killed while it starts can crash (28 Dec, a false security alarm).
+  tmux -L "$SOCKET" set -g default-command "exec cat"
 
   # task mirrors tmuxinator: todo holds the margin, two tuis and Gordon (tagged
   # triage); Kendra's window (tagged intake) is inserted after it by hand.
