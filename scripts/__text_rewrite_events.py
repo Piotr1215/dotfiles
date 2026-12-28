@@ -260,7 +260,8 @@ def codex(log):
                 error = item.get("error")
                 log.add(outcome((error.get("message") if isinstance(error, dict) else error) or item.get("aggregated_output") or back.get("content"), failed))
         elif kind == "item.completed" and item.get("type") == "error":
-            log.add(f"ERROR {item.get('message')}")
+            label = "WARNING" if item.get("severity") == "warning" else "ERROR"
+            log.add(f"{label} {item.get('message')}")
         elif kind in ("error", "turn.failed"):
             said = str(event.get("message") or (event.get("error") or {}).get("message"))
             if said != reason:

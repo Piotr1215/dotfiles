@@ -1113,9 +1113,12 @@ done_ok='{"type":"result","is_error":false,"result":"not this","structured_outpu
 }
 
 @test "a codex error it recovers from is shown and is no failure" {
-	run events codex '{"type":"error","message":"reconnecting 1/5"}' '{"type":"item.completed","item":{"type":"error","message":"a warning"}}' '{"type":"turn.completed","usage":{}}'
+	run events codex '{"type":"error","message":"reconnecting 1/5"}' \
+		'{"type":"item.completed","item":{"type":"error","message":"an older diagnostic"}}' \
+		'{"type":"item.completed","item":{"type":"error","severity":"warning","message":"an optional tool is unavailable"}}' \
+		'{"type":"turn.completed","usage":{}}'
 	[ "$status" -eq 0 ]
-	grep -q 'ERROR reconnecting 1/5' "$SPY/events.log"; grep -q 'ERROR a warning' "$SPY/events.log"
+	[ "$(lines_of)" = $'ERROR reconnecting 1/5\nERROR an older diagnostic\nWARNING an optional tool is unavailable\ndone, 0 tokens read, 0 written, 0 of them thinking' ]
 }
 
 @test "Codex preview distinguishes progress and final writing and shows one subagent start" {
