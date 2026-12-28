@@ -50,6 +50,14 @@
 
 `vidir <directory>`
 
+- Edit the names any command prints (a removed line deletes the file, :cq cancels):
+
+`fd -e md | vidir -`
+
+- Pick files with fzf, then edit their names:
+
+`fd -t f | fzf -m | vidir -`
+
 - Edit in pipeline:
 
 `<command> | vipe | <command>`
