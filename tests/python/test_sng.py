@@ -20,7 +20,7 @@ def bus(tmp_path):
     socket = tmp_path / 's'
     env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE')}
     env.update(SNG_SETTLED=str(tmp_path / 'events'), SNG_WATCHER=str(tmp_path / 'card'), SNG_NOTES=str(tmp_path),
-               SNG_PROJECTS=str(tmp_path / 'projects'), SNG_SESSIONS=str(tmp_path / 'sessions'), SNG_ONCE='1', FZF_PREVIEW_LINES='20',
+               SNG_PROJECTS=str(tmp_path / 'projects'), SNG_SESSIONS=str(tmp_path / 'sessions'), SNG_ONCE='1', SNG_OLLAMA_SEEN=str(tmp_path / 'ollama'), FZF_PREVIEW_LINES='20',
                FZF_PREVIEW_COLUMNS='100')
 
     class Bus:
@@ -51,6 +51,7 @@ def bus(tmp_path):
 
     bus = Bus()
     bus.tmp, bus.now = tmp_path, int(time.time())
+    os.mkfifo(tmp_path / 'pipe')   # tee on it stands for a job at work: it lives and is no sleep
     yield bus
     subprocess.run(['tmux', '-S', socket, 'kill-server'], check=False)
 
@@ -59,7 +60,7 @@ def at(seconds_ago):
     return (datetime.now().astimezone() - timedelta(seconds=seconds_ago)).isoformat()
 
 
-def test_agents_that_need_him_come_first_with_their_question(bus):
+def test_rows_keep_their_place_by_name_and_say_who_needs_him(bus):
     now = bus.now
     bus.agent('busy', claude_state='working', claude_state_since=now - 700, claude_goal='"Building a thing"')
     bus.agent('asks', claude_state='idle', session_waits=now - 60, agent_human_input=now - 90, claude_goal='junk')
@@ -69,16 +70,18 @@ def test_agents_that_need_him_come_first_with_their_question(bus):
                {'name': 'asks', 'kind': 'open', 'piotr': True, 'why': 'yes to both?', 'at': at(60)},
                {'name': 'answered', 'kind': 'open', 'piotr': True, 'why': 'stale', 'at': at(60)})
     rows = [' '.join(line.split('\t')[2].split()) for line in bus.sng('rows').splitlines()]
-    assert rows[0] == 'asks needs you 1m yes to both?'
-    assert rows[1] == 'dialog needs you 2h00 a permission question on its screen'
+    assert rows[0].startswith('answered') and not rows[0].endswith('!')
+    assert rows[1] == 'asks needs you 1m yes to both?'
+    assert rows[3] == 'dialog needs you 2h00 a permission question on its screen'
     assert rows[2] == 'busy working 11m Building a thing'
-    assert rows[3].startswith('answered')
-    assert bus.sng('summary').strip() == '4 live, 2 need you, 1 working'
+    assert [line.split('\t')[3] for line in bus.sng('rows').splitlines()] == ['', '!', '', '!']
+    assert bus.sng('summary').strip() == '4 live, 2 need you, 1 working\ngraphics card N/A'
 
 
 def test_the_agents_own_note_beats_the_goal_until_he_speaks_again(bus):
     (bus.tmp / 'a.txt').write_text('working | retraining, ends 21:30 | pr=x/y#1\n')
     pane = bus.agent('a', claude_state='working', claude_state_since=bus.now, agent_human_input=bus.now - 60, claude_goal='goal')
+    assert re.search(r'TASK: +retraining, ends 21:30 · written 0m ago', bus.sng('card', pane))
     assert 'retraining, ends 21:30' in bus.sng('rows') and 'pr=' not in bus.sng('rows')
     bus.tmux('set', '-p', '-t', pane, '@agent_human_input', str(bus.now + 60))
     assert bus.sng('rows').rstrip().endswith('goal')
@@ -92,7 +95,7 @@ def test_the_card_belongs_to_the_agent_whose_child_holds_it(bus):
         'utilization_percent': 93, 'vram_used_mib': 4096, 'vram_total_mib': 12288,
         'processes': [{'pid': int(child), 'vram_mib': 3072}, {'pid': 1, 'vram_mib': 900}]}}))
     assert 'graphics card 93%, 4.0 of 12 GB: trainer' in bus.sng('summary')
-    assert [line.split('\t')[1] for line in bus.sng('rows').splitlines() if 'card 3.0 GB' in line] == ['trainer']
+    assert [line.split('\t')[1] for line in bus.sng('rows').splitlines() if 'VRAM 3.0G' in line] == ['trainer']
 
 
 def test_a_reply_reaches_the_agents_own_prompt(bus):
@@ -149,7 +152,7 @@ def test_the_card_has_his_last_words_to_it_and_its_last_to_him(bus):
     card = bus.sng('card', pane)
     assert re.search(r'STATUS: +needs you', card) and re.search(r'NEEDS: +merge it\?', card)
     assert re.search(r'YOU: +and faster please', card)
-    assert re.search(r'SAID: +\d\d:\d\d +the answer', card)
+    assert re.search(r'SAID: +the answer *\n\d\d:\d\d', card)
     assert not any(x in card for x in ('long ago', 'a helper', 'a peer'))
 
 
@@ -166,7 +169,8 @@ def test_the_session_file_of_the_running_process_beats_an_old_handle(bus):
 
 
 def test_an_agent_that_left_a_job_running_is_not_idle(bus):
-    job = 'exec -a "zsh -c source /x/shell-snapshots/snapshot-zsh-1.sh" sleep 60'
+    (bus.tmp / 'tasks').mkdir()
+    job = f"exec tee /dev/null <>{bus.tmp}/pipe >{bus.tmp}/tasks/b1.output"
     bus.agent('quiet', claude_state='idle')
     pane = bus.agent('trainer', f'({job}) & sleep 61', claude_state='idle')
     assert bus.tmux('display', '-p', '-t', pane, '#{pane_pid}')
@@ -174,7 +178,169 @@ def test_an_agent_that_left_a_job_running_is_not_idle(bus):
     assert 'job runs' in rows['trainer'] and 'idle' in rows['quiet']
 
 
-def test_codex_has_no_transcript_so_its_last_block_on_screen_is_shown(bus):
-    pane = bus.agent('a', "printf '• older\\n› do it\\n• The work is\\n  done.\\n› Ask Codex to do anything\\n  status\\n'; sleep 60")
-    assert bus.shows(pane, 'status')
-    assert re.search(r'SAID: +The work is done\.\s*$', bus.sng('card', pane))
+def test_codex_holds_its_session_file_open(bus):
+    def said(role, text):
+        return json.dumps({'type': 'response_item', 'timestamp': '2026-12-28T19:41:50Z', 'payload': {'type': 'message', 'role': role, 'content': [{'type': 'text', 'text': text}]}})
+    path = bus.tmp / 'rollout-1.jsonl'
+    path.write_text('\n'.join([said('user', '<ticket>do it</ticket>'), said('assistant', 'The **work** is done.'), said('user', '<dm> [bob@serval] a peer'), said('user', '# AGENTS.md rules')]))
+    pane = bus.agent('a', f'exec 5<{path}; sleep 60 & wait')
+    card = bus.sng('card', pane)
+    assert re.search(r'YOU: +<ticket>do it', card) and re.search(r'SAID: +The work is done\.', card)
+    assert 'The work is done.' in bus.sng('rows')   # it has no goal line, so its words stand in
+
+
+def test_his_message_to_all_counts_and_shows_who_has_not_answered(bus):
+    (bus.tmp / 'projects/p').mkdir(parents=True)
+    sent = line('user', '<channel source="agents" kind="broadcast" from_agent="human">\n<bcast> 20:22:47 [human@human-cli] who is there?\n</channel>', origin={'kind': 'channel'})
+    (bus.tmp / 'projects/p/quiet.jsonl').write_text('\n'.join([line('assistant', 'earlier'), sent]))
+    (bus.tmp / 'projects/p/quick.jsonl').write_text('\n'.join([sent, line('assistant', 'me')]))
+    quiet, quick = (bus.sng('card', bus.agent(n, agent_resume_handle=n)) for n in ('quiet', 'quick'))
+    assert re.search(r'YOU: +who is there\?\n', quiet) and 'no answer yet' in quiet
+    assert re.search(r'YOU: +who is there\?\n', quick) and 'no answer yet' not in quick
+
+
+def test_a_dot_marks_an_answer_he_has_not_seen(bus):
+    (bus.tmp / 'projects/p').mkdir(parents=True)
+    ask, peer = line('user', 'why?', origin={'kind': 'human'}), line('user', '<channel>x', origin={'kind': 'channel'})
+    for name, entry in (('asked', ask), ('chat', peer), ('seen', ask)):
+        (bus.tmp / f'projects/p/{name}.jsonl').write_text('\n'.join([entry, line('assistant', 'because')]))
+    panes = {n: bus.agent(n, agent_resume_handle=n, claude_state='idle', claude_state_since=bus.now - 60) for n in ('asked', 'chat', 'seen')}
+    bus.tmux('set', '-p', '-t', panes['seen'], '@agent_seen', str(int(bus.now)))
+    marked = lambda: [x.split('\t')[1] for x in bus.sng('rows').splitlines() if '●' in x]
+    assert marked() == ['asked']
+    bus.sng('card', panes['asked'])
+    assert marked() == []
+
+
+def test_the_list_can_be_small_cards(bus):
+    bus.agent('a', claude_state='working', claude_goal='a long story ' * 20)
+    bus.agent('b', claude_state='idle')
+    cards = sorted(bus.sng('rows', '60').rstrip('\0').split('\0'))
+    assert len(cards) == 2
+    first = cards[0].split('\t')[2].splitlines()
+    assert len(first) == 3 and first[0].split()[0] == 'a' and re.search(r'working +\S*$', first[0]) and first[2].endswith('…')
+    assert all(len(x) <= 60 for x in first)
+    assert len(cards[1].split('\t')[2].splitlines()) == 3   # one height, so no row pushes another
+
+
+def test_a_long_answer_is_whole_and_its_lists_line_up(bus):
+    (bus.tmp / 'projects/p').mkdir(parents=True)
+    answer = '\n'.join(['- ' + 'word ' * 30, *(f'line {n}' for n in range(80)), 'the end'])
+    (bus.tmp / 'projects/p/s.jsonl').write_text(line('assistant', answer))
+    card = bus.sng('card', bus.agent('a', agent_resume_handle='s')).splitlines()
+    assert card[-1].endswith('the end')
+    first = next(n for n, x in enumerate(card) if '• word' in x)
+    assert card[first + 1].index('word') == card[first].index('word') or 'SAID' in card[first]
+    assert not any(x.endswith('…') for x in card)
+
+
+def test_markdown_in_the_answer_is_drawn(bus):
+    (bus.tmp / 'projects/p').mkdir(parents=True)
+    (bus.tmp / 'projects/p/s.jsonl').write_text(line('assistant', '## Result\n\n| Judge | Score |\n| --- | --- |\n| `same-v1` | **0.975** |\n\none\ntwo'))
+    card = bus.sng('card', bus.agent('a', agent_resume_handle='s'))
+    assert re.search(r'│ same-v1 +│ 0\.975 +│', card) and '┌' in card
+    assert not re.search(r'---|\*\*|`|## ', card)
+    assert re.search(r'one *\n +two', card)
+
+
+def test_a_picture_is_pasted_by_itself_so_the_prompt_can_attach_it(bus):
+    pane = bus.agent('a', PROMPT % '')
+    assert bus.shows(pane, '❯')
+    assert bus.sng('say', pane, 'see /tmp/sng-pictures/101112.png please').strip() == 'sent to a'
+    assert bus.shows(pane, 'GOT:see /tmp/sng-pictures/101112.png please')
+
+
+def test_resources_are_those_of_the_agent_and_all_it_started(bus):
+    pane = bus.agent('a', 'bash -c "while :; do :; done" & sleep 60')
+    time.sleep(0.5)
+    said = re.search(r'RESOURCES: CPU: (\d+)% +VRAM: N/A +RAM: [\d.]+G', bus.sng('card', pane))
+    assert said and 0.5 < int(said[1]) * os.cpu_count() / 100 < 1.6   # one busy core
+
+
+def test_every_card_has_the_same_rows_in_the_same_place(bus):
+    (bus.tmp / 'projects/p').mkdir(parents=True)
+    (bus.tmp / 'projects/p/s.jsonl').write_text('\n'.join([line('user', 'long ' * 300, origin={'kind': 'human'}), line('assistant', 'ok')]))
+    full = bus.agent('full', agent_resume_handle='s', session_waits=bus.now, claude_goal='why ' * 200, claude_label='Bash x')
+    cards = [bus.sng('card', p).splitlines() for p in (full, bus.agent('bare'))]
+    places = [[(n, x.split(':')[0]) for n, x in enumerate(c) if re.match('[A-Z ]+:', x)] for c in cards]
+    assert places[0] == places[1]
+    assert [name for _, name in places[0]] == ['AGENT', 'RUNS ON', 'TASK', 'STATUS', 'NEEDS', 'NOW', 'JOB', 'HELPERS', 'RESOURCES', 'FOLDER', 'LINEAR', 'PR', 'YOU', 'SAID']
+    kept = re.search(r'~(\d+)', SNG.with_suffix('.sh').read_text().split('card_window=')[1])
+    assert places[0][-1] == (int(kept[1]), 'SAID')   # the picker holds the rows above it in place
+    assert re.search(r'JOB: +N/A', '\n'.join(cards[1])) and re.search(r'YOU: +N/A', '\n'.join(cards[1]))
+
+
+def test_the_header_names_runner_helpers_issue_and_pull_request(bus):
+    (bus.tmp / 'projects/p/s/subagents').mkdir(parents=True)
+    (bus.tmp / 'projects/p/s.jsonl').write_text('\n'.join([
+        json.dumps({'type': 'pr-link', 'prNumber': 7, 'prRepository': 'o/r'}),
+        json.dumps({'type': 'assistant', 'message': {'model': 'claude-x', 'content': [{'type': 'text', 'text': 'hi'}]}})]))
+    for name, kind, old in (('a', 'Explore', 0), ('b', 'Plan', 600)):
+        (bus.tmp / f'projects/p/s/subagents/{name}.jsonl').write_text('')
+        (bus.tmp / f'projects/p/s/subagents/{name}.meta.json').write_text(json.dumps({'agentType': kind}))
+        os.utime(bus.tmp / f'projects/p/s/subagents/{name}.jsonl', (bus.now - old, bus.now - old))
+    card = bus.sng('card', bus.agent('devops-12-fix', agent_resume_handle='s', agent_model='"claude · claude-old · gh-admin"'))
+    assert re.search(r'RUNS ON: +claude · claude-x · gh-admin', card)
+    assert re.search(r'HELPERS: +1 at work: Explore', card)
+    assert re.search(r'LINEAR: +DEVOPS-12', card) and re.search(r'PR: +o/r#7', card)
+
+
+def test_a_job_left_running_is_named_as_the_agent_described_it(bus):
+    (bus.tmp / 'tasks').mkdir()
+    (bus.tmp / 'projects/p').mkdir(parents=True)
+    asked = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'call', 'name': 'Bash', 'input': {'command': 'train\n--now', 'description': 'Train the judge'}}]}}
+    began = {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'call'}]}, 'toolUseResult': {'backgroundTaskId': 'b12345678'}}
+    (bus.tmp / 'projects/p/s.jsonl').write_text('\n'.join(json.dumps(x, separators=(',', ':')) for x in (asked, began, asked)))
+    script = f'(exec tee /dev/null <>{bus.tmp}/pipe >{bus.tmp}/tasks/b12345678.output) & (exec tee /dev/null <>{bus.tmp}/pipe >{bus.tmp}/tasks/b87654321.output) & sleep 62'
+    pane = bus.agent('trainer', script, agent_resume_handle='s', claude_state='working', claude_label='Bash x')
+    card = bus.sng('card', pane)
+    assert re.search(r'JOB: +\d+m · Train the judge *\n +train --now', card)   # the other is the command it waits for
+    bus.tmux('set', '-p', '-t', pane, '@claude_state', 'idle')
+    assert re.search(r'JOB: +\d+m · .* · and 1 more', bus.sng('card', pane))
+
+
+def test_a_command_codex_left_running_is_shown_itself(bus):
+    script = "exec -a codex bash -c '/usr/bin/bash -c \"sleep 60; echo end\" & sh -c \"sleep 61; echo server\" & wait'"
+    pane = bus.agent('cx', script, claude_state='idle')
+    time.sleep(0.3)
+    assert re.search(r'JOB: +\d+m · sleep 60; echo end *\n', bus.sng('card', pane))
+
+
+def test_every_status_has_its_reason_on_the_card(bus):
+    (bus.tmp / 'tasks').mkdir()
+    task = {'claude_goal': 'the task'}
+    panes = {
+        ('needs you', 'NEEDS', 'merge it?'): bus.agent('asks', claude_state='idle', session_waits=bus.now, **task),
+        ('needs you', 'NEEDS', 'a permission'): bus.agent('dialog', claude_state='working', agent_wait=f'permission {bus.now}', **task),
+        ('waits', 'NEEDS', 'the commit of builder'): bus.agent('waiter', claude_state='idle', **task),
+        ('working', 'NOW', 'agents: agent_dm'): bus.agent('busy', claude_state='working', claude_label='mcp__agents__agent_dm', **task),
+        ('working', 'NOW', 'thinks'): bus.agent('thinker', claude_state='working', **task),
+        ('job runs', 'JOB', '0m · it left no description'): bus.agent('trainer', f'(exec tee /dev/null <>{bus.tmp}/pipe >{bus.tmp}/tasks/b1.output) & sleep 61', claude_state='idle', **task),
+    }
+    bus.settle({'name': 'asks', 'kind': 'open', 'piotr': True, 'why': 'merge it?', 'at': at(0)},
+               {'name': 'waiter', 'kind': 'open', 'why': 'the commit of builder', 'at': at(0)})
+    for (status, row, reason), pane in panes.items():
+        card = bus.sng('card', pane)
+        assert re.search(rf'STATUS: +{status}', card) and re.search(rf'{row}: +{re.escape(reason)}', card), card
+        assert re.search(r'TASK: +the task', card)
+        assert [x for x in ('NEEDS', 'NOW', 'JOB') if not re.search(rf'{x}: +N/A', card)] == [row]
+
+
+def test_a_goal_cut_for_the_status_bar_is_shown_whole(bus):
+    whole = 'Check every row of the list and say which of them is cut ' + 'far ' * 15 + 'too early'
+    pane = bus.agent('a', claude_state='idle', claude_goal='"Check every row of..."', claude_goal_full=f'"{whole}"')
+    assert re.search(rf'TASK: +{whole[:60]}', bus.sng('card', pane)) and '...' not in bus.sng('rows')
+    bus.tmux('set', '-p', '-t', pane, '@claude_goal', 'Something newer...')
+    assert re.search(r'TASK: +Something newer', bus.sng('card', pane))
+
+
+def test_a_job_that_only_sleeps_and_looks_again_is_a_wait(bus):
+    (bus.tmp / 'tasks').mkdir()
+    out = f'>{bus.tmp}/tasks/b1.output'
+    watch = bus.agent('watch', f"(exec bash -c 'until [ -e /nowhere ]; do sleep 30; done' {out}) & read x", claude_state='idle')
+    both = bus.agent('both', f"(exec bash -c 'sleep 30 & exec python3 -c \"import time; time.sleep(30)\"' {out}) & read x", claude_state='idle')
+    time.sleep(3.5)
+    assert re.search(r'STATUS: +waits', card := bus.sng('card', watch)) and re.search(r'NEEDS: +it left no description', card)
+    assert re.search(r'STATUS: +job runs', bus.sng('card', both))
+    bus.settle({'name': 'watch', 'kind': 'open', 'why': 'the graphics card', 'at': at(0)})
+    assert re.search(r'NEEDS: +the graphics card', bus.sng('card', watch))

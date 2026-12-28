@@ -11,11 +11,12 @@ printf '#!/bin/sh\necho "jump $*"\n' >"$T/jump"
 cat >"$T/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 [[ $1 == list-panes ]] || { echo "tmux $1"; exit; }
-rest=$(printf '\x1f%.0s' {1..14})   # the fields these fake panes leave empty
+rest=$(printf '\x1f%.0s' {1..16})   # the fields these fake panes leave empty
 printf '%%7\x1ftriage\x1ftask%s\n%%8\x1f\x1fplain%s\n%%23\x1ffile-notes-picker\x1fyoutube-private-main%s\n' "$rest" "$rest" "$rest"
 EOF
+# Rows of several lines, each row ended by a NUL.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\ntee %s/rows | grep "$PICK"\n' "$T" >"$T/bin/fzf"
+printf '#!/bin/sh\ntee %s/rows | grep -az "$PICK" >%s/hit && tr -d "\\000" <%s/hit\n' "$T" "$T" "$T" >"$T/bin/fzf"
 chmod +x "$T"/bin/* "$T/jump"
 export PATH="$T/bin:$PATH" SNG_JUMP="$T/jump"
 
