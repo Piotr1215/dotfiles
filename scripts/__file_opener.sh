@@ -138,6 +138,7 @@ source "$PANE_SEARCH_LIB"
 # Marker file for returning to main picker
 RETURN_MARKER="/tmp/file_opener_return_$$"
 KCTX_MARKER="/tmp/file_opener_kctx_$$"
+AGENTS_MARKER="/tmp/file_opener_agents_$$"
 SESSION_CHOICES="$HOME/dev/dotfiles/scripts/__tmux_session_choices.sh"
 PICKER_CHOICES="$HOME/dev/dotfiles/scripts/__file_opener_choices.sh"
 
@@ -178,6 +179,9 @@ MUSIC_BIND="ctrl-u:execute(~/dev/dotfiles/scripts/__play_track.sh --run)+abort"
 
 # Kubernetes context picker (Ctrl+K) - replaces this fzf view with the pane picker.
 KCTX_BIND="ctrl-k:execute-silent(touch $KCTX_MARKER)+abort"
+
+# Live agents (Ctrl+A) - sng's list, by bus name, with each agent's screen beside it.
+AGENTS_BIND="ctrl-a:execute-silent(touch $AGENTS_MARKER)+abort"
 
 
 COPY_BIND="ctrl-y:execute-silent(~/dev/dotfiles/scripts/__copy_path_with_notification.sh {})+execute-silent(touch /tmp/file_opener_copied)+abort"
@@ -220,7 +224,7 @@ while true; do
             fi' \
         --preview-window 'right:50%:wrap' \
         --header ' go    C-t:sessions C-x:home C-f:30d C-b:marks C-o:github
- open  C-g:PRs C-l:Linear C-n:mail C-s:panes C-k:kctx
+ open  C-g:PRs C-l:Linear C-n:mail C-s:panes C-a:agents C-k:kctx
  act   C-d:toggles C-e:edit C-u:music C-y:copy Tab:paste' \
         --prompt 'all> ' \
         --bind "start:reload($PICKER_CHOICES)" \
@@ -235,6 +239,7 @@ while true; do
         --bind "$EDIT_BIND" \
         --bind "$MUSIC_BIND" \
         --bind "$KCTX_BIND" \
+        --bind "$AGENTS_BIND" \
         --bind "$COPY_BIND" \
         --bind "$PASTE_BIND" \
         --bind "$SEARCH_BIND" \
@@ -250,6 +255,13 @@ while true; do
         rm -f "$KCTX_MARKER"
         ~/dev/dotfiles/scripts/__kctx_popup.sh
         exit $?
+    fi
+
+    # Agents: a pick closes the popup, Esc comes back here.
+    if [[ -f "$AGENTS_MARKER" ]]; then
+        rm -f "$AGENTS_MARKER"
+        ~/dev/dotfiles/scripts/__sng.sh && exit 0
+        continue
     fi
 
     # Copy + paste at cursor: set tmux buffer, schedule paste after popup closes

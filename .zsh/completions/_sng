@@ -1,0 +1,6 @@
+#compdef sng
+
+# Agents with a pane on this machine; sng itself makes the list.
+local -a agents
+agents=(${(f)"$(sng --list 2>/dev/null | awk -F'\t' '{ print $2 ":in " $3 }' | sort -u)"})
+(( ${#agents} )) && _describe -t agents 'agent' agents

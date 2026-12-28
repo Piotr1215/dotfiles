@@ -52,6 +52,10 @@ function sna() {
     return $rc
 }
 
+# sng itself is scripts/__sng.sh, on PATH. Its completion is named here as well as in
+# its own file, so a cached completion list cannot miss it.
+(( $+functions[compdef] )) && autoload -Uz _sng && compdef _sng sng
+
 # Need to alias this because regular ddg doesn't open firefox any more
 function ddg_function() {
     web_search duckduckgo "$@"

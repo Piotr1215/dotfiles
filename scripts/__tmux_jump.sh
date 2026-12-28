@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Resolve an Alacritty jump hint to one live agent and switch the clicked client.
+# Resolve an Alacritty jump hint (jump:<name> or agent://<name>) to one live agent and switch the clicked client.
 # Alacritty does not normally pass a client identity, so use the calling tty if
 # it is a tmux client, otherwise the most recently active client.
 set -eo pipefail
 
 raw="${1:-}"
 token="${raw#jump:}"
+token="${token#agent://}"
 [ -n "$token" ] || exit 0
 
 notice() {

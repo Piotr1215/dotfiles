@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# sng hands a name to the jump script as it is, and turns a picked row into its pane id.
+set -euo pipefail
+
+ROOT=$(dirname "$(readlink -f "$0")")/../..
+SNG="$ROOT/scripts/__sng.sh"
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+printf '#!/bin/sh\necho "jump $*"\n' >"$T/jump"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = list-panes ] || { echo "tmux $1"; exit; }\nprintf "%%%%7\\ttriage\\ttask\\n%%%%8\\t\\tplain\\n%%%%23\\tfile-notes-picker\\tyoutube-private-main\\n"\n' >"$T/bin/tmux"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\ntee %s/rows | grep "$PICK"\n' "$T" >"$T/bin/fzf"
+chmod +x "$T"/bin/* "$T/jump"
+export PATH="$T/bin:$PATH" SNG_JUMP="$T/jump"
+
+# script gives sng the terminal that a shell in a pane has.
+on_terminal() { script -qec "$SNG" /dev/null </dev/null | tr -d '\r'; }
+check() { [[ "$2" == "$3" ]] && echo "PASS: $1" || { echo "FAIL: $1"; printf 'want: %s\ngot:  %s\n' "$2" "$3"; exit 1; }; }
+
+check 'a name goes to the jump script' 'jump file-notes-picker' "$("$SNG" file-notes-picker)"
+check 'the list has only named agents, Gordon by his own name' $'file-notes-picker\ngordon' "$("$SNG" --list | cut -f2)"
+check 'a picked row jumps by its pane' 'jump %23' "$(PICK=file-notes on_terminal)"
+check 'closing the list jumps nowhere' '' "$(PICK=nobody on_terminal)"
+check 'with no terminal the list opens in a popup' 'tmux display-popup' "$(setsid -w "$SNG" </dev/null)"

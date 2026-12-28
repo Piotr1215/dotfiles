@@ -245,3 +245,22 @@ landed_on() { # landed_on PANE: the pane is the active pane of its session's cur
   FAKE_CLIENT_PID=$$ FAKE_WINDOW_PID=$PPID jump_from "$PLAIN" "$WORKER_SHELL"
   [ -z "$(grep '^xdotool' "$CMDLOG")" ]
 }
+
+@test "an agent:// link on screen lands on that agent" {
+  jump_from "$PLAIN" agent://eng-infra-config-DEVOPS-1017
+  landed_on "$WORKER"
+}
+
+@test "the terminal's hint takes an agent:// link without the text around it" {
+  run python3 - "${BATS_TEST_DIRNAME}/../../.config/alacritty/alacritty.toml" <<'PY'
+import re, sys, tomllib
+hints = tomllib.load(open(sys.argv[1], "rb"))["hints"]["enabled"]
+hint = next(h for h in hints if h["regex"].startswith("jump:"))
+assert hint["mouse"] == {"enabled": True, "mods": "Shift"}
+for text, want in {"ask agent://file-notes-picker.": "agent://file-notes-picker", "(agent://a.b_c-1), then": "agent://a.b_c-1",
+                   "`agent://gordon`": "agent://gordon", "on jump:task:todo now": "jump:task:todo"}.items():
+    assert re.search(hint["regex"], text)[0] == want, text
+assert not re.search(hint["regex"], "agent:// and useragent:x")
+PY
+  [ "$status" -eq 0 ]
+}
