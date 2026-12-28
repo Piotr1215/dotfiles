@@ -182,3 +182,15 @@ key_group = 1
 desc_group = 2
 type = "fzf"
 notation = "plus"
+
+# Piotr's own yazi keys (ra, y, M-r). Yazi's defaults are not in any config
+# file; the everyday ones are in tealdeer-pages/common/yazi.page.md, which the
+# popup shows under ctrl-g. Regex, because the toml parser prints a key list as
+# ['g', 'd'] and cannot find its line.
+[yazi]
+paths = [".config/yazi/keymap.toml"]
+skip_comment = true
+regex = 'on = \[ (.+?) \], run = .*desc = "([^"]+)"'
+key_group = 1
+desc_group = 2
+type = "yazi"
