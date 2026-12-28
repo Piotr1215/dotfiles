@@ -24,7 +24,7 @@ def bus(tmp_path):
                FZF_PREVIEW_COLUMNS='100')
 
     # The two things sng takes from the auto-join's file; test_bus_join.sh in ~/.claude holds the real one to them.
-    (tmp_path / 'join.sh').write_text('BUS_JOIN_ASK="please join"\nbus_join_exempt() { [[ -n "${REPLY_DRAFTER:-}" ]]; }\n')
+    (tmp_path / 'join.sh').write_text('bus_join_ask() { printf "please join as %s" "$1"; }\nbus_join_exempt() { [[ -n "${REPLY_DRAFTER:-}" ]]; }\n')
 
     class Bus:
         def tmux(self, *args):
@@ -57,6 +57,7 @@ def bus(tmp_path):
             (tmp_path / 'events').write_text('\n'.join(json.dumps(e) for e in events))
 
     bus = Bus()
+    bus.env = env
     bus.tmp, bus.now = tmp_path, int(time.time())
     os.mkfifo(tmp_path / 'pipe')   # tee on it stands for a job at work: it lives and is no sleep
     yield bus
@@ -388,8 +389,10 @@ def test_a_session_off_the_bus_stands_after_the_agents_and_counts_for_none(bus):
     bus.tmux('set', '-p', '-t', pane, '@agent_wait', f'x {bus.now}')   # even a question does not make it need him
     time.sleep(0.5)
     rows = bus.sng('rows', '60').split('\0')[:-1]
-    assert [r.split('\t')[1] for r in rows] == ['zed', 'aaa']
-    assert '○' in rows[1] and 'not on the bus' in rows[1] and rows[1].endswith('\toff') and '○' not in rows[0]
+    assert [r.split('\t')[0] == 'line' for r in rows] == [False, True, False]   # the line stands between the two kinds
+    assert [r.split('\t')[1] for r in rows] == ['zed', '', 'aaa']
+    assert '── not on the bus ──' in rows[1] and rows[1].endswith('\t') and 'aaa' in rows[1]   # a query for aaa finds it too
+    assert '○' in rows[2] and 'not on the bus' in rows[2] and rows[2].endswith('\toff') and '○' not in rows[0]
     assert [r.split('\t')[1] for r in bus.sng('rows').splitlines()] == ['zed']   # --list and completion: agents only
     assert bus.sng('summary').splitlines()[0] == '1 live, 0 need you, 1 working, 1 not on the bus'
     card = bus.sng('card', pane)
@@ -404,7 +407,7 @@ def test_one_shot_runs_and_reply_drafters_are_not_listed(bus):
     bus.stranger('shell', 'sleep 60')
     bus.stranger('talks', "exec -a codex bash -c 'sleep 60; :' x resume")
     time.sleep(0.5)
-    assert [r.split('\t')[1] for r in bus.sng('rows', '60').split('\0')[:-1]] == ['talks']
+    assert [r.split('\t')[1] for r in bus.sng('rows', '60').split('\0')[:-1]] == ['', 'talks']
 
 
 def test_it_asks_a_session_to_join_and_leaves_an_agent_alone(bus):
@@ -413,7 +416,7 @@ def test_it_asks_a_session_to_join_and_leaves_an_agent_alone(bus):
     assert bus.shows(pane, '❯') and bus.shows(agent, '❯')
     assert bus.sng('join', agent) == 'a is on the bus already\n'
     assert bus.sng('join', pane) == 'asked new to join\n'
-    assert bus.shows(pane, 'please join') and 'please join' not in bus.tmux('capture-pane', '-p', '-t', agent)
+    assert bus.shows(pane, 'please join as new') and 'please join' not in bus.tmux('capture-pane', '-p', '-t', agent)
     # It registers: the hook marks the pane with its process and name, and the row is an agent's.
     pid = bus.tmux('display', '-p', '-t', pane, '#{pane_pid}')
     with open(f'/proc/{pid}/stat') as f:
@@ -425,7 +428,7 @@ def test_it_asks_a_session_to_join_and_leaves_an_agent_alone(bus):
     assert bus.sng('summary').splitlines()[0].startswith('2 live,')
     assert bus.sng('join', pane) == 'joined is on the bus already\n'
     bus.tmux('set', '-p', '-t', pane, '@agent_bus', f'{pid}:1')   # a mark left by a process that is gone
-    assert 'not on the bus' in bus.sng('rows', '60').split('\0')[1]
+    assert 'not on the bus' in bus.sng('rows', '60').split('\0')[2]
 
 
 def test_nothing_is_typed_where_a_shell_is_in_front_of_the_session(bus):
@@ -434,3 +437,27 @@ def test_nothing_is_typed_where_a_shell_is_in_front_of_the_session(bus):
     time.sleep(0.5)
     assert bus.sng('join', pane) == 'not sent: typing in that pane does not reach held, Enter goes there\n'
     assert 'please join' not in bus.tmux('capture-pane', '-p', '-t', pane)
+
+
+def test_no_row_changes_its_place_while_the_list_is_open(bus):
+    bus.agent('mid', claude_state='idle')
+    late = bus.stranger('zz', 'exec -a claude sleep 60')
+    time.sleep(0.5)
+    open_list = bus.tmp / 'rows'
+    open_list.write_text(bus.sng('rows', '60'))
+    bus.env['SNG_ROWS'] = str(open_list)
+
+    def names():   # a refresh: what it gives is what the list shows next
+        shown = bus.sng('rows', '60')
+        open_list.write_text(shown)
+        return [r.split('\t')[1] for r in shown.split('\0')[:-1]]
+
+    bus.agent('abe', claude_state='idle')
+    assert names() == ['mid', 'abe', '', 'zz']   # a new agent goes last, though by name it is first
+    pid = bus.tmux('display', '-p', '-t', late, '#{pane_pid}')
+    with open(f'/proc/{pid}/stat') as f:
+        bus.tmux('set', '-p', '-t', late, '@agent_bus', f"{pid}:{f.read().rpartition(')')[2].split()[19]}")
+    bus.tmux('set', '-p', '-t', late, '@agent_bus_name', 'aaron')
+    assert names() == ['mid', 'abe', 'aaron']   # joined: the end of the agents, and no line is left
+    open_list.write_text('')   # opened again
+    assert names() == ['aaron', 'abe', 'mid']

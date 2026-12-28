@@ -13,8 +13,9 @@
 # bus message as Piotr's yes. C-s tells or asks
 # all of them at once, as sna does, or types it into the prompts of those marked with Tab.
 #
-# Sessions that are not on the agents bus stand after the agents, marked with a circle. C-x asks
-# the one under the cursor, or the marked ones, to join; a message to all does not reach them.
+# Sessions that are not on the agents bus stand after the agents, under a line the cursor steps over,
+# marked with a circle. C-x asks the one under the cursor, or the marked ones, to join; a message to
+# all does not reach them. No row changes its place while the list is open.
 #
 # A program and not a zsh function, so it also works after ! in Claude Code, which has
 # no terminal: there the list opens in a tmux popup.
@@ -106,7 +107,16 @@ key() {
             [[ -z "$writing" ]] || return 0
             echo "clear-multi+$(say "$("$facts" join "${@:2}")")" ;;
         # The message goes to the row under the cursor, so the footer always names it.
-        focus) rm -f "$SNG_ROWS.scrolled"; [[ "$writing" != one ]] || say "Enter:send to $name  Esc:cancel" ;;
+        focus)
+            # The line above the sessions off the bus is no row: the cursor goes on the way it was going.
+            if [[ "$pane" == line ]]; then
+                local last=0
+                read -r last 2>/dev/null <"$SNG_ROWS.pos" || true
+                if ((FZF_POS == 1 || FZF_POS > last && FZF_POS < FZF_MATCH_COUNT)); then echo down; else echo up; fi
+                return
+            fi
+            echo "${FZF_POS:-0}" >"$SNG_ROWS.pos"
+            rm -f "$SNG_ROWS.scrolled"; [[ "$writing" != one ]] || say "Enter:send to $name  Esc:cancel" ;;
         screen)
             if [[ "${FZF_PREVIEW_LABEL:-}" == *screen* ]]; then
                 echo "change-preview-label( agent )+change-preview-window($card_window)+change-preview:$facts card {1}"
@@ -159,7 +169,7 @@ case "${1:-}" in
     *)
         SNG_ROWS=$(mktemp)
         export SNG_ROWS
-        trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new}' EXIT
+        trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new,.pos}' EXIT
         "$facts" rows "$(list_width)" "$SNG_ROWS.facts" >"$SNG_ROWS"   # one look at the agents for both
         [[ -s "$SNG_ROWS" ]] || { echo 'sng: no agents have a pane here' >&2; exit 2; }
         if ! { : </dev/tty; } 2>/dev/null; then
@@ -167,7 +177,7 @@ case "${1:-}" in
             exit
         fi
         # shellcheck disable=SC2016
-        picked=$(SHELL=/bin/bash fzf --multi --ansi --read0 --gap --gap-line=' ' --highlight-line --delimiter=$'\t' --with-nth=3 --id-nth=1 --exact --tiebreak=begin --reverse \
+        picked=$(SHELL=/bin/bash fzf --multi --ansi --read0 --gap --gap-line=' ' --highlight-line --delimiter=$'\t' --with-nth=3 --id-nth=1 --exact --no-sort --no-hscroll --ellipsis='' --reverse \
             --prompt="$list_prompt" --footer="$(footer)" --info=inline-right --info-command='((FZF_SELECT_COUNT)) && echo "$FZF_SELECT_COUNT marked"; :' \
             --preview="$facts card {1}" --preview-window="$card_window" --preview-label=' agent ' \
             --bind "enter:transform($self --key enter {1} {2} {q} {+1})" \
@@ -175,6 +185,7 @@ case "${1:-}" in
             --bind "ctrl-r:transform($self --key reply {1} {2})" \
             --bind "ctrl-s:transform($self --key tell {+2})" \
             --bind "ctrl-x:transform($self --key join {+1})" \
+            --bind 'right-click:transform([[ {1} == line ]] || echo toggle)' \
             --bind "ctrl-v:transform($self --key paste {1} {2})" \
             --bind "ctrl-g:transform($self --key news {q})" \
             --bind "ctrl-l:transform($self --key screen)" \

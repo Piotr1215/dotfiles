@@ -24,9 +24,10 @@ import pyte
 
 SNG = Path(__file__).resolve().parents[2] / 'scripts/__sng.sh'
 AGENTS = ('alpha', 'beta', 'delta', 'gamma')
+STRAYS = ('stray', 'wild')   # sessions that are not on the bus, under the line
 LABELS = ('AGENT', 'RUNS ON', 'TASK', 'STATUS', 'NEEDS', 'NOW', 'JOB', 'HELPERS', 'RESOURCES', 'FOLDER', 'LINEAR', 'PR', 'YOU', 'SAID')
 FOOTER = ('Enter:go', 'Esc:back', 'graphics card')
-CTRL_G, TAB, ENTER, CTRL_L, CTRL_R, CTRL_S, CTRL_U, CTRL_Y, ESC = (bytes([n]) for n in (7, 9, 13, 12, 18, 19, 21, 25, 27))
+CTRL_G, TAB, ENTER, CTRL_L, CTRL_R, CTRL_S, CTRL_U, CTRL_X, CTRL_Y, ESC = (bytes([n]) for n in (7, 9, 13, 12, 18, 19, 21, 24, 25, 27))
 UP, DOWN, PAGE_UP, PAGE_DOWN = b'\x1b[A', b'\x1b[B', b'\x1b[5~', b'\x1b[6~'
 
 folder = Path(tempfile.mkdtemp(prefix='sng-screen-'))
@@ -63,7 +64,8 @@ def check(what, fine, more=''):
 def places():
     found = {}
     for y, line in enumerate(screen.display):
-        found.update({n: y for n in AGENTS if re.search(rf'^ *│.{{1,5}}{n} {{6,}}', line)})
+        found.update({n: y for n in (*AGENTS, *STRAYS, 'aaron') if re.search(rf'^ *│.{{1,5}}{n} {{6,}}', line)})
+        found.update({'line': y} if '── not on the bus' in line[:80] else {})
         found.update({n: y for n in LABELS if re.search(rf'│ *{n}:', line)})
         found.update({n: y for n in FOOTER if n in line[:80]})
     return found
@@ -85,7 +87,7 @@ def stays(what, agent, scrolled=False):
     now = places()
     if scrolled:   # the label goes with the answer it stands beside
         now.setdefault('SAID', start['SAID'])
-    check(f'nothing moved: {what}', now == start and len(now) == len(AGENTS + LABELS + FOOTER),
+    check(f'nothing moved: {what}', now == start and len(now) == len(AGENTS + STRAYS + ('line',) + LABELS + FOOTER),
           {n: (start.get(n), now.get(n)) for n in {**start, **now} if start.get(n) != now.get(n)})
     check(f'still on {agent}: {what}', chosen() == agent, chosen())
 
@@ -96,13 +98,24 @@ answer = '\n'.join(f'- point {n}' for n in range(90))
 (folder / 'p/x/long.jsonl').write_text(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': answer}]}}))
 (folder / 'sna').write_text(f'#!/bin/sh\nprintf "%s|" "$@" >{folder}/told\n')
 (folder / 'sna').chmod(0o755)
+(folder / 'join.sh').write_text('bus_join_exempt() { false; }\nbus_join_ask() { printf "join as %s" "$1"; }\n')
+
+
+def click(button, y, x=20):
+    """A mouse button pressed and let go on line y of the screen, counted from 0."""
+    return press(f'\x1b[<{button};{x};{y + 1}M'.encode(), f'\x1b[<{button};{x};{y + 1}m'.encode(), wait=0.8)
+
+
+def popup():
+    subprocess.Popen(['tmux', '-S', socket, 'display-popup', '-E', '-h', '95%', '-w', '95%', '-c', client, str(SNG)])
+    look(3)
 
 child, terminal = pty.fork()
 if child == 0:
     for name in ('TMUX', 'TMUX_PANE', 'CLAUDECODE', 'DISPLAY'):
         os.environ.pop(name, None)
     os.environ.update(TERM='xterm-256color', TMPDIR=str(folder), SNG_SNA=str(folder / 'sna'), SNG_PROJECTS=str(folder / 'p'),
-                      SNG_SESSIONS=str(folder / 'none'), SNG_KEPT=str(folder / 'kept'))
+                      SNG_SESSIONS=str(folder / 'none'), SNG_KEPT=str(folder / 'kept'), SNG_JOIN_LIB=str(folder / 'join.sh'))
     os.execvp('tmux', ['tmux', '-S', socket, '-f', '/dev/null', 'new-session', '-s', 'home', 'cat'])
 
 try:
@@ -113,11 +126,16 @@ try:
     for agent in AGENTS:
         option(agent, 'agent_name', agent)
     option('alpha', 'agent_resume_handle', 'long')
+    for name in STRAYS:   # a program that calls itself claude and reads what is typed
+        panes[name] = tmux('new-session', '-d', '-s', name, '-P', '-F', '#{pane_id}', 'bash', '-c',
+                           'exec -a claude bash -c \'while :; do printf "❯ "; read -r x; echo GOT:$x; done\'')
+    tmux('set', '-g', 'mouse', 'on')
     client = tmux('list-clients', '-F', '#{client_tty}')
-    subprocess.Popen(['tmux', '-S', socket, 'display-popup', '-E', '-h', '95%', '-w', '95%', '-c', client, str(SNG)])
-    look(3)
+    popup()
     start = places()
     stays('the start', 'alpha')
+    check('the line stands between the agents and the sessions off the bus',
+          start.get('gamma', 99) < start.get('line', 0) < start.get('stray', 0) < start.get('wild', 0), start)
 
     press(DOWN)
     stays('one down', 'beta')
@@ -165,6 +183,56 @@ try:
     check('he stays where he read', 'point 0' not in '\n'.join(before) and before == [line[80:] for line in screen.display[21:-3]])
     press(PAGE_UP)
     stays('PgUp', 'alpha')
+
+    press(DOWN, DOWN, DOWN)
+    stays('down to the last agent', 'gamma')
+    press(DOWN)
+    stays('down, over the line', 'stray')
+    press(UP)
+    stays('up, over the line', 'gamma')
+    shown = press(TAB)
+    stays('Tab on the last agent', 'stray')
+    check('one row is marked', '1 marked' in shown)
+    shown = press(UP, TAB)
+    check('and the mark is off', not re.search(r'\d+ marked', shown) and chosen() == 'stray', chosen())
+    shown = click(0, start['beta'])
+    check('a click on a row goes there, so clicks do arrive', chosen() == 'beta', chosen())
+    check('a right click on a row marks it', '1 marked' in click(2, start['beta']))
+    check('and again takes the mark off', not re.search(r'\d+ marked', click(2, start['beta'])))
+    press(DOWN, DOWN)
+    for what, button in (('a click', 0), ('a right click', 2)):
+        shown = click(button, start['line'])
+        check(f'{what} on the line: the cursor does not stay there and nothing is marked',
+              chosen() in ('gamma', 'stray') and not re.search(r'\d+ marked', shown), chosen())
+        stays(f'{what} on the line', chosen())
+
+    press(b'wild')
+    now = places()
+    check('a search for a session off the bus keeps the line above it',
+          now.get('line', 99) < now.get('wild', 0) and 'alpha' not in now and chosen() == 'wild', (now, chosen()))
+    press(CTRL_U, b'gam')
+    check('a search for an agent has no line', 'line' not in places() and chosen() == 'gamma', places())
+    press(CTRL_U)
+    stays('the searches cleared', 'gamma')
+
+    press(DOWN)
+    shown = press(CTRL_X, wait=2)
+    stays('C-x', 'stray')
+    check('it was asked to join under its session name', got('stray') == ['join as stray'] and 'asked stray to join' in shown, got('stray'))
+    pid = tmux('display', '-p', '-t', panes['stray'], '#{pane_pid}')
+    began = Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[19]
+    option('stray', 'agent_bus_name', 'aaron')   # as the register call of the session would
+    option('stray', 'agent_bus', f'{pid}:{began}')
+    look(8)
+    now = places()
+    check('joined: the last of the agents, not where its name would put it',
+          now.get('gamma', 99) < now.get('aaron', 0) < now.get('line', 0) < now.get('wild', 0), now)
+    check('no other row moved', all(now.get(n) == start[n] for n in (*AGENTS, 'wild')), now)
+    check('the cursor went with it', chosen() == 'aaron', chosen())
+    press(ESC, wait=2)
+    popup()
+    now = places()
+    check('opened again it stands by its name', now.get('aaron', 99) < now.get('alpha', 0), now)
 finally:
     tmux('kill-server')
     shutil.rmtree(folder, ignore_errors=True)

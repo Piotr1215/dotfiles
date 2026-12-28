@@ -16,6 +16,7 @@ after it joins: the mark its register call leaves there (__lib_bus_join.sh) give
 import functools
 import glob
 import json
+import math
 import mmap
 import os
 import re
@@ -51,6 +52,7 @@ JOIN_KEY = 'C-x'
 ONE_SHOT = {'claude': {'-p', '--print', '--input-format'}, 'codex': {'exec', 'e', 'review'},
             'agy': {'-p', '--print', '--prompt', '--input-format'}}
 SERVERS = {'app-server', 'mcp-server', 'exec-server', 'mcp'}
+LINE = 'line'   # in place of a pane id: the line in the list above the sessions off the bus
 NOT_TYPED = re.compile(r'<(dm|bcast|channel|environment_context|skill|hook_prompt)\b|# AGENTS\.md')   # in Codex these come in as his messages
 # His message over the bus, as Claude Code records it and as Codex does.
 HUMAN = re.compile(r'(?:\A<channel [^>]*from_agent="human[^>]*>\s*<(?:bcast|dm)[^>]*> [\d:]+ \[[^]]*\]'
@@ -114,9 +116,9 @@ def running(pid, uptime):
     return head.partition('(')[2], max(0, int(uptime - int(rest.split()[19]) / TICKS))
 
 
-def join_lib(script, pid=None):
-    """What SCRIPT prints with the auto-join's file read, in the environment of process PID when one is
-    given, or None when it fails."""
+def join_lib(script, pid=None, *args):
+    """What SCRIPT prints with the auto-join's file read, its ARGS from $2 on, in the environment of
+    process PID when one is given, or None when it fails."""
     env = None
     if pid:
         try:
@@ -124,7 +126,7 @@ def join_lib(script, pid=None):
                 env = dict(x.split(b'=', 1) for x in f.read().split(b'\0') if b'=' in x)
         except OSError:
             return None
-    done = subprocess.run(['/bin/bash', '-p', '-c', f'source "$1" && {script}', '_', JOIN_LIB],
+    done = subprocess.run(['/bin/bash', '-p', '-c', f'source "$1" && {script}', '_', JOIN_LIB, *args],
                           env=env, capture_output=True, text=True, check=False)
     return done.stdout if done.returncode == 0 else None
 
@@ -419,13 +421,24 @@ def unread(pane, state, since):
     return pane.get(IN_FRONT) != '1' and last_words(pane).get('asked by') == 'piotr'
 
 
+def places_before():
+    """Where each row stood in the list that is open, so that none jumps while he looks: a session that
+    just joined goes to the end of the agents, and by its name only when the list is opened again."""
+    try:
+        with open(os.environ['SNG_ROWS']) as f:
+            items = f.read().split('\0')
+    except (KeyError, OSError):
+        return {}
+    return {(x[0], x[-1] == 'off'): n for n, x in enumerate(item.split('\t') for item in items if item)}
+
+
 def rows(wide=None, facts=None):
     """One line per agent, or with WIDE a small card of that width each, ended by a NUL for fzf."""
     # --list and completion have the tagged agents only: the jump script knows no other names.
     panes, events, now = agents(untagged=bool(wide)), settled(), time.time()
     held, _ = card_holders(panes)
     width = max((len(p['name']) for p in panes), default=0)
-    out, states = [], []
+    out, states, below, before = [], [], [], places_before() if wide else {}
     for pane in panes:
         state, since, text = describe(pane, filed(events, pane))
         states.append(state)
@@ -449,11 +462,19 @@ def rows(wide=None, facts=None):
         else:
             shown = f"{name:<{width}}{dot}\x1b[{hue}m{state:<9}\x1b[0m {old:>5}  {text}"
         flag = 'off' if off else '!' if new or state == 'needs you' else ''   # C-g stops at a !
-        out.append(((off, name), f"{pane['pane_id']}\t{name}\t{shown}\t{flag}"))
+        out.append(((off, before.get((pane['pane_id'], off), math.inf), name), f"{pane['pane_id']}\t{name}\t{shown}\t{flag}"))
+        if off:
+            below.append(' '.join(ANSI.sub('', shown).split()))
     remember_cpu(panes)
     if facts:
         with open(facts, 'w') as f:
             print(totals(panes, states, *card_holders(panes)), file=f)
+    if wide and below:
+        most = max(int(wide), 50)
+        line = f"── not on the bus {'─' * (most - 18)}"
+        # fzf has no row that a query leaves alone. This one holds the text of the rows below it, past
+        # its right edge, so it stays while a query finds one of them and goes with the last.
+        out.append(((True, -1, ''), f"{LINE}\t\t\x1b[38;5;244m{line}\x1b[0m{' ' * most}\x1b[8m{' '.join(below)}\x1b[0m\t"))
     # By name, never by state: a row that moves on its own is lost to the eye. Sessions off the bus come
     # after all agents, so one that starts or ends moves no agent.
     for _, line in sorted(out):
@@ -896,7 +917,7 @@ def say(pane, text):
 
 def join(*panes):
     """Types the auto-join's request into those of PANES whose session is not on the bus."""
-    ask, found = join_lib('printf %s "$BUS_JOIN_ASK"'), {p['pane_id']: p for p in agents()}
+    found = {p['pane_id']: p for p in agents()}
     asked, no = [], []
     for pane in panes:
         agent = found.get(pane)
@@ -904,7 +925,7 @@ def join(*panes):
             no.append('that session is gone')
         elif not agent['off_bus']:
             no.append(f"{agent['name']} is on the bus already")
-        elif (said := say(pane, ask or '')).startswith('sent to '):
+        elif (said := say(pane, join_lib('bus_join_ask "$2"', None, agent['session_name']) or '')).startswith('sent to '):
             asked.append(agent['name'])
         else:
             no.append(said)
