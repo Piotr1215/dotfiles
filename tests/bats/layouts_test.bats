@@ -136,6 +136,26 @@ pick_next() {
   [[ "$output" == *'next_alacritty_window'* ]]
 }
 
+# next window, active window, its state -> what one press of ctrl+alt+a does
+press_max() {
+  bash -c '
+    d=$(mktemp -d); trap "rm -rf $d" EXIT; mkdir "$d/scripts"
+    printf "#!/bin/sh\necho list \$1\n" > "$d/scripts/__sng.sh"; chmod +x "$d/scripts/__sng.sh"
+    { sed -n "/^is_maximized()/,/^}/p; /^max_alacritty()/,/^}/p" "$1"; } > "$d/scripts/max.sh"; source "$d/scripts/max.sh"
+    next=$2 active=$3 props=$4
+    next_alacritty_window() { echo "$next"; }; xdotool() { echo "$active"; }; xprop() { echo "$props"; }
+    tile_max() { echo "max $1"; }
+    unset LAYOUT_ALACRITTY_WINDOW; max_alacritty' _ "$LAYOUTS" "$@"
+}
+
+@test "max alacritty opens the agent list only when there is nothing left to maximize" {
+  local full='_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_MAXIMIZED_VERT'
+  [ "$(press_max 5 5 "$full")" = "list --popup" ]
+  [ "$(press_max 5 5 '_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_VERT')" = "max 5" ]   # tiled to a half
+  [ "$(press_max 7 5 "$full")" = "max 7" ]   # a second terminal still comes next
+  [ "$(press_max 5 9 "$full")" = "max 5" ]   # pressed from the browser
+}
+
 @test "no active window falls back to the lowest xid" {
   run pick "96468997 62914565" ""
   [ "$output" = "62914565" ]
@@ -331,7 +351,8 @@ STUB
 #!/bin/sh
 case "$*" in
 -d) echo '0 * DG: 4000x1200 VP: 0,0 WA: 0,40 4000x1160' ;;
-*) echo '0x000000de 0 google-chrome.Google-chrome host Chrome' ;;
+# The browser he uses follows the live ufp switch, so the test passes at home and at work.
+*) [ -f /tmp/timeoff_mode ] && b=librewolf.LibreWolf || b=google-chrome.Google-chrome; echo "0x000000de 0 $b host Browser" ;;
 esac
 STUB
   printf '#!/bin/sh\necho "LEFT connected primary 2000x1200+0+0"\necho "RIGHT connected 2000x1200+2000+0"\n' >"$dir/bin/xrandr"

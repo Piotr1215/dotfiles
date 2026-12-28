@@ -206,6 +206,12 @@ next_alacritty_window() {
 }
 #}}}
 
+is_maximized() {
+	local state
+	state=$(xprop -id "$1" _NET_WM_STATE 2>/dev/null)
+	[[ "$state" == *_FULLSCREEN* || ( "$state" == *MAXIMIZED_HORZ* && "$state" == *MAXIMIZED_VERT* ) ]]
+}
+
 max_alacritty() {
 	local window
 	if [[ -n "${LAYOUT_ALACRITTY_WINDOW:-}" ]]; then
@@ -213,6 +219,12 @@ max_alacritty() {
 		[[ "$window" == "$LAYOUT_ALACRITTY_WINDOW" ]] || return 1
 	else
 		window=$(next_alacritty_window)
+		# The only terminal, focused and maximized: there is nothing to lay out, so the
+		# key opens the list of live agents over it.
+		if [[ -n "$window" && "$window" == "$(xdotool getactivewindow 2>/dev/null)" ]] && is_maximized "$window"; then
+			"$(dirname "${BASH_SOURCE[0]}")/__sng.sh" --popup
+			return 0
+		fi
 	fi
 	if [ -n "$window" ]; then
 		tile_max "$window"
