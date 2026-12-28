@@ -48,11 +48,23 @@ label_of() {
   else label="$2"; fi
 }
 
+# A session started by hand joins the bus without a tag. Its register call leaves the name and
+# "pid:start time" of the process, so a name whose process ended finds nothing.
+runs() {
+  local stat
+  local -a field
+  [[ "$1" =~ ^([0-9]+):([0-9]+)$ ]] || return 1
+  IFS= read -r stat 2>/dev/null <"/proc/${BASH_REMATCH[1]}/stat" || return 1
+  read -ra field <<<"${stat##*) }"
+  [ "${field[19]}" = "${BASH_REMATCH[2]}" ]
+}
+
 mapfile -t panes < <(tmux list-panes -a \
-  -F '#{session_name}|#{window_name}|#{pane_id}|#{@agent_name}' 2>/dev/null || true)
+  -F '#{session_name}|#{window_name}|#{pane_id}|#{@agent_name}|#{@agent_bus_name}|#{@agent_bus}' 2>/dev/null || true)
 matches=()
 for row in "${panes[@]}"; do
-  IFS='|' read -r s wn p tag <<<"$row"
+  IFS='|' read -r s wn p tag joined process <<<"$row"
+  if [ -z "$tag" ] && [ "$joined" = "$token" ] && runs "$process"; then matches+=("$p"); continue; fi
   [ -n "$tag" ] || [ -n "$untagged" ] || continue
   # A pane id, from the sudo gate's SU menu and Alt+n (28 Nov): still a live tagged pane.
   if [[ "$token" =~ ^%[0-9]+$ ]]; then
@@ -86,7 +98,7 @@ if [ "${#matches[@]}" -eq 0 ] && [[ "$token" != *:* ]]; then
     session="${matches[0]}"
     tagged=()
     for row in "${panes[@]}"; do
-      IFS='|' read -r s wn p tag <<<"$row"
+      IFS='|' read -r s wn p tag _ <<<"$row"
       if [ "$s" = "$session" ] && [ -n "$tag" ]; then tagged+=("$p"); fi
     done
     matches=("${tagged[@]}")

@@ -262,6 +262,24 @@ landed_on() { # landed_on PANE: the pane is the active pane of its session's cur
   landed_on "$WORKER"
 }
 
+@test "a session that joined the bus late is found by its bus name while it runs" {
+  tmux -L "$SOCKET" set -p -t "$WORKER_SHELL" @agent_bus_name late-one
+  tmux -L "$SOCKET" set -p -t "$WORKER_SHELL" @agent_bus "$$:$(awk '{print $22}' "/proc/$$/stat")"
+  jump_from "$PLAIN" agent://late-one
+  landed_on "$WORKER_SHELL"
+
+  # Its pane id stays refused: the sudo gate jumps to tagged agents only.
+  : > "$CMDLOG"
+  jump_from "$PLAIN" "$WORKER_SHELL"
+  [ -z "$(grep '^switch-client' "$CMDLOG")" ]
+
+  # The same pid with another start time is another process.
+  tmux -L "$SOCKET" set -p -t "$WORKER_SHELL" @agent_bus "$$:1"
+  : > "$CMDLOG"
+  jump_from "$PLAIN" agent://late-one
+  [ -z "$(grep '^switch-client' "$CMDLOG")" ]
+}
+
 @test "the terminal's hint takes an agent:// link without the text around it" {
   run python3 - "${BATS_TEST_DIRNAME}/../../.config/alacritty/alacritty.toml" <<'PY'
 import re, sys, tomllib
