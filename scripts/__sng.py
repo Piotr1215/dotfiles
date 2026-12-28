@@ -1,12 +1,14 @@
 #!/usr/bin/python3
 """Facts and actions behind sng (__sng.sh), the picker of live agents.
 
-  rows             pane id, name, the shown row and a ! when it needs Piotr or has news, per agent, by name
+  rows             pane id, name, the shown row and a ! when it needs Piotr or has news, per agent, by name;
+                   rows WIDTH FILE also writes the summary to FILE, from the same look at the agents
   summary          how many agents need Piotr or work, and who holds the graphics card
   screen PANE      the pane's screen, redrawn as it changes, without its empty prompt
   card PANE        that agent in the style of the Alt+M panel: its state, Piotr's last words to it, its last to him
   say PANE TEXT    type TEXT into the agent's prompt and send it
 """
+import functools
 import glob
 import json
 import mmap
@@ -17,7 +19,6 @@ import sys
 import textwrap
 import time
 from datetime import datetime
-from typing import ClassVar
 
 HOME = os.path.expanduser('~')
 SETTLED = os.environ.get('SNG_SETTLED', f'{HOME}/.local/state/session-settle/events.jsonl')
@@ -25,14 +26,19 @@ WATCHER = os.environ.get('SNG_WATCHER', f'{HOME}/.local/state/resource-watcher/c
 NOTES = os.environ.get('SNG_NOTES', f'{HOME}/.claude/tmp/cockpit-updates')
 SESSIONS = os.environ.get('SNG_SESSIONS', f'{HOME}/.claude*/sessions')
 PROJECTS = os.environ.get('SNG_PROJECTS', f'{HOME}/.claude*/projects')
+IN_FRONT = '&&:#{pane_active},#{&&:#{window_active},#{session_attached}}'   # tmux: is it on his screen
 FIELDS = ('pane_id', '@agent_name', 'session_name', 'pane_pid', '@claude_state', '@claude_state_since', '@agent_wait',
-          '@session_waits', '@agent_human_input', '@agent_resumed', '@claude_goal', '@claude_goal_full', '@claude_label', '@agent_model', '@agent_resume_handle', '@agent_seen', '@agent_prs', 'pane_current_path')
+          '@session_waits', '@agent_human_input', '@agent_resumed', '@claude_goal', '@claude_goal_full', '@claude_label', '@agent_model', '@agent_resume_handle', '@agent_seen', '@agent_prs', 'pane_current_path', IN_FRONT)
 ANSI = re.compile(r'\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b]*\x1b\\')
 RULE = re.compile(r'^─{10,}')
 JOB = re.compile(r'/tasks/([^/]+)\.output$')   # what an agent leaves running writes here
 PICTURE = r'/\S+/sng-pictures/\d+\.png'   # where C-v in the list puts one
 OLLAMA_SEEN = os.environ.get('SNG_OLLAMA_SEEN', f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/sng-ollama")
 OLLAMA = ':11434'   # agents use the graphics card through it, so its clients are the real users
+# What costs more to make again than to keep, and is checked before it is used: answers as drawn (one file
+# per pane, loading the library that draws them costs more than the rest of a card) and where session files are.
+KEPT = os.environ.get('SNG_KEPT', f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/sng-kept")
+TICKS = os.sysconf('SC_CLK_TCK')
 NOT_TYPED = re.compile(r'<(dm|bcast|channel|environment_context|skill|hook_prompt)\b|# AGENTS\.md')   # in Codex these come in as his messages
 # His message over the bus, as Claude Code records it and as Codex does.
 HUMAN = re.compile(r'(?:\A<channel [^>]*from_agent="human[^>]*>\s*<(?:bcast|dm)[^>]*> [\d:]+ \[[^]]*\]'
@@ -74,11 +80,34 @@ def job_of(pid, codex):
     return None
 
 
-def agents():
+def started(pid):
+    """What the pane's process started, oldest pid first; the kernel lists it under the thread that did."""
+    found = []
+    try:
+        for thread in os.listdir(f'/proc/{pid}/task'):
+            with open(f'/proc/{pid}/task/{thread}/children') as f:
+                found += f.read().split()
+    except OSError:
+        pass
+    return sorted(found, key=int)
+
+
+def running(pid, uptime):
+    """(program, seconds it has run), or None when it is gone."""
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            head, _, rest = f.read().rpartition(')')
+    except OSError:
+        return None
+    return head.partition('(')[2], max(0, int(uptime - int(rest.split()[19]) / TICKS))
+
+
+def agents(only=None):
+    """The panes that hold an agent, or just pane ONLY, each with the processes under it."""
     found = []
     for line in tmux('list-panes', '-a', '-F', '\x1f'.join('#{' + f + '}' for f in FIELDS)).splitlines():
         pane = dict(zip(FIELDS, line.split('\x1f')))
-        if not pane.get('@agent_name'):
+        if not pane.get('@agent_name') or only not in (None, pane['pane_id']):
             continue
         # The names __tmux_jump.sh answers to.
         pane['name'] = pane['@agent_name']
@@ -87,25 +116,25 @@ def agents():
         elif pane['name'] == 'intake':
             pane['name'] = 'kendra'
         found.append(pane)
-    # One look at the process table: what each pane started, and the commands an agent
-    # left running after it stopped talking.
-    now, children, programs = int(time.time()), {}, {}
-    table = subprocess.run(['ps', '-eo', 'pid=,ppid=,etimes=,comm='], capture_output=True, text=True, check=False).stdout
-    for line in table.splitlines():
-        pid, parent, seconds, program = line.split(None, 3)
-        children.setdefault(parent, []).append((pid, int(seconds)))
-        programs[pid] = program, int(seconds)
+    # What each pane started, and the commands an agent left running after it stopped talking.
+    # Only those processes are read: listing the whole machine took longer than all the rest.
+    now = int(time.time())
+    with open('/proc/uptime') as f:
+        uptime = float(f.read().split()[0])
     for pane in found:
         pane['family'], pane['job'], pane['jobs'], codex, at_work = [pane['pane_pid']], 0, {}, set(), []
         for parent in pane['family']:
             if parent in codex or os.path.basename(command_line(parent)[0]) == 'codex':
                 codex.add(parent)
-            for pid, seconds in children.get(parent, ()):
+            for pid in started(parent):
+                if not (program := running(pid, uptime)):
+                    continue
+                seconds = program[1]
                 pane['family'].append(pid)
                 if name := job_of(pid, parent in codex):
                     pane['jobs'].setdefault(name, now - seconds)
                     pane['job'] = min(pane['job'] or now, now - seconds)
-                    at_work.append(programs[pid])
+                    at_work.append(program)
                 elif parent in codex:
                     codex.add(pid)   # its sandbox stands between it and the command
         # A loop that sleeps and looks again does no work: the agent waits. What such a loop looks with is gone at once.
@@ -134,7 +163,7 @@ def remember_cpu(panes):
                 before = json.load(f)[-1:]
         except (OSError, ValueError):
             before = []
-        with open(path + '.cpu.new', 'w') as f:
+        with open(path + '.cpu.new', 'w') as f:   # read by the next card
             json.dump([*before, [time.time(), {p['pane_id']: cpu_seconds(p) for p in panes}]], f)
         os.replace(path + '.cpu.new', path + '.cpu')
 
@@ -147,8 +176,7 @@ def resources(agent, vram):
         start = used[agent['pane_id']]
     except (OSError, ValueError, KeyError):
         when, start = time.time(), cpu_seconds(agent)
-    if time.time() - when < 0.3:
-        time.sleep(0.3)
+    time.sleep(max(0, 0.1 - (time.time() - when)))   # a share needs a stretch of time to be one
     cpu = max(0, 100 * (cpu_seconds(agent) - start) / (time.time() - when) / os.cpu_count())
     ram = 0
     for pid in agent['family']:
@@ -161,19 +189,38 @@ def resources(agent, vram):
     return '  '.join(f"\x1b[0;1m{name}:\x1b[0m \x1b[{'38;5;215' if high else '32'}m{value:<6}\x1b[0m" for name, value, high in shown)
 
 
-def tail(path, size):
+def tail(path, size, wanted=None, holding=b''):
+    """The entries in the last SIZE bytes of a file of JSON lines, newest first. It reads only as
+    far back as the caller goes, and parses only the lines that hold HOLDING and that WANTED
+    says may matter."""
     try:
         with open(path, 'rb') as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - size))
-            lines = f.read().decode(errors='replace').splitlines()
+            end = f.seek(0, 2)
+            first, rest = max(0, end - size), b''
+            while end > first:
+                step = min(1 << 18, end - first)
+                end -= step
+                f.seek(end)
+                block = f.read(step) + rest
+                if holding not in block:   # nothing here to take apart
+                    rest = block.partition(b'\n')[0] if end > first else b''
+                    continue
+                lines = block.split(b'\n')
+                rest = lines.pop(0) if end > first else b''   # it may begin in the block before
+                for line in reversed(lines):
+                    if holding not in line or wanted and not wanted(line):
+                        continue
+                    try:
+                        yield json.loads(line.decode(errors='replace'))
+                    except ValueError:
+                        continue
     except OSError:
         return
-    for line in reversed(lines):
-        try:
-            yield json.loads(line)
-        except ValueError:
-            continue
+
+
+def may_be_words(line):
+    """False for a line that holds only what a tool returned: often megabytes, and nobody's words."""
+    return b'"type":"tool_result"' not in line or b'"type":"text"' in line or b'"origin"' in line
 
 
 def settled():
@@ -294,18 +341,18 @@ def unread(pane, state, since):
     An agent that only answered another agent has no news for him."""
     if state in ('working', 'needs you') or since <= number(pane['@agent_seen']):
         return False
-    here = tmux('display-message', '-p', '-t', pane['pane_id'], '#{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}')
-    return here.strip() != '1' and last_words(pane).get('asked by') == 'piotr'
+    return pane.get(IN_FRONT) != '1' and last_words(pane).get('asked by') == 'piotr'
 
 
-def rows(wide=None):
+def rows(wide=None, facts=None):
     """One line per agent, or with WIDE a small card of that width each, ended by a NUL for fzf."""
     panes, events, now = agents(), settled(), time.time()
     held, _ = card_holders(panes)
     width = max((len(p['name']) for p in panes), default=0)
-    out = []
+    out, states = [], []
     for pane in panes:
         state, since, text = describe(pane, events.get(pane['name'], {}))
+        states.append(state)
         name, hue, old = pane['name'], COLOUR.get(state, '0'), age(since, now)
         new = unread(pane, state, number(pane['@claude_state_since']))
         dot = '\x1b[1;38;5;215m●\x1b[0m' if new else ' '
@@ -324,21 +371,28 @@ def rows(wide=None):
             shown = f"{name:<{width}}{dot}\x1b[{hue}m{state:<9}\x1b[0m {old:>5}  {text}"
         out.append((name, f"{pane['pane_id']}\t{name}\t{shown}\t{'!' if new or state == 'needs you' else ''}"))
     remember_cpu(panes)
+    if facts:
+        with open(facts, 'w') as f:
+            print(totals(panes, states, *card_holders(panes)), file=f)
     # By name, never by state: a row that moves on its own is lost to the eye.
     for _, line in sorted(out):
         print(line, end='\0' if wide else '\n')
 
 
-def summary():
-    panes, events = agents(), settled()
-    held, gpu = card_holders(panes)
-    states = [describe(p, events.get(p['name'], {}))[0] for p in panes]
+def totals(panes, states, held, gpu):
+    """The two lines of the summary."""
     line = f"{len(panes)} live, {states.count('needs you')} need you, {states.count('working')} working"
     names = {p['pane_id']: p['name'] for p in panes}
     owners = ', '.join(names.get(p, p) for p in sorted(held, key=held.get, reverse=True)) or 'no agent'
     line += (f"\ngraphics card {gpu.get('utilization_percent') or 0:.0f}%, {gpu.get('vram_used_mib', 0) / 1024:.1f} of "
              f"{gpu.get('vram_total_mib', 0) / 1024:.0f} GB: {owners}") if gpu else '\ngraphics card N/A'
-    print(line)
+    return line
+
+
+def summary():
+    panes, events = agents(), settled()
+    states = [describe(p, events.get(p['name'], {}))[0] for p in panes]
+    print(totals(panes, states, *card_holders(panes)))
 
 
 def without_prompt(lines):
@@ -364,25 +418,73 @@ def screen(pane):
         time.sleep(1)
 
 
+@functools.cache
+def session_dirs():
+    return glob.glob(SESSIONS)
+
+
+@functools.cache
+def project_dirs():
+    """Thousands of them, so they are listed once; a pattern search for each session took longer."""
+    found = []
+    for root in glob.glob(PROJECTS):
+        with os.scandir(root) as entries:
+            found += [x.path for x in entries if not x.name.startswith('.') and x.is_dir()]
+    return found
+
+
+def session_files(session):
+    """The files of a session in all project folders. There are thousands of folders and a session's
+    file does not move, so where it was found is kept, for as long as it is still there."""
+    note = f'{KEPT}/session-{os.path.basename(session)}'
+    try:
+        with open(note) as f:
+            pattern, *kept = f.read().split('\n')
+        if pattern == PROJECTS and kept and all(map(os.path.isfile, kept)):
+            return kept
+    except (OSError, ValueError):
+        pass
+    found = [os.path.realpath(p) for d in project_dirs() if os.path.exists(p := f'{d}/{session}.jsonl')]
+    if found:
+        keep(note, '\n'.join([PROJECTS, *found]))
+    return found
+
+
+def keep(path, text):
+    """Written whole or not at all, since the list and a card may write at once."""
+    os.makedirs(KEPT, mode=0o700, exist_ok=True)
+    with open(f'{path}.{os.getpid()}', 'w') as f:
+        f.write(text)
+    os.replace(f'{path}.{os.getpid()}', path)
+
+
 def transcript(agent):
     """The agent's own session file. Its process names the session, or as Codex does holds the
     file open; the pane's handle can name an earlier one."""
+    if 'transcript' in agent:   # a card asks three times
+        return agent['transcript']
     sessions = {agent['@agent_resume_handle'], settled().get(agent['name'], {}).get('session')} - {'', None}
     for pid in agent['family']:
-        for path in glob.glob(f'{SESSIONS}/{pid}.json'):
+        for folder in session_dirs():
             try:
-                with open(path) as f:
+                with open(f'{folder}/{pid}.json') as f:
                     sessions = {json.load(f)['sessionId']}
             except (OSError, ValueError, KeyError):
                 continue
-        for held in glob.glob(f'/proc/{pid}/fd/*'):
+        try:
+            held = os.listdir(f'/proc/{pid}/fd')
+        except OSError:
+            continue
+        for fd in held:
             try:
-                if re.search(r'/rollout-[^/]+\.jsonl$', path := os.readlink(held)):
+                if re.search(r'/rollout-[^/]+\.jsonl$', path := os.readlink(f'/proc/{pid}/fd/{fd}')):
+                    agent['transcript'] = path
                     return path
             except OSError:
                 continue
-    paths = {os.path.realpath(p) for s in sessions for p in glob.glob(f'{PROJECTS}/*/{s}.jsonl')}
-    return max(paths, key=os.path.getmtime) if paths else None
+    paths = {p for s in sessions for p in session_files(s)}
+    agent['transcript'] = max(paths, key=os.path.getmtime) if paths else None
+    return agent['transcript']
 
 
 def spoken(entry):
@@ -414,6 +516,8 @@ def spoken(entry):
 
 def markdown(text, wide):
     """The answer as the agents show it themselves: tables with lines, bold, code in colour."""
+    from typing import ClassVar
+
     from rich import box
     from rich.console import Console
     from rich.markdown import Heading, Markdown, TableElement
@@ -446,6 +550,21 @@ def markdown(text, wide):
     return [re.sub(r' +((?:\x1b\[0m)?)$', r'\1', x) for x in shown.get().strip('\n').splitlines()]
 
 
+def drawn(pane, text, wide):
+    """markdown() of an answer, kept until the answer, the width or this program changes."""
+    path, key = f'{KEPT}/{pane}', [text, wide, os.path.getmtime(__file__)]
+    try:
+        with open(path) as f:
+            kept = json.load(f)
+        if kept['key'] == key:
+            return kept['lines']
+    except (OSError, ValueError, KeyError):
+        pass
+    lines = markdown(text, wide)
+    keep(path, json.dumps({'key': key, 'lines': lines}))
+    return lines
+
+
 def asked_by(entry):
     """Who an entry of a session file is from when it is a message to the agent: piotr, a peer, or None."""
     if (found := spoken(entry)) and found[0] == 'you':
@@ -458,8 +577,10 @@ def asked_by(entry):
 
 def last_words(agent):
     """What Piotr last typed to this agent and what it last said, each with its time."""
-    last, path = {}, transcript(agent)
-    for entry in tail(path, 6_000_000) if path else ():
+    if 'words' in agent:
+        return agent['words']
+    last, path = agent.setdefault('words', {}), transcript(agent)
+    for entry in tail(path, 6_000_000, may_be_words) if path else ():
         if (found := spoken(entry)) and found[0] not in last:
             last['waiting'] = last.get('waiting') or found[0] == 'you' and 'said' not in last
             when = datetime.fromisoformat(entry['timestamp']).astimezone() if entry.get('timestamp') else None
@@ -510,15 +631,18 @@ def described(path, task):
     """What Claude Code wrote down when it started a task: the description it gave, and the command."""
     try:
         with open(path or '') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as whole:
-            def first(text):
-                at = whole.find(text.encode())
+            def nearest(text, before):
+                """The content of the last line before BEFORE that holds TEXT, and where that line begins.
+                From the end, since a job still running started not long ago."""
+                at = whole.rfind(text.encode(), 0, before)
                 if at < 0:
                     raise LookupError
                 begin = whole.rfind(b'\n', 0, at) + 1
-                return json.loads(whole[begin:(whole.find(b'\n', at) + 1 or len(whole))])['message']['content']
+                return json.loads(whole[begin:(whole.find(b'\n', at) + 1 or len(whole))])['message']['content'], begin
 
-            call = first(f'"backgroundTaskId":"{task}"')[0]['tool_use_id']
-            asked = next(x['input'] for x in first(f'"id":"{call}"') if x.get('id') == call)
+            result, at = nearest(f'"backgroundTaskId":"{task}"', len(whole))
+            call = result[0]['tool_use_id']
+            asked = next(x['input'] for x in nearest(f'"id":"{call}"', at)[0] if x.get('id') == call)
             return asked.get('description') or '', ' '.join(asked['command'].split())
     except (OSError, ValueError, LookupError, TypeError, StopIteration):
         return None   # not a job left running, but the command it waits for now
@@ -561,7 +685,8 @@ def pull_requests(agent, path):
     except OSError:
         pass
     if not refs and path:
-        refs = [f"{e['prRepository']}#{e['prNumber']}" for e in tail(path, 6_000_000) if e.get('type') == 'pr-link']
+        refs = [f"{e['prRepository']}#{e['prNumber']}" for e in tail(path, 6_000_000, holding=b'pr-link')
+                if e.get('type') == 'pr-link']
     refs = list(dict.fromkeys(refs))
     if not refs:
         return ''
@@ -574,7 +699,7 @@ def pull_requests(agent, path):
 
 
 def card(pane):
-    agent = next((p for p in agents() if p['pane_id'] == pane), None)
+    agent = next(iter(agents(only=pane)), None)
     if agent is None:
         return
     now, full = time.time(), int(os.environ.get('FZF_PREVIEW_COLUMNS', '80')) - 1
@@ -613,6 +738,7 @@ def card(pane):
         ('', 1, None, 'rule'),
         ('YOU', 4, last.get('you'), '36'),
         ('', 1, 'no answer yet' if last.get('waiting') else ' ', '1;38;5;215'),
+        # The answer follows these rows, below them: they are on the screen while it is drawn.
         ('', 1, None, 'rule'),
     ]
     out = []
@@ -634,13 +760,15 @@ def card(pane):
             lines, colour = ['N/A'], '2'
         put(label, lines + [' '] * (high - len(lines)), colour)
 
-    said = markdown(last['said'], wide - SIDE) if last.get('said') else (last.get('screen') or 'N/A').splitlines()
+    print('\n'.join(out), flush=True)
+    out.clear()
+    said = drawn(pane, last['said'], wide - SIDE) if last.get('said') else (last.get('screen') or 'N/A').splitlines()
     put('SAID', said + [' '] * (2 - len(said)), '0')
     print('\n'.join(out))
 
 
 def say(pane, text):
-    agent = next((p for p in agents() if p['pane_id'] == pane), None)
+    agent = next(iter(agents(only=pane)), None)
     if agent is None:
         return 'that agent is gone'
     if not text.strip():

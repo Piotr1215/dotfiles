@@ -145,8 +145,7 @@ case "${1:-}" in
         SNG_ROWS=$(mktemp)
         export SNG_ROWS
         trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new}' EXIT
-        "$facts" rows "$(list_width)" >"$SNG_ROWS"
-        "$facts" summary >"$SNG_ROWS.facts"
+        "$facts" rows "$(list_width)" "$SNG_ROWS.facts" >"$SNG_ROWS"   # one look at the agents for both
         [[ -s "$SNG_ROWS" ]] || { echo 'sng: no agents have a pane here' >&2; exit 2; }
         if ! { : </dev/tty; } 2>/dev/null; then
             tmux display-popup -E -w 95% -h 95% "$self"

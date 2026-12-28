@@ -102,7 +102,7 @@ if child == 0:
     for name in ('TMUX', 'TMUX_PANE', 'CLAUDECODE', 'DISPLAY'):
         os.environ.pop(name, None)
     os.environ.update(TERM='xterm-256color', TMPDIR=str(folder), SNG_SNA=str(folder / 'sna'), SNG_PROJECTS=str(folder / 'p'),
-                      SNG_SESSIONS=str(folder / 'none'))
+                      SNG_SESSIONS=str(folder / 'none'), SNG_KEPT=str(folder / 'kept'))
     os.execvp('tmux', ['tmux', '-S', socket, '-f', '/dev/null', 'new-session', '-s', 'home', 'cat'])
 
 try:

@@ -20,7 +20,7 @@ def bus(tmp_path):
     socket = tmp_path / 's'
     env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE')}
     env.update(SNG_SETTLED=str(tmp_path / 'events'), SNG_WATCHER=str(tmp_path / 'card'), SNG_NOTES=str(tmp_path),
-               SNG_PROJECTS=str(tmp_path / 'projects'), SNG_SESSIONS=str(tmp_path / 'sessions'), SNG_ONCE='1', SNG_OLLAMA_SEEN=str(tmp_path / 'ollama'), FZF_PREVIEW_LINES='20',
+               SNG_PROJECTS=str(tmp_path / 'projects'), SNG_SESSIONS=str(tmp_path / 'sessions'), SNG_ONCE='1', SNG_OLLAMA_SEEN=str(tmp_path / 'ollama'), SNG_KEPT=str(tmp_path / 'kept'), FZF_PREVIEW_LINES='20',
                FZF_PREVIEW_COLUMNS='100')
 
     class Bus:
@@ -344,3 +344,32 @@ def test_a_job_that_only_sleeps_and_looks_again_is_a_wait(bus):
     assert re.search(r'STATUS: +job runs', bus.sng('card', both))
     bus.settle({'name': 'watch', 'kind': 'open', 'why': 'the graphics card', 'at': at(0)})
     assert re.search(r'NEEDS: +the graphics card', bus.sng('card', watch))
+
+
+def test_words_and_a_pull_request_are_found_behind_megabytes_of_tool_output(bus):
+    folder = bus.tmp / 'projects' / 'p'
+    folder.mkdir(parents=True)
+    dump = json.dumps({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 't', 'content': 'x' * 700_000}]}})
+    link = json.dumps({'type': 'pr-link', 'prRepository': 'o/r', 'prNumber': 7})
+    (folder / 's.jsonl').write_text('\n'.join([line('user', 'the ask', origin={'kind': 'human'}), link, dump,
+                                              line('assistant', 'the answer'), dump]) + '\n')
+    card = bus.sng('card', bus.agent('a', agent_resume_handle='s', claude_state='idle'))
+    assert re.search(r'YOU: +the ask', card) and re.search(r'SAID: +the answer', card) and re.search(r'PR: +o/r#7', card)
+
+
+def test_a_session_file_found_once_is_looked_for_again_when_it_is_gone(bus):
+    for name in ('one', 'two'):
+        (bus.tmp / 'projects' / name).mkdir(parents=True)
+    (bus.tmp / 'projects/one/s.jsonl').write_text(line('assistant', 'first place'))
+    pane = bus.agent('a', agent_resume_handle='s', claude_state='idle')
+    assert 'first place' in bus.sng('card', pane)
+    (bus.tmp / 'projects/one/s.jsonl').unlink()
+    (bus.tmp / 'projects/two/s.jsonl').write_text(line('assistant', 'second place'))
+    assert 'second place' in bus.sng('card', pane)
+
+
+def test_rows_write_the_summary_beside_them(bus):
+    bus.agent('a', claude_state='working')
+    bus.agent('b', claude_state='idle', session_waits=bus.now)
+    bus.sng('rows', '50', str(bus.tmp / 'facts'))
+    assert (bus.tmp / 'facts').read_text() == bus.sng('summary')
