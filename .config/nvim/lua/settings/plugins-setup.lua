@@ -310,6 +310,9 @@ require("mini.ai").setup {
   },
 }
 require("mini.files").setup {
+  -- A deleted line moves the file to stdpath("data")/mini.files/trash. The next
+  -- delete of the same name replaces the copy there.
+  options = { permanent_delete = false },
   windows = {
     preview = true,
     width_focus = 100,
