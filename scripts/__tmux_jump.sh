@@ -4,6 +4,10 @@
 # it is a tmux client, otherwise the most recently active client.
 set -eo pipefail
 
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+# shellcheck source=scripts/__lib_focus.sh
+source "$here/__lib_focus.sh"
+
 raw="${1:-}"
 # --pane %N goes to that pane whatever runs in it: sng lists sessions that are not on the bus. A bare
 # %N stays a tagged agent's only, which the sudo gate's jumps rely on.
@@ -18,26 +22,6 @@ token="${token#agent://}"
 
 notice() {
   if command -v notify-send >/dev/null 2>&1; then notify-send "tmux-jump" "$1" || true; fi
-}
-
-# Raise the terminal window that shows the client: a jump started outside the
-# terminal, such as the SU menu's Go to row, left it behind the browser (Piotr,
-# 28 Nov: "when I click go to your pane but alacritty is not in focus it should put
-# it in focus", "I clicked it while watchign a youtube video"). The client runs
-# under the terminal's shell, so walk up from its pid to the process that owns a
-# window. No --sync, and a timeout, per the window management notes in CLAUDE.md.
-focus_client_window() {
-  local pid wid
-  command -v xdotool >/dev/null 2>&1 || return 0
-  pid=$(tmux display-message -c "$1" -p '#{client_pid}' 2>/dev/null) || return 0
-  while [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
-    wid=$(timeout 5 xdotool search --pid "$pid" 2>/dev/null | head -1) || true
-    if [ -n "$wid" ]; then
-      timeout 5 xdotool windowactivate "$wid" >/dev/null 2>&1 || true
-      return 0
-    fi
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-  done
 }
 
 # Mirror the cockpit's labels for the two special agent roles.
@@ -127,4 +111,4 @@ if ! tmux switch-client -c "$client" -t "$target" 2>/dev/null; then
   notice "target no longer available: ${token}"
   exit 0
 fi
-focus_client_window "$client"
+focus_client_window "$client" || true

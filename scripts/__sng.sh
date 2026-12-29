@@ -3,10 +3,10 @@
 # card for one of them in the style of the Alt+M panel. C-l shows its screen instead.
 # An agent's bus name often differs from its tmux session, so tmux's list does not show it.
 #
-#   sng            open the list; also Ctrl+Alt+A, and C-a inside M-x
+#   sng            open the list; also Super+Shift+A and C-a inside M-x
 #   sng NAME       go straight there, with Tab completion
 #   sng --list     pane id, name and row, tab-separated
-#   sng --popup    open the list over the terminal in use, from outside tmux
+#   sng --popup    bring the terminal forward and open the list, from outside tmux
 #
 # In the list, agents that need Piotr come first, with their question. C-r answers one
 # from here: the words go into that agent's own prompt, since an agent does not take a
@@ -162,8 +162,20 @@ case "${1:-}" in
     --key) shift; key "$@" ;;
     --footer) footer ;;
     --popup)
-        client=$(tmux list-clients -F '#{client_activity} #{client_name}' | sort -rn | awk 'NR == 1 { print $2 }')
+        mapfile -t clients < <(tmux list-clients -F '#{client_activity} #{client_name}' | sort -rn | cut -d' ' -f2-)
+        client=${clients[0]:-}
         [[ -n "$client" ]] || exit 1
+        if [[ -n ${DISPLAY:-} ]]; then
+            # shellcheck source=scripts/__lib_focus.sh
+            source "$here/__lib_focus.sh"
+            # Prefer a local terminal when a newer client is attached over SSH.
+            for candidate in "${clients[@]}"; do
+                if focus_client_window "$candidate"; then
+                    client=$candidate
+                    break
+                fi
+            done
+        fi
         exec tmux display-popup -c "$client" -E -w 95% -h 95% "$self" ;;
     -h | --help) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$self" ;;
     ?*) exec "$jump" "$1" ;;

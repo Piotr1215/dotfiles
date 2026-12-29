@@ -4,12 +4,30 @@
 #
 # Functions:
 #   focused_window        its id
+#   focus_client_window CLIENT   raise the terminal that owns a tmux client
 #   window_tty WINDOW     the terminal it runs, or in tmux its pane's, and the pane's id
 #   window_context WINDOW PANE FOLDER   facts for a model, a line each: the system, and
 #                         for a terminal its programs with their versions and the branch
 
 # The keyboard's window, also where no window manager reports an active one.
 focused_window() { xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null; }
+
+# Walk up from the tmux client through its shell to the process that owns the window.
+# An unattached desktop or an SSH client can have no local window.
+focus_client_window() {
+    local pid window
+    command -v xdotool >/dev/null 2>&1 || return 1
+    pid=$(tmux display-message -c "$1" -p '#{client_pid}' 2>/dev/null) || return 1
+    while [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
+        window=$(timeout 5 xdotool search --pid "$pid" 2>/dev/null | head -1) || true
+        if [[ -n "$window" ]]; then
+            timeout 5 xdotool windowactivate "$window" >/dev/null 2>&1
+            return $?
+        fi
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
+    done
+    return 1
+}
 
 # The terminal of the popup a tmux client shows, if any. tmux names it nowhere: its
 # program is a child of the server, on a terminal that is no pane's. One that was opened
