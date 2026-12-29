@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build Ubuntu's gnome-keyring with the local crash fix in
+# Build Ubuntu's gnome-keyring with the local fixes in
 # patches/gnome-keyring, inside an ubuntu:24.04 container so the host needs
 # no build dependencies. Output goes to the build dir: the .deb files, plus
-# unstripped patched and pristine daemons for tests/shell/gnome_keyring_missing_client_test.sh.
+# unstripped patched and pristine daemons for tests/shell/gnome_keyring_*_test.sh.
 #
 #   scripts/__build_gnome_keyring.sh            # build only
 #   scripts/__build_gnome_keyring.sh --install  # build, test, then sudo apt install
@@ -13,9 +13,8 @@ set -eo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 patch_dir=$repo_root/patches/gnome-keyring
-patch_name=fix-missing-client-crash.patch
 build_dir=${XDG_CACHE_HOME:-$HOME/.cache}/gnome-keyring-build
-local_suffix=+serval1
+local_suffix=+serval2
 
 # installed_version prints the installed gnome-keyring package version.
 installed_version() {
@@ -28,7 +27,7 @@ container_build() {
   rm -f "$build_dir"/*.deb "$build_dir"/gnome-keyring-daemon.*
   mkdir -p "$build_dir"
   docker run --rm -i \
-    -e GK_VERSION="$version" -e GK_SUFFIX="$local_suffix" -e PATCH="$patch_name" \
+    -e GK_VERSION="$version" -e GK_SUFFIX="$local_suffix" \
     -e HOST_IDS="$(id -u):$(id -g)" \
     -v "$patch_dir":/patch:ro -v "$build_dir":/out \
     ubuntu:24.04 bash -s <<'EOF'
@@ -42,15 +41,18 @@ apt-get source -qq "gnome-keyring=$GK_VERSION"
 apt-get build-dep -y -qq "gnome-keyring=$GK_VERSION" >/dev/null
 cd gnome-keyring-*/
 export QUILT_PATCHES=debian/patches
-cp "/patch/$PATCH" debian/patches/
-echo "$PATCH" >> debian/patches/series
-quilt push
+patches=(/patch/*.patch)
+for patch in "${patches[@]}"; do
+  cp "$patch" debian/patches/
+  basename "$patch" >> debian/patches/series
+done
+quilt push -a || [[ $? == 2 ]] # 2: nothing left to push
 DEBEMAIL=piotr.zaniewski@loft.sh DEBFULLNAME="Piotr Zaniewski" \
-  dch -v "$GK_VERSION$GK_SUFFIX" -D noble "Local: survive a Secret Service call whose client record is missing."
+  dch -v "$GK_VERSION$GK_SUFFIX" -D noble "Local: survive a missing client record, keep multi-line secrets readable."
 DEB_BUILD_OPTIONS="nocheck parallel=$(nproc)" dpkg-buildpackage -b -uc -us >/build/build.log 2>&1 || { tail -40 /build/build.log; exit 1; }
 cp ../*.deb /out/
 # gnome-keyring 46 builds with autotools: keep the unstripped daemon from the
-# build tree, then rebuild it without the patch as the test baseline.
+# build tree, then rebuild it without our patches as the test baseline.
 builddir=$(dirname "$(find . -maxdepth 3 -name config.status -not -path './.pc/*' -print -quit)")
 elf_daemon() {
   local d
@@ -60,8 +62,8 @@ elf_daemon() {
   echo "no ELF gnome-keyring-daemon under $builddir" >&2; return 1
 }
 cp "$(elf_daemon)" /out/gnome-keyring-daemon.patched
-quilt pop
-touch daemon/dbus/gkd-secret-service.c
+mapfile -t patched_files < <(for _ in "${patches[@]}"; do quilt files; quilt pop >&2; done | sort -u)
+touch "${patched_files[@]}"
 make -C "$builddir" gnome-keyring-daemon >/dev/null
 cp "$(elf_daemon)" /out/gnome-keyring-daemon.pristine
 chown "$HOST_IDS" /out/*
@@ -82,12 +84,14 @@ install_debs() {
 main() {
   local version
   version=$(installed_version)
-  version=${version%"$local_suffix"}
+  version=${version%+serval*}
   container_build "$version"
   ls -1 "$build_dir"
   [[ "$1" == "--install" ]] || return 0
-  bash "$repo_root/tests/shell/gnome_keyring_missing_client_test.sh" \
-    "$build_dir/gnome-keyring-daemon.pristine" "$build_dir/gnome-keyring-daemon.patched"
+  local test
+  for test in "$repo_root"/tests/shell/gnome_keyring_*_test.sh; do
+    bash "$test" "$build_dir/gnome-keyring-daemon.pristine" "$build_dir/gnome-keyring-daemon.patched"
+  done
   install_debs "$version"
 }
 
