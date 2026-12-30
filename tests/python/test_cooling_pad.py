@@ -116,3 +116,52 @@ def test_the_loop_speeds_up_when_it_loses_the_sensors(monkeypatch, tmp_path):
     with pytest.raises(SystemExit):
         pad.run()
     assert 600 in sent and sent[-1] == pad.PARK
+
+
+class Lights:
+    """A pad that keeps a brightness and can fail on the nth packet."""
+
+    def __init__(self, level, fail_at=None):
+        self.level, self.fail_at, self.seen, self.count = level, fail_at, [], 0
+
+    def __call__(self, report, _path):
+        self.count += 1
+        reply = bytearray(report)
+        reply[1] = 3 if self.count == self.fail_at else 2
+        if report[8] == 0x04 and reply[1] == 2:
+            self.level = report[11]
+            self.seen.append(self.level)
+        reply[11] = self.level
+        reply[89] = pad.checksum(reply)
+        return reply
+
+
+@pytest.fixture
+def quick(monkeypatch, tmp_path):
+    monkeypatch.setattr(pad, 'RUN', str(tmp_path))
+    monkeypatch.setattr(pad.time, 'sleep', lambda _: None)
+    return tmp_path
+
+
+@pytest.mark.parametrize('level,other', [(255, 0), (100, 0), (0, 255)])
+def test_a_blink_puts_the_lights_back(monkeypatch, quick, level, other):
+    lights = Lights(level)
+    monkeypatch.setattr(pad, 'exchange', lights)
+    assert pad.blink(3) == level
+    assert (lights.seen.count(other), lights.level) == (3, level)
+
+
+def test_a_blink_that_fails_halfway_still_puts_them_back_and_spares_the_loop(monkeypatch, quick):
+    lights = Lights(200, fail_at=3)
+    monkeypatch.setattr(pad, 'exchange', lights)
+    (quick / 'blink').write_text('3\n')
+    pad.answer_blink()
+    assert lights.level == 200
+    assert (quick / 'blinked').read_text().startswith('failed')
+    assert not (quick / 'blink').exists()
+
+
+def test_no_request_touches_nothing(monkeypatch, quick):
+    monkeypatch.setattr(pad, 'exchange', lambda *_: pytest.fail('sent'))
+    pad.answer_blink()
+    assert not (quick / 'blinked').exists()

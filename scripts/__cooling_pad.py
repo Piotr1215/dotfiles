@@ -5,6 +5,7 @@ Run the Razer Laptop Cooling Pad (USB 1532:0f43) under serval by temperature, qu
   __cooling_pad.py status              speed, temperatures and what set the speed
   __cooling_pad.py hold RPM [MINUTES]  keep one speed (default 60 minutes); real heat still raises it
   __cooling_pad.py auto                back to automatic
+  __cooling_pad.py blink [TIMES]       blink the lights (default 3), then put them back as they were
   __cooling_pad.py run                 the loop; cooling-pad.service starts it when the pad is plugged in
   __cooling_pad.py park                sent when the loop ends: a safe middle speed, or the lowest at shutdown
   sudo __cooling_pad.py install        copy to /usr/local/lib, add the udev rule and unit, start
@@ -20,7 +21,8 @@ no tachometer. Speeds change rarely and slowly, because a changing hum is what p
 temperatures are averaged, a drop waits, and each step is 50 rpm. Replayed over the 14 hours of
 readings before it was installed: about 6 changes an hour, below 1500 rpm for over 90% of the time.
 USB packets as in https://github.com/cortezbuilds/plasma-razer-cooling-pad (MIT), after
-https://github.com/Benson5650/FanControl.RazerCoolingPadPlugin.
+https://github.com/Benson5650/FanControl.RazerCoolingPadPlugin. The light packets are in
+https://github.com/hbmartin/razer-cooling-pad-mac (MIT).
 """
 import argparse
 import fcntl
@@ -83,12 +85,17 @@ DeviceAllow=char-hidraw rw
 """
 
 
-def packet(rpm):
+def frame(transaction, args):
+    """One 91-byte report; args start at the data size, then class, command and values."""
     report = bytearray(91)
-    report[2] = 2
-    report[6:13] = bytes([3, 13, 1, 1, 5, rpm // STEP, 0])
+    report[2] = transaction
+    report[6:6 + len(args)] = bytes(args)
     report[89] = checksum(report)
     return report
+
+
+def packet(rpm):
+    return frame(2, [3, 13, 1, 1, 5, rpm // STEP, 0])
 
 
 def checksum(report):
@@ -105,21 +112,70 @@ def parse(report):
     return report[11] * STEP
 
 
-def send(rpm, path=DEV):
-    """Set the speed and return the one the pad confirms."""
+def exchange(report, path):
     with open(path, 'rb+', buffering=0) as device:
         fcntl.flock(device, fcntl.LOCK_EX)
-        fcntl.ioctl(device, 0xC05B4806, packet(rpm))
+        fcntl.ioctl(device, 0xC05B4806, report)
         for _ in range(4):
             time.sleep(0.1)
             reply = bytearray(91)
             fcntl.ioctl(device, 0xC05B4807, reply)
             if reply[1] != 1:
                 break
-        got = parse(reply)
+    return reply
+
+
+def send(rpm, path=DEV):
+    """Set the speed and return the one the pad confirms."""
+    got = parse(exchange(packet(rpm), path))
     if got != rpm:
         raise OSError(f'asked for {rpm} rpm, the pad confirmed {got}')
     return got
+
+
+def light(level=None, path=DEV):
+    """Set the brightness (0 to 255) or only read it; return the one the pad confirms.
+
+    The colours stay as they are, and the pad is told not to store the level."""
+    command = 0x84 if level is None else 0x04
+    reply = exchange(frame(0x1F, [3, 15, command, 0, 0, level or 0]), path)
+    if reply[1] != 2 or reply[6:9] != bytes([3, 15, command]) or reply[89] != checksum(reply):
+        raise OSError('the pad gave no valid answer about its lights')
+    if level is not None and reply[11] != level:
+        raise OSError(f'asked for brightness {level}, the pad confirmed {reply[11]}')
+    return reply[11]
+
+
+def blink(times):
+    """Blink and return the brightness it was put back to; dark lights blink on."""
+    before = light()
+    other = 0 if before >= 64 else 255
+    try:
+        for _ in range(times):
+            light(other)
+            time.sleep(0.4)
+            light(before)
+            time.sleep(0.4)
+    finally:
+        light(before)
+    return light()
+
+
+def answer_blink():
+    """Do the blink an agent asked for with a file, and leave the result in another."""
+    try:
+        with open(f'{RUN}/blink', encoding='ascii') as handle:
+            times = min(max(int(handle.read()), 1), 10)
+    except FileNotFoundError:
+        return
+    except ValueError:
+        times = 1
+    os.remove(f'{RUN}/blink')
+    try:
+        result = f'blinked {times} times, brightness back at {blink(times)} of 255'
+    except OSError as error:   # lights never stop the fan loop
+        result = f'failed: {error}'
+    save(f'{RUN}/blinked', result + '\n')
 
 
 def curve(points, temp):
@@ -227,6 +283,7 @@ def run():
         save(f'{RUN}/status.json', json.dumps({
             'time': int(time.time()), 'rpm': rpm, 'goal': round(control.goal), 'by': control.why if not blind else 'blind',
             'cpu_c': cpu, 'gpu_c': gpu, 'average_c': {k: round(v, 1) for k, v in control.avg.items()}}) + '\n')
+        answer_blink()
         time.sleep(TICK)
 
 
@@ -245,11 +302,11 @@ def install():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('verb', choices=('status', 'hold', 'auto', 'run', 'park', 'install'))
-    ap.add_argument('rpm', nargs='?', type=int)
+    ap.add_argument('verb', choices=('status', 'hold', 'auto', 'blink', 'run', 'park', 'install'))
+    ap.add_argument('rpm', nargs='?', type=int, help='speed for hold, times for blink')
     ap.add_argument('minutes', nargs='?', type=int, default=60)
     args = ap.parse_args()
-    if args.verb in ('status', 'hold', 'auto') and not os.path.isdir(RUN):
+    if args.verb in ('status', 'hold', 'auto', 'blink') and not os.path.isdir(RUN):
         sys.exit('the pad is not plugged in, or cooling-pad.service is not running')
     if args.verb == 'hold':
         if args.rpm is None or not LOW <= args.rpm <= HIGH:
@@ -258,6 +315,24 @@ def main():
     elif args.verb == 'auto':
         if os.path.exists(f'{RUN}/hold'):
             os.remove(f'{RUN}/hold')
+    elif args.verb == 'blink':
+        times = 3 if args.rpm is None else args.rpm
+        if not 1 <= times <= 10:
+            ap.error('blink needs 1 to 10 times')
+        if os.path.exists(f'{RUN}/blinked'):
+            os.remove(f'{RUN}/blinked')
+        save(f'{RUN}/blink', f'{times}\n')
+        for _ in range(100):   # the loop looks every two seconds
+            time.sleep(0.2)
+            if os.path.exists(f'{RUN}/blinked'):
+                break
+        else:
+            sys.exit('no answer from cooling-pad.service in 20 seconds')
+        with open(f'{RUN}/blinked', encoding='utf-8') as handle:
+            result = handle.read().strip()
+        if result.startswith('failed'):
+            sys.exit(result)
+        print(result)
     elif args.verb == 'status':
         with open(f'{RUN}/status.json', encoding='utf-8') as handle:
             print(handle.read(), end='')
