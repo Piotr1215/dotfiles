@@ -103,10 +103,6 @@ setopt share_history            # share hist between sessions
 setopt bang_hist                # !keyword
 HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history
 
-# Gnome related Settings
-# Enable animations
-gsettings set org.gnome.desktop.interface enable-animations true
-
 # Completions and scripts
 # source ~/.oh-my-zsh/plugins/tmuxinator/_mst 
 # source ~/.oh-my-zsh/plugins/tmuxinator/_ms
