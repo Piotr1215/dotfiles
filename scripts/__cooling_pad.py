@@ -5,7 +5,7 @@ Run the Razer Laptop Cooling Pad (USB 1532:0f43) under serval by temperature, qu
   __cooling_pad.py status              speed, temperatures and what set the speed
   __cooling_pad.py hold RPM [MINUTES]  keep one speed (default 60 minutes); real heat still raises it
   __cooling_pad.py auto                back to automatic
-  __cooling_pad.py blink [TIMES]       blink the lights (default 3), then put them back as they were
+  __cooling_pad.py blink [TIMES] [--color blue]  blink the lights (default 3 times, red), then put them back
   __cooling_pad.py run                 the loop; cooling-pad.service starts it when the pad is plugged in
   __cooling_pad.py park                sent when the loop ends: a safe middle speed, or the lowest at shutdown
   sudo __cooling_pad.py install        copy to /usr/local/lib, add the udev rule and unit, start
@@ -53,6 +53,8 @@ CURVES = {
     'gpu': [(55, 600), (66, 900), (73, 1200), (78, 1600), (83, 2400), (87, 3200)],
     'fast': [(90, 600), (94, 2000), (98, 3200)],
 }
+COLORS = {'red': (255, 0, 0), 'green': (0, 255, 0), 'blue': (0, 0, 255), 'white': (255, 255, 255)}
+STEADY = 'green'   # Piotr, 30 Dec: a steady green, so he sees a red blink on it
 WINDOWS = {'cpu': 45, 'gpu': 20, 'fast': 8}
 # The path names both the pad and its first interface; ATTRS could not, they sit on different parents.
 RULE = ('SUBSYSTEM=="hidraw", DEVPATH=="*:1.0/0003:1532:0F43.*", SYMLINK+="cooling-pad", '
@@ -133,31 +135,60 @@ def send(rpm, path=DEV):
     return got
 
 
-def light(level=None, path=DEV):
-    """Set the brightness (0 to 255) or only read it; return the one the pad confirms.
-
-    The colours stay as they are, and the pad is told not to store the level."""
-    command = 0x84 if level is None else 0x04
-    reply = exchange(frame(0x1F, [3, 15, command, 0, 0, level or 0]), path)
-    if reply[1] != 2 or reply[6:9] != bytes([3, 15, command]) or reply[89] != checksum(reply):
-        raise OSError('the pad gave no valid answer about its lights')
-    if level is not None and reply[11] != level:
-        raise OSError(f'asked for brightness {level}, the pad confirmed {reply[11]}')
-    return reply[11]
+def ask(args, path=DEV):
+    """Send one light command (size, class, command, values) and return the pad's answer to it."""
+    for _ in range(3):   # one lost packet must not leave the lights changed
+        reply = exchange(frame(0x1F, args), path)
+        if reply[1] == 2 and reply[7:9] == bytes(args[1:3]) and reply[89] == checksum(reply):
+            return reply
+    raise OSError('the pad gave no valid answer about its lights')
 
 
-def blink(times):
+def light(level=None):
+    """Set the brightness (0 to 255) or only read it; the pad is told not to store it."""
+    if level is not None:
+        ask([3, 15, 0x04, 0, 0, level])
+    got = ask([3, 15, 0x84, 0, 0, 0])[11]
+    if level not in (None, got):
+        raise OSError(f'asked for brightness {level}, the pad reads {got}')
+    return got
+
+
+def effect(values=None):
+    """Set the colour effect from the values an earlier call returned, or only read it."""
+    if values is not None:
+        ask([12, 15, 0x02, *values])
+    got = bytes(ask([12, 15, 0x82, 0, 0])[9:21])
+    # Store, zone and the last byte are the pad's own; effect, direction, speed and colours count.
+    if values is not None and got[2:6] != bytes(values[2:6]):
+        raise OSError('the pad did not take the light effect')
+    return got
+
+
+def steady(color):
+    effect([0, 5, 1, 0, 0, 1, *color, 0, 0, 0])
+
+
+def blink(times, color=None):
     """Blink and return the brightness it was put back to; dark lights blink on."""
-    before = light()
-    other = 0 if before >= 64 else 255
+    before, shown = light(), effect() if color else None
+    level = 255 if color else before
+    other = 0 if level >= 64 else 255
     try:
+        if color:
+            light(0)
+            steady(color)
         for _ in range(times):
-            light(other)
-            time.sleep(0.4)
-            light(before)
-            time.sleep(0.4)
+            light(level if color else other)
+            time.sleep(0.6)
+            light(other if color else level)
+            time.sleep(0.6)
     finally:
-        light(before)
+        try:
+            if shown:
+                effect(shown)
+        finally:
+            light(before)
     return light()
 
 
@@ -165,14 +196,15 @@ def answer_blink():
     """Do the blink an agent asked for with a file, and leave the result in another."""
     try:
         with open(f'{RUN}/blink', encoding='ascii') as handle:
-            times = min(max(int(handle.read()), 1), 10)
+            times, _, name = handle.read().strip().partition(' ')
+            times, color = min(max(int(times), 1), 10), COLORS.get(name)
     except FileNotFoundError:
         return
     except ValueError:
-        times = 1
+        times, color = 1, None
     os.remove(f'{RUN}/blink')
     try:
-        result = f'blinked {times} times, brightness back at {blink(times)} of 255'
+        result = f'blinked {times} times, brightness back at {blink(times, color)} of 255'
     except OSError as error:   # lights never stop the fan loop
         result = f'failed: {error}'
     save(f'{RUN}/blinked', result + '\n')
@@ -265,6 +297,10 @@ def save(path, text):
 def run():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     control, sent, sent_at, blind = Control(), None, 0.0, 0
+    try:
+        steady(COLORS[STEADY])   # the pad forgets it when unplugged, and plugging it in starts this loop
+    except OSError as error:   # lights never stop the fan loop
+        print(f'lights left as they are: {error}', flush=True)
     while True:
         now = time.monotonic()
         cpu = gpu = None
@@ -305,6 +341,7 @@ def main():
     ap.add_argument('verb', choices=('status', 'hold', 'auto', 'blink', 'run', 'park', 'install'))
     ap.add_argument('rpm', nargs='?', type=int, help='speed for hold, times for blink')
     ap.add_argument('minutes', nargs='?', type=int, default=60)
+    ap.add_argument('--color', choices=COLORS, default='red', help='blink in this colour')
     args = ap.parse_args()
     if args.verb in ('status', 'hold', 'auto', 'blink') and not os.path.isdir(RUN):
         sys.exit('the pad is not plugged in, or cooling-pad.service is not running')
@@ -321,7 +358,7 @@ def main():
             ap.error('blink needs 1 to 10 times')
         if os.path.exists(f'{RUN}/blinked'):
             os.remove(f'{RUN}/blinked')
-        save(f'{RUN}/blink', f'{times}\n')
+        save(f'{RUN}/blink', f'{times} {args.color}\n')
         for _ in range(100):   # the loop looks every two seconds
             time.sleep(0.2)
             if os.path.exists(f'{RUN}/blinked'):

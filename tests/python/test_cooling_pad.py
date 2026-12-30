@@ -99,6 +99,7 @@ def test_the_loop_speeds_up_when_it_loses_the_sensors(monkeypatch, tmp_path):
     sent, clock = [], iter(range(0, 1000, 2))
     monkeypatch.setattr(pad, 'RUN', str(tmp_path))
     monkeypatch.setattr(pad, 'send', sent.append)
+    monkeypatch.setattr(pad, 'exchange', lambda *_: bytearray(91))   # lights that never answer
     monkeypatch.setattr(pad.time, 'monotonic', lambda: next(clock))
     monkeypatch.setattr(pad.signal, 'signal', lambda *_: None)
     good = tmp_path / 'temp'
@@ -119,19 +120,25 @@ def test_the_loop_speeds_up_when_it_loses_the_sensors(monkeypatch, tmp_path):
 
 
 class Lights:
-    """A pad that keeps a brightness and can fail on the nth packet."""
+    """A pad that keeps a brightness and an effect, and can fail on the nth packet."""
 
     def __init__(self, level, fail_at=None):
         self.level, self.fail_at, self.seen, self.count = level, fail_at, [], 0
+        self.effect = self.cycle = bytes([0, 5, 3, 0, 0, 0, 0, 255, 0, 0, 0, 0])
 
     def __call__(self, report, _path):
         self.count += 1
         reply = bytearray(report)
         reply[1] = 3 if self.count == self.fail_at else 2
-        if report[8] == 0x04 and reply[1] == 2:
+        if reply[1] == 2 and report[8] == 0x04:
             self.level = report[11]
-            self.seen.append(self.level)
-        reply[11] = self.level
+            self.seen.append((self.level, tuple(self.effect[6:9]) if self.effect[2] == 1 else None))
+        if reply[1] == 2 and report[8] == 0x02:
+            self.effect = bytes(report[9:21])
+        if report[8] == 0x84:
+            reply[11] = self.level
+        if report[8] == 0x82:
+            reply[9:21] = self.effect
         reply[89] = pad.checksum(reply)
         return reply
 
@@ -148,15 +155,33 @@ def test_a_blink_puts_the_lights_back(monkeypatch, quick, level, other):
     lights = Lights(level)
     monkeypatch.setattr(pad, 'exchange', lights)
     assert pad.blink(3) == level
-    assert (lights.seen.count(other), lights.level) == (3, level)
+    assert (lights.seen.count((other, None)), lights.level) == (3, level)
 
 
-def test_a_blink_that_fails_halfway_still_puts_them_back_and_spares_the_loop(monkeypatch, quick):
-    lights = Lights(200, fail_at=3)
+@pytest.mark.parametrize('level', [255, 80, 0])
+def test_a_red_blink_is_red_and_gives_the_old_effect_back(monkeypatch, quick, level):
+    lights = Lights(level)
     monkeypatch.setattr(pad, 'exchange', lights)
+    (quick / 'blink').write_text('3 red\n')
+    pad.answer_blink()
+    assert lights.seen.count((255, (255, 0, 0))) == 3
+    assert (lights.level, lights.effect) == (level, lights.cycle)
+    assert (quick / 'blinked').read_text().startswith('blinked 3 times')
+
+
+@pytest.mark.parametrize('fail_at', range(3, 22))
+def test_a_lost_packet_anywhere_still_gives_both_back(monkeypatch, quick, fail_at):
+    lights = Lights(80, fail_at=fail_at)
+    monkeypatch.setattr(pad, 'exchange', lights)
+    pad.blink(3, (255, 0, 0))
+    assert lights.level == 80
+    assert lights.effect == lights.cycle
+
+
+def test_a_pad_that_refuses_lights_spares_the_loop(monkeypatch, quick):
+    monkeypatch.setattr(pad, 'exchange', lambda *_: bytearray(91))
     (quick / 'blink').write_text('3\n')
     pad.answer_blink()
-    assert lights.level == 200
     assert (quick / 'blinked').read_text().startswith('failed')
     assert not (quick / 'blink').exists()
 
@@ -165,3 +190,13 @@ def test_no_request_touches_nothing(monkeypatch, quick):
     monkeypatch.setattr(pad, 'exchange', lambda *_: pytest.fail('sent'))
     pad.answer_blink()
     assert not (quick / 'blinked').exists()
+
+
+def test_the_loop_starts_with_the_steady_colour(monkeypatch, quick):
+    lights = Lights(255)
+    monkeypatch.setattr(pad, 'exchange', lights)
+    monkeypatch.setattr(pad.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(pad, 'sensors', lambda: (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(SystemExit):
+        pad.run()
+    assert (lights.effect[2], tuple(lights.effect[6:9])) == (1, pad.COLORS[pad.STEADY])
