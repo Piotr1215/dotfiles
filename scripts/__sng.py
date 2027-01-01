@@ -6,7 +6,9 @@ tmux session, so that it can be asked to join. One started by hand has no agent'
 after it joins: the mark its register call leaves there (__lib_bus_join.sh) gives its name.
 
   rows             pane id, name, the shown row and a ! when it needs Piotr or has news, per agent, by name;
-                   rows WIDTH FILE also writes the summary to FILE, from the same look at the agents
+                   rows WIDTH FILE puts the agents under a line for each bus group, adds the group and "mute"
+                   for one the bus does not hear to each row, and writes the summary to FILE, from the
+                   same look at the agents
   summary          how many agents need Piotr or work, and who holds the graphics card
   screen PANE      the pane's screen, redrawn as it changes, without its empty prompt
   card PANE        that agent in the style of the Alt+M panel: its state, Piotr's last words to it, its last to him
@@ -34,7 +36,7 @@ SESSIONS = os.environ.get('SNG_SESSIONS', f'{HOME}/.claude*/sessions')
 PROJECTS = os.environ.get('SNG_PROJECTS', f'{HOME}/.claude*/projects')
 IN_FRONT = '&&:#{pane_active},#{&&:#{window_active},#{session_attached}}'   # tmux: is it on his screen
 FIELDS = ('pane_id', '@agent_name', 'session_name', 'pane_pid', '@claude_state', '@claude_state_since', '@agent_wait',
-          '@session_waits', '@agent_human_input', '@agent_resumed', '@claude_goal', '@claude_goal_full', '@claude_label', '@agent_model', '@agent_resume_handle', '@agent_seen', '@agent_prs', 'pane_current_path', 'pane_tty', '@agent_bus', '@agent_bus_name', IN_FRONT)
+          '@session_waits', '@agent_human_input', '@agent_resumed', '@claude_goal', '@claude_goal_full', '@claude_label', '@agent_model', '@agent_resume_handle', '@agent_seen', '@agent_prs', 'pane_current_path', 'pane_tty', '@agent_bus', '@agent_bus_name', '@agent_group', IN_FRONT)
 ANSI = re.compile(r'\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b]*\x1b\\')
 RULE = re.compile(r'^─{10,}')
 JOB = re.compile(r'/tasks/([^/]+)\.output$')   # what an agent leaves running writes here
@@ -48,16 +50,21 @@ TICKS = os.sysconf('SC_CLK_TCK')
 # Who stays off the bus and what asks a session to join are the auto-join's own, so both come from its file.
 JOIN_LIB = os.environ.get('SNG_JOIN_LIB', f'{HOME}/.claude/scripts/__lib_bus_join.sh')
 JOIN_KEY = 'C-x'
+# Who is in which group: what the bus hears now, which is also how it delivers, and what register calls wrote down.
+PRESENCE = os.environ.get('AGENTS_PRESENCE_HELPER', f'{os.path.dirname(os.path.realpath(__file__))}/__agents_presence.sh')
+LEDGER = os.environ.get('AGENTS_SESSION_LEDGER', f'{HOME}/.claude/data/agent-sessions.tsv')
 # Arguments that make a program answer one prompt and end, and those that make it a server.
 ONE_SHOT = {'claude': {'-p', '--print', '--input-format'}, 'codex': {'exec', 'e', 'review'},
             'agy': {'-p', '--print', '--prompt', '--input-format'}}
 SERVERS = {'app-server', 'mcp-server', 'exec-server', 'mcp'}
-LINE = 'line'   # in place of a pane id: the line in the list above the sessions off the bus
+TEAMS = os.environ.get('MS_TEAM_STATE') or f'{HOME}/.local/state/ms-team'   # a folder per team that ms team started
+LINE = 'line'   # begins what a line in the list has in place of a pane id; the group it stands above follows
 NOT_TYPED = re.compile(r'<(dm|bcast|channel|environment_context|skill|hook_prompt)\b|# AGENTS\.md')   # in Codex these come in as his messages
 # His message over the bus, as Claude Code records it and as Codex does.
 HUMAN = re.compile(r'(?:\A<channel [^>]*from_agent="human[^>]*>\s*<(?:bcast|dm)[^>]*> [\d:]+ \[[^]]*\]'
                    r'|\A<(?:bcast|dm)[^>]*> \[[^]]*\] \[HUMAN[^]]*\]) ?(.*?)\s*(?:</channel>|\Z)', re.DOTALL)
 ISSUE = re.compile(r'\b(?:DEVOPS|DOC|ENGAI|ENGPLAT|IT)-\d+\b')
+CAPTAIN = '\x1b[1;38;5;16;48;5;220mCAPTAIN\x1b[0m'   # a colour that nothing else in the list has
 COLOUR = {'needs you': '1;38;5;215', 'working': '32', 'job runs': '32', 'waits': '36', 'done': '2', 'idle': '2'}
 SLEEPERS, SHELLS = {'sleep', 'tail', 'inotifywait'}, {'bash', 'zsh', 'sh', 'timeout'}
 HEADER = 21   # rows of a card above the answer; __sng.sh keeps them in place while it scrolls
@@ -212,6 +219,45 @@ def agents(only=None, off=True):
             name in SLEEPERS or name in SHELLS or seconds < 3 for name, seconds in at_work)
         pane['session'] = None if pane['tagged'] else session_of(pane)
     return [p for p in found if not p['off_bus'] or p['session']]
+
+
+def team(group):
+    """The members in the plan that ms team wrote for a group, the captain first, or none."""
+    try:
+        with open(f'{TEAMS}/{os.path.basename(group)}/plan.json') as f:
+            plan = json.load(f)
+        return plan['members'] if plan['team'] == group else []
+    except (OSError, ValueError, LookupError, TypeError):
+        return []
+
+
+def find_groups(panes):
+    """Gives each of PANES its bus group, "" when nobody knows it, whether the bus hears it now, and its
+    part in the team that group is."""
+    beats = subprocess.run([PRESENCE, '--rows'], capture_output=True, text=True, check=False).stdout.splitlines()
+    beats = sorted((x for x in (line.split('\t') for line in beats) if len(x) == 5), key=lambda x: number(x[4]))
+    now = {name: group for _, name, group, _, _ in beats}
+    try:
+        with open(LEDGER) as f:
+            ledger = [x for x in (line.rstrip('\n').split('\t') for line in f) if len(x) == 4]
+    except OSError:
+        ledger = []
+    for pane in panes:
+        names = [] if pane['off_bus'] else [x for x in (pane.get('@agent_name'), pane.get('@agent_bus_name')) if x]
+        pane['heard'] = any(name in now for name in names)
+        if pane['heard']:
+            pane['group'] = next(now[name] for name in names if name in now)
+        else:
+            # One that is mute for a moment keeps its place. Codex adds a row at each register call, so its last
+            # one counts. Claude Code adds none that is there already, so one that went back to an earlier group
+            # has another group last; its register call also sets the pane's tag, which Codex removes.
+            wrote = [group for session, name, group, _ in ledger if session == pane['session_name'] and name in names]
+            tag = pane.get('@agent_group', '')
+            pane['group'] = tag if tag in wrote else wrote[-1] if wrote else ''
+        # A finished team leaves its plan behind, so the name has to be in it as well.
+        part = next(((n, x) for n, x in enumerate(team(pane['group'])) if x.get('name') in names), (None, {}))
+        pane['captain'], role = part[0] == 0, part[1].get('role') or ''
+        pane['role'] = '' if pane['captain'] and role == 'captain' else role
 
 
 def cpu_seconds(agent):
@@ -422,14 +468,35 @@ def unread(pane, state, since):
 
 
 def places_before():
-    """Where each row stood in the list that is open, so that none jumps while he looks: a session that
-    just joined goes to the end of the agents, and by its name only when the list is opened again."""
+    """Where each row and each group stood in the list that is open, so that none jumps while he looks: one
+    that just joined a group goes to its end, a new group after the others, and by name only when the list
+    is opened again."""
     try:
         with open(os.environ['SNG_ROWS']) as f:
             items = f.read().split('\0')
     except (KeyError, OSError):
         return {}
-    return {(x[0], x[-1] == 'off'): n for n, x in enumerate(item.split('\t') for item in items if item)}
+    places = {}
+    for n, item in enumerate(filter(None, items)):
+        pane, _, _, flag, group = [*item.split('\t'), ''][:5]
+        for key in ((pane, flag == 'off', group), group):
+            places.setdefault(key, n)
+    return places
+
+
+def divider(label, count, wide, words=()):
+    """A line of the list that is no agent: LABEL, and COUNT when there is one, across the WIDE columns."""
+    after = f' · {count}' if count else ''
+    most = wide - len(after) - 5   # the number stays in sight, however long the name
+    line = f"── {label if len(label) <= most else label[:most - 1] + '…'}{after} "
+    # fzf has no row that a query leaves alone. This one holds the text of the rows it is for, past its
+    # right edge, so it stays as long as a query finds any of them.
+    return f"\x1b[38;5;244m{line:─<{max(wide, 50)}}\x1b[0m{hidden(' '.join(words), wide)}"
+
+
+def hidden(text, wide):
+    """TEXT that a query finds and nobody sees: past the right edge of a list of WIDE columns."""
+    return f"{' ' * max(wide, 50)}\x1b[8m{text}\x1b[0m"
 
 
 def rows(wide=None, facts=None):
@@ -438,7 +505,10 @@ def rows(wide=None, facts=None):
     panes, events, now = agents(off=bool(wide)), settled(), time.time()
     held, _ = card_holders(panes)
     width = max((len(p['name']) for p in panes), default=0)
-    out, states, words, before = [], [], [], places_before() if wide else {}
+    out, states, words, before = [], [], {}, places_before() if wide else {}
+    if wide:
+        find_groups(panes)
+        led = {p['group'] for p in panes if p['captain']}
     for pane in panes:
         state, since, text = describe(pane, filed(events, pane))
         states.append(state)
@@ -453,31 +523,43 @@ def rows(wide=None, facts=None):
             text = f'not on the bus · {text}' if text else 'not on the bus'
         if wide:
             most = max(int(wide), 50)
+            text = ' · '.join(x for x in (pane['role'], text) if x)
+            # Before the name, where it is in sight in a narrow list too: he opens the list to find the captains.
+            rank = f'{CAPTAIN} ' if pane['captain'] else ''
+            room = most - 18 - len(ANSI.sub('', rank))
             # Fixed columns: the eye runs down the names on the left and the states on the right.
-            shown = f"{dot} \x1b[1m{name:<{most - 18}}\x1b[0m \x1b[{hue}m{state:<9}\x1b[0m\x1b[38;5;248m{old:>6}\x1b[0m"
+            shown = f"{dot} {rank}\x1b[1m{name:<{room}}\x1b[0m \x1b[{hue}m{state:<9}\x1b[0m\x1b[38;5;248m{old:>6}\x1b[0m"
             # Two lines always, or a longer note would push the rows below it down.
             # fzf cuts blanks at the end of a row, so an empty line holds a blank it takes for a letter.
             says = [*textwrap.wrap(text, most - 2, max_lines=2, placeholder=' …'), '\u2800', '\u2800'][:2]
-            shown += ''.join(f'\n  \x1b[38;5;248m{x}\x1b[0m' for x in says)
+            group = pane['group']
+            shown += hidden(group, int(wide)) + ''.join(f'\n  \x1b[38;5;248m{x}\x1b[0m' for x in says)
         else:
             shown = f"{name:<{width}}{dot}\x1b[{hue}m{state:<9}\x1b[0m {old:>5}  {text}"
         flag = 'off' if off else '!' if new or state == 'needs you' else ''   # C-g stops at a !
-        out.append(((off, before.get((pane['pane_id'], off), math.inf), name), f"{pane['pane_id']}\t{name}\t{shown}\t{flag}"))
-        words.append(' '.join(ANSI.sub('', shown).split()))
+        row = f"{pane['pane_id']}\t{name}\t{shown}\t{flag}"
+        if not wide:
+            out.append((name, row))
+            continue
+        # The groups, those with a captain first, then the agents whose group nobody knows, then the sessions off the bus.
+        part = (off, not group, before.get(group, math.inf), group not in led, group)
+        out.append(((*part, not pane['captain'], before.get((pane['pane_id'], off, group), math.inf), name), f"{row}\t{group}\t{'' if off or pane['heard'] else 'mute'}"))
+        words.setdefault(part, []).append(' '.join(ANSI.sub('', shown).split()))
     remember_cpu(panes)
     if facts:
         with open(facts, 'w') as f:
             print(totals(panes, states, *card_holders(panes)), file=f)
     if wide:
-        most = max(int(wide), 50)
+        for part, texts in words.items():
+            if not part[0]:
+                label = divider(part[-1] or 'group not known', len(texts), int(wide), texts)
+                out.append(((*part, False, -1, ''), f"{LINE} {part[-1]}\t\t{label}\t\t{part[-1]}\t"))
         # There with none below it too: a line that is missing reads as a line that is broken.
         label = 'not on the bus' if any(p['off_bus'] for p in panes) else 'not on the bus: none'
-        line = f"── {label} {'─' * (most - len(label) - 4)}"
-        # fzf has no row that a query leaves alone. This one holds the text of every row, past its
-        # right edge, so it stays as long as a query finds any of them.
-        out.append(((True, -1, ''), f"{LINE}\t\t\x1b[38;5;244m{line}\x1b[0m{' ' * most}\x1b[8m{' '.join(words)}\x1b[0m\t"))
+        label = divider(label, 0, int(wide), [x for texts in words.values() for x in texts])
+        out.append(((True, True, -1), f"{LINE}\t\t{label}\t\t\t"))
     # By name, never by state: a row that moves on its own is lost to the eye. Sessions off the bus come
-    # after all agents, so one that starts or ends moves no agent.
+    # after all agents, so one that starts or ends moves no agent. A captain is the first of its group.
     for _, line in sorted(out):
         print(line, end='\0' if wide else '\n')
 
@@ -809,6 +891,7 @@ def card(pane):
     agent = next(iter(agents(only=pane)), None)
     if agent is None:
         return
+    find_groups([agent])
     now, full = time.time(), int(os.environ.get('FZF_PREVIEW_COLUMNS', '80')) - 1
     wide = min(full, 130)   # longer lines are hard to read, so his words and the answer keep to this
     state, since, text = describe(agent, filed(settled(), agent))
@@ -829,9 +912,10 @@ def card(pane):
     # in JOB. The same rows with the same height for every agent, so each fact has its own place on the
     # screen. Only the answer, the last one, is as long as it is; fzf scrolls it.
     needs = text if state in ('needs you', 'waits') else ''
-    on_bus = f'not on the bus, {JOIN_KEY} asks it to join' if agent['off_bus'] else 'on the bus'
+    rank = ''.join(f' · {x}' for x in ('CAPTAIN' if agent['captain'] else '', agent['role']) if x)
+    on_bus = f'not on the bus, {JOIN_KEY} asks it to join' if agent['off_bus'] else f"on the bus, group {agent['group'] or 'not known'}"
     facts = [
-        ('AGENT', 1, f"{agent['name']}\x1b[22;38;5;248m · {on_bus}", '1'),
+        ('AGENT', 1, f"{agent['name']}{rank} · {on_bus}", '1'),
         ('RUNS ON', 1, runs_on(agent, path), '0'),
         ('TASK', 1, task, '0'),
         ('STATUS', 1, f'{state} {age(since, now)}', COLOUR.get(state, '0')),
@@ -867,6 +951,10 @@ def card(pane):
             lines = textwrap.wrap(' '.join(value.split()), (wide if label == 'YOU' else full) - SIDE, max_lines=high, placeholder=' …') or [' ']
         else:
             lines, colour = ['N/A'], '2'
+        if label == 'AGENT':   # coloured after it is cut, which counts a colour as letters
+            name, dot, rest = lines[0].partition(' · ')
+            grey = '\x1b[22;38;5;248m'
+            lines = [name + grey + dot + (rest.replace('CAPTAIN', CAPTAIN + grey, 1) if agent['captain'] else rest)]
         put(label, lines + [' '] * (high - len(lines)), colour)
 
     print('\n'.join(out), flush=True)

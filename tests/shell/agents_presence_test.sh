@@ -75,6 +75,9 @@ groups=$(read_mode --groups)
 if [[ "$groups" == "status" ]]; then ok "readers filter past the TTL"
 else bad "readers filter past the TTL (got: ${groups//$'\n'/,})"; fi
 
+if [[ "$(read_mode --rows)" == "live-cafe1234"$'\t'"live"$'\t'"status"$'\t'"serval"$'\t'"$NOW" ]]; then ok "--rows gives a program the live rows as they are"
+else bad "--rows gives a program the live rows as they are"; fi
+
 echo "== a tail prunes what it inherits =="
 NOW=$(now_ms)
 run_tail "$(beat live-cafe1234 live status serval "$NOW")"

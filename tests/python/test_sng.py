@@ -21,7 +21,8 @@ def bus(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE')}
     env.update(SNG_SETTLED=str(tmp_path / 'events'), SNG_WATCHER=str(tmp_path / 'card'), SNG_NOTES=str(tmp_path),
                SNG_PROJECTS=str(tmp_path / 'projects'), SNG_SESSIONS=str(tmp_path / 'sessions'), SNG_ONCE='1', SNG_OLLAMA_SEEN=str(tmp_path / 'ollama'), SNG_KEPT=str(tmp_path / 'kept'), SNG_JOIN_LIB=str(tmp_path / 'join.sh'), FZF_PREVIEW_LINES='20',
-               FZF_PREVIEW_COLUMNS='100')
+               FZF_PREVIEW_COLUMNS='100', AGENTS_PRESENCE_CACHE=str(tmp_path / 'beats'), AGENTS_SESSION_LEDGER=str(tmp_path / 'ledger'),
+               MS_TEAM_STATE=str(tmp_path / 'teams'))
 
     # The two things sng takes from the auto-join's file; test_bus_join.sh in ~/.claude holds the real one to them.
     (tmp_path / 'join.sh').write_text('bus_join_ask() { printf "please join as %s" "$1"; }\nbus_join_exempt() { [[ -n "${REPLY_DRAFTER:-}" ]]; }\n')
@@ -30,6 +31,11 @@ def bus(tmp_path):
         def tmux(self, *args):
             return subprocess.run(['tmux', '-S', socket, '-f', '/dev/null', *args], env=env, capture_output=True, text=True,
                                   check=True).stdout.strip()
+
+        def hears(self, name, group, ago=0):
+            """The bus got a sign of life from NAME in GROUP, AGO seconds ago."""
+            with open(tmp_path / 'beats', 'a') as f:
+                f.write(f'{name}-1\t{name}\t{group}\there\t{int((time.time() - ago) * 1000)}\n')
 
         def agent(self, name, script='sleep 60', **options):
             pane = self.tmux('new-session', '-d', '-x', '120', '-y', '30', '-s', f's-{name}', '-P', '-F', '#{pane_id}', 'bash', '-c', script)
@@ -223,12 +229,16 @@ def test_a_dot_marks_an_answer_he_has_not_seen(bus):
 def test_the_list_can_be_small_cards(bus):
     bus.agent('a', claude_state='working', claude_goal='a long story ' * 20)
     bus.agent('b', claude_state='idle')
-    *cards, line = sorted(bus.sng('rows', '60').rstrip('\0').split('\0'), key=lambda x: x.startswith('line\t'))
+    bus.hears('a', 'team')
+    bus.hears('b', 'team')
+    group, *cards, line = bus.sng('rows', '60').rstrip('\0').split('\0')
+    assert group.split('\t')[2].startswith('── team · 2 ──')
     assert '── not on the bus: none ──' in line   # there with no such session too
     assert len(cards) == 2
     first = cards[0].split('\t')[2].splitlines()
     assert len(first) == 3 and first[0].split()[0] == 'a' and re.search(r'working +\S*$', first[0]) and first[2].endswith('…')
-    assert all(len(x) <= 60 for x in first)
+    assert first[0][60:].strip() == 'team' and first[0][60:].startswith(' ' * 60)   # out of sight, for a query
+    assert all(len(x) <= 60 for x in first[1:])
     assert len(cards[1].split('\t')[2].splitlines()) == 3   # one height, so no row pushes another
 
 
@@ -389,16 +399,17 @@ def test_a_session_off_the_bus_stands_after_the_agents_and_counts_for_none(bus):
     pane = bus.stranger('aaa', 'exec -a claude sleep 60')
     bus.tmux('set', '-p', '-t', pane, '@agent_wait', f'x {bus.now}')   # even a question does not make it need him
     time.sleep(0.5)
-    rows = bus.sng('rows', '60').split('\0')[:-1]
-    assert [r.split('\t')[0] == 'line' for r in rows] == [False, True, False]   # the line stands between the two kinds
+    bus.hears('zed', 'team')
+    rows = bus.sng('rows', '60').split('\0')[1:-1]   # past the line of the group
+    assert [r.split('\t')[0].startswith('line') for r in rows] == [False, True, False]   # the line stands between the two kinds
     assert [r.split('\t')[1] for r in rows] == ['zed', '', 'aaa']
-    assert '── not on the bus ──' in rows[1] and rows[1].endswith('\t') and 'aaa' in rows[1]   # a query for aaa finds it too
-    assert '○' in rows[2] and 'not on the bus' in rows[2] and rows[2].endswith('\toff') and '○' not in rows[0]
+    assert '── not on the bus ──' in rows[1] and rows[1].endswith('\t\t\t') and 'aaa' in rows[1]   # a query for aaa finds it too
+    assert '○' in rows[2] and 'not on the bus' in rows[2] and rows[2].split('\t')[3:] == ['off', '', ''] and '○' not in rows[0]
     assert [r.split('\t')[1] for r in bus.sng('rows').splitlines()] == ['zed']   # --list and completion: agents only
     assert bus.sng('summary').splitlines()[0] == '1 live, 0 need you, 1 working, 1 not on the bus'
     card = bus.sng('card', pane)
     assert re.search(r'AGENT: +aaa · not on the bus, C-x asks it to join\n', card) and re.search(r'NEEDS: +a permission question', card)
-    assert re.search(r'AGENT: +zed · on the bus\n', bus.sng('card', bus.tmux('list-panes', '-t', 's-zed', '-F', '#{pane_id}')))
+    assert re.search(r'AGENT: +zed · on the bus, group team\n', bus.sng('card', bus.tmux('list-panes', '-t', 's-zed', '-F', '#{pane_id}')))
     assert re.search(r'RUNS ON: +Claude', card)
 
 
@@ -425,13 +436,15 @@ def test_it_asks_a_session_to_join_and_leaves_an_agent_alone(bus):
         start = f.read().rpartition(')')[2].split()[19]
     bus.tmux('set', '-p', '-t', pane, '@agent_bus', f'{pid}:{start}')
     bus.tmux('set', '-p', '-t', pane, '@agent_bus_name', 'joined')
-    rows = bus.sng('rows', '60').split('\0')[:-1]
+    bus.hears('a', 'team')
+    bus.hears('joined', 'team')
+    rows = bus.sng('rows', '60').split('\0')[1:-1]
     assert [r.split('\t')[1] for r in rows] == ['a', 'joined', ''] and '○' not in rows[1] and 'not on the bus' not in rows[1]
     assert [r.split('\t')[1] for r in bus.sng('rows').splitlines()] == ['a', 'joined']   # completion: it has a name now
     assert bus.sng('summary').splitlines()[0].startswith('2 live,')
     assert bus.sng('join', pane) == 'joined is on the bus already\n'
     bus.tmux('set', '-p', '-t', pane, '@agent_bus', f'{pid}:1')   # a mark left by a process that is gone
-    assert 'not on the bus' in bus.sng('rows', '60').split('\0')[2]
+    assert 'not on the bus' in bus.sng('rows', '60').split('\0')[3]
 
 
 def test_nothing_is_typed_where_a_shell_is_in_front_of_the_session(bus):
@@ -443,6 +456,8 @@ def test_nothing_is_typed_where_a_shell_is_in_front_of_the_session(bus):
 
 
 def test_no_row_changes_its_place_while_the_list_is_open(bus):
+    for name in ('mid', 'abe', 'aaron'):
+        bus.hears(name, 'team')
     bus.agent('mid', claude_state='idle')
     late = bus.stranger('zz', 'exec -a claude sleep 60')
     time.sleep(0.5)
@@ -453,7 +468,7 @@ def test_no_row_changes_its_place_while_the_list_is_open(bus):
     def names():   # a refresh: what it gives is what the list shows next
         shown = bus.sng('rows', '60')
         open_list.write_text(shown)
-        return [r.split('\t')[1] for r in shown.split('\0')[:-1]]
+        return [r.split('\t')[1] for r in shown.split('\0')[1:-1]]
 
     bus.agent('abe', claude_state='idle')
     assert names() == ['mid', 'abe', '', 'zz']   # a new agent goes last, though by name it is first
@@ -464,3 +479,89 @@ def test_no_row_changes_its_place_while_the_list_is_open(bus):
     assert names() == ['mid', 'abe', 'aaron', '']   # joined: the end of the agents, the line below it
     open_list.write_text('')   # opened again
     assert names() == ['aaron', 'abe', 'mid', '']
+
+
+def listed(bus):
+    """The list as it reads from the top: a group's line by its label, a row by its name."""
+    rows = [r.split('\t') for r in bus.sng('rows', '60').split('\0')[:-1]]
+    return [r[1] or re.match('── (.*?) ──', r[2])[1] for r in rows]
+
+
+def test_agents_stand_under_their_group_as_the_bus_has_it(bus):
+    for name, group in {'one': 'zoo', 'two': 'default', 'three': 'zoo', 'lost': ''}.items():
+        bus.agent(name, agent_group='a stale tag')
+        if group:
+            bus.hears(name, 'where it was', ago=5)
+            bus.hears(name, group)   # it registered again: the newest counts
+    bus.agent('triage')
+    bus.hears('triage', 'zoo')   # listed under another name than it has on the bus
+    bus.stranger('stray')
+    time.sleep(0.5)
+    assert listed(bus) == ['default · 1', 'two', 'zoo · 3', 'one', 's-triage', 'three', 'group not known · 1', 'lost', 'not on the bus', 'stray']
+    rows = {r.split('\t')[1]: r.split('\t') for r in bus.sng('rows', '60').split('\0')[:-1]}
+    assert rows['one'][3:] == ['', 'zoo', ''] and rows['lost'][3:] == ['', '', 'mute'] and rows['stray'][3:] == ['off', '', '']
+    ids = [r.split('\t')[0] for r in bus.sng('rows', '60').split('\0')[:-1]]
+    assert len(set(ids)) == len(ids)   # fzf finds the cursor's row again by it
+
+
+@pytest.mark.parametrize('wrote, tag, group', [
+    (['old', 'new'], '', 'new'),   # Codex: a row at each register call, no tag
+    (['first', 'second'], 'first', 'first'),   # Claude Code went back to a group whose row was there already
+    (['only'], 'set by a launcher', 'only'),
+    ([], 'set by a launcher', 'group not known'),
+])
+def test_an_agent_the_bus_does_not_hear_is_placed_by_its_register_calls(bus, wrote, tag, group):
+    bus.agent('a', **({'agent_group': tag} if tag else {}))
+    bus.hears('a', 'heard too long ago', ago=90)
+    (bus.tmp / 'ledger').write_text(''.join(f's-a\ta\t{g}\ta-1\n' for g in wrote) + 'elsewhere\ta\tother\ta-1\ns-a\thelper\tother\th-1\n')
+    assert listed(bus)[0] == f'{group} · 1'
+    assert bus.sng('rows', '60').split('\0')[1].endswith('\tmute')
+
+
+def test_no_group_changes_its_place_while_the_list_is_open(bus):
+    bus.agent('a')
+    bus.agent('b')
+    bus.agent('c')
+    for name, group in {'a': 'mid', 'b': 'zoo', 'c': 'zoo'}.items():
+        bus.hears(name, group)
+    open_list = bus.tmp / 'rows'
+    open_list.write_text(bus.sng('rows', '60'))
+    bus.env['SNG_ROWS'] = str(open_list)
+    bus.agent('d')
+    bus.hears('d', 'abc')
+    bus.hears('b', 'mid', ago=-1)   # b changes its group
+    assert listed(bus) == ['mid · 2', 'a', 'b', 'zoo · 1', 'c', 'abc · 1', 'd', 'not on the bus: none']
+    open_list.write_text('%1\ta\tshown\t\0')   # left open from before rows had a group
+    assert listed(bus)[0] == 'abc · 1'
+
+
+def test_the_number_of_a_group_stays_in_sight_in_a_narrow_list(bus):
+    bus.agent('a')
+    bus.hears('a', 'a-group-with-a-very-long-name')
+    line = bus.sng('rows', '26').split('\0')[0].split('\t')[2]
+    assert line[:26] == '── a-group-with-a-v… · 1 ─' and 'a-group-with-a-very-long-name' in line[50:]
+
+
+def test_the_captain_of_a_team_stands_first_and_says_so(bus):
+    def plan(team, *members):
+        (bus.tmp / 'teams' / team).mkdir(parents=True)
+        (bus.tmp / 'teams' / team / 'plan.json').write_text(json.dumps({'team': team, 'members': [{'name': n, 'role': r} for n, r in members]}))
+
+    plan('crew', ('zed', 'architect'), ('abe', 'tester'))
+    plan('old', ('gone', 'captain'))   # finished; somebody else uses the name of its group now
+    plan('boats', ('boss', 'captain'))
+    panes = {name: bus.agent(name, claude_state='idle', claude_goal='sailing') for name in ('abe', 'zed', 'new', 'gone', 'boss', 'plain')}
+    for name, group in {'abe': 'crew', 'zed': 'crew', 'new': 'old', 'gone': 'aft', 'boss': 'boats', 'plain': 'aft'}.items():
+        bus.hears(name, group)   # "gone" is in no team now, whatever an old plan says
+    assert listed(bus) == ['boats · 1', 'boss', 'crew · 2', 'zed', 'abe', 'aft · 2', 'gone', 'plain', 'old · 1', 'new', 'not on the bus: none']
+    rows = {r.split('\t')[1]: [x.split() for x in r.split('\t')[2].splitlines()] for r in bus.sng('rows', '60').split('\0')[:-1]}
+    assert rows['zed'][0][:3] == ['CAPTAIN', 'zed', 'idle'] and rows['zed'][1] == ['architect', '·', 'sailing']
+    assert rows['abe'][0][:2] == ['abe', 'idle'] and rows['abe'][1] == ['tester', '·', 'sailing']
+    assert rows['boss'][0][0] == 'CAPTAIN' and rows['boss'][1] == ['sailing']   # the word once
+    assert not any('CAPTAIN' in word for name in ('abe', 'new', 'gone', 'plain') for line in rows[name] for word in line)
+    cards = {name: bus.sng('card', pane) for name, pane in panes.items()}
+    assert re.search(r'AGENT: +zed · CAPTAIN · architect · on the bus, group crew\n', cards['zed'])
+    assert re.search(r'AGENT: +abe · tester · on the bus, group crew\n', cards['abe'])
+    assert re.search(r'AGENT: +gone · on the bus, group aft\n', cards['gone'])
+    (bus.tmp / 'teams/crew/plan.json').write_text('{"team": "cr')   # being written
+    assert listed(bus)[5:8] == ['crew · 2', 'abe', 'zed']

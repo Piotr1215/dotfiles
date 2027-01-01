@@ -35,6 +35,8 @@ usage:
   --groups          print live group names, one per line
   --agents          print live agent names, one per line
   --list            print live agents as name/group/host/age
+  --rows            print the live rows as they are kept: id, name, group, host and
+                    ts, tab-separated, for a program
   --sample [secs]   one-shot sample into the cache without the tailer running.
                     Needs a full heartbeat interval (default 11s) to see every
                     agent.
@@ -131,6 +133,9 @@ case "${1:-}" in
         ;;
     --agents)
         live_rows | cut -f2 | sort -u
+        ;;
+    --rows)
+        live_rows
         ;;
     --list)
         now="$(now_ms)"

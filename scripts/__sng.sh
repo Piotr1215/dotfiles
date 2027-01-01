@@ -10,12 +10,15 @@
 #
 # In the list, agents that need Piotr come first, with their question. C-r answers one
 # from here: the words go into that agent's own prompt, since an agent does not take a
-# bus message as Piotr's yes. C-s tells or asks
-# all of them at once, as sna does, or types it into the prompts of those marked with Tab.
+# bus message as Piotr's yes. Agents stand under a line for the bus group they are in. C-s tells or asks
+# the whole group of the one under the cursor, over the bus, and C-s again all groups, as sna does; with
+# agents marked by Tab it types the message into their prompts instead. The line above the keys says who
+# gets it before it is sent. Typing a group's name finds its agents. The captain of a team that ms team
+# started is the first of its group and has the word before its name; typing "captain" finds them all.
 #
-# Sessions that are not on the agents bus stand after the agents, under a line the cursor steps over,
-# marked with a circle. C-x asks the one under the cursor, or the marked ones, to join; a message to
-# all does not reach them. No row changes its place while the list is open.
+# Sessions that are not on the agents bus stand after the agents, under a line of their own,
+# marked with a circle. C-x asks the one under the cursor, or the marked ones, to join; no message over
+# the bus reaches them. The cursor steps over the lines, and no row changes its place while the list is open.
 #
 # A program and not a zsh function, so it also works after ! in Claude Code, which has
 # no terminal: there the list opens in a tmux popup.
@@ -26,15 +29,17 @@ self=$(readlink -f "${BASH_SOURCE[0]}")
 here=$(dirname "$self")
 facts="$here/__sng.py"
 jump="${SNG_JUMP:-$here/__tmux_jump.sh}"
-keys='Enter:go  C-r:reply  Tab:mark  C-s:tell all, or the marked
-C-v:paste, pictures too  PgDn/PgUp:scroll answer
-C-g:next that needs you or has news
+presence="${AGENTS_PRESENCE_HELPER:-$here/__agents_presence.sh}"
+keys='Enter:go  C-r:reply  Tab:mark  C-v:paste, pictures too
+C-s:tell its group, twice: all, with marks: the marked
+C-g:next that needs you or has news  PgDn/PgUp:scroll
 C-l:its screen  C-o:links  C-t:type name  C-y:copy name
 C-x:ask a session to join the bus  Esc:back'
 # Nothing on this screen moves: the prompts have one width, every row and the card's header one
 # height, and all that the list has to say goes to a line of the footer that is always there.
 list_prompt='agents> '
 all_prompt='to all> '
+group_prompt=' group> '
 reply_prompt=' reply> '
 marked_prompt='marked> '
 card_window='right:68%:wrap:~21'   # the list needs only names and a short note each; ~21 is HEADER in __sng.py
@@ -49,13 +54,48 @@ list_width() {
 # How many rows are sessions that are not on the bus, which a message to all does not reach.
 off_bus() { tr '\n\0' ' \n' <"$SNG_ROWS" | awk -F'\t' '$4 == "off" { n++ } END { print n + 0 }'; }
 
+# Who gets a message to group $1, as the bus has it now; without a group, to all: sna leaves out the group
+# "human", which is only Piotr's own phone and voice bridges. A name and its group per line.
+reach() {
+    "$presence" --rows | GROUP="${1:-}" awk -F'\t' '
+        ENVIRON["GROUP"] == "" ? $3 != "human" : ($3 "") == (ENVIRON["GROUP"] "") { print $2 "\t" $3 }' | sort
+}
+
+# "3 agents" for the lines of $1.
+agents() { local n; n=$(grep -c . <<<"$1") || true; echo "$n agent$( ((n == 1)) || echo s)"; }
+
+# The line that says who gets the message to the group in $SNG_ROWS.group, which it brings up to date with
+# the bus, or fails when nobody does. The group stays the one C-s was pressed on, wherever the cursor goes.
+to_group() {
+    local group names here_too mute='' more
+    group=$(head -n1 "$SNG_ROWS.group")
+    names=$(reach "$group")
+    printf '%s\n' "$group" "$names" >"$SNG_ROWS.group"
+    [[ -n "$names" ]] || return 1
+    # Who of the list does not hear it, and how many hear it that are not in the list.
+    read -r here_too mute < <(tr '\n\0' ' \n' <"$SNG_ROWS" | GROUP="$group" awk -F'\t' '
+        $1 ~ /^%/ && $4 != "off" && ($5 "") == (ENVIRON["GROUP"] "") { if ($6 == "mute") mute = mute (mute ? ", " : "") $2; else n++ }
+        END { print n + 0, mute }') || true
+    more=$(($(grep -c . <<<"$names") - here_too))
+    printf 'Enter:send to %s in %s' "$(agents "$names")" "$group"
+    ((more <= 0)) || printf ', %s of them not in this list' "$more"
+    [[ -z "$mute" ]] || printf ', without %s (not heard on the bus)' "$mute"
+    printf '  Esc:cancel  C-s:all'
+}
+
 # Says $1 on the message line of the footer; "" clears it.
 say() { tr '\n' ' ' <<<"$1" >"$SNG_ROWS.said"; printf 'transform-footer(%s --footer)' "$self"; }
 
-# The footer: two lines of facts, the message line, the keys. Always as many lines.
+# The footer: two lines of facts, the message line, the keys. Always as many lines: a message that is too
+# long for its line covers the first keys, since it may be the end that says who gets what he writes.
 footer() {
+    local said=() below lines
+    mapfile -t said < <(fold -s -w "$(($(list_width) + 1))" "$SNG_ROWS.said" 2>/dev/null | sed 's/ *$//;/^$/d')
+    ((${#said[@]})) || said=(' ')
+    mapfile -t below <<<"$keys"
     cat "$SNG_ROWS.facts"
-    printf '\e[1;38;5;215m%s\e[0m\n%s\n' "$(cut -c "1-$(($(list_width) + 1))" "$SNG_ROWS.said" 2>/dev/null | sed 's/ *$//;s/^$/ /')" "$keys"
+    lines=("${said[@]/#/$'\e[1;38;5;215m'}" "${below[@]:${#said[@]}-1}")
+    printf '%s\e[0m\n' "${lines[@]:0:${#below[@]}+1}"
 }
 
 # The place in the list of the next row after place $1 that needs him or has news, or nothing.
@@ -65,12 +105,13 @@ next_news() { tr '\n\0' ' \n' <"$SNG_ROWS" | awk -F'\t' -v at="$1" '$4 ~ /!/ { i
 # Prints fzf actions; the last one takes the rest of the line, so its text needs no quotes.
 key() {
     local writing='' pane="${2:-}" name="${3:-}" text="${4:-}"
-    case "${FZF_PROMPT:-}" in "$reply_prompt") writing=one ;; "$all_prompt") writing=all ;; "$marked_prompt") writing=marked ;; esac
+    local listing="enable-search+rebind(change,tab)+change-prompt($list_prompt)"
+    case "${FZF_PROMPT:-}" in "$reply_prompt") writing=one ;; "$group_prompt") writing=group ;; "$all_prompt") writing=all ;; "$marked_prompt") writing=marked ;; esac
     case "$1" in
         reply) echo "unbind(change,tab)+disable-search+clear-query+change-prompt($reply_prompt)+$(say "Enter:send to $name  Esc:cancel")" ;;
         enter)
             # A query can leave the line alone in the list, and it leads nowhere.
-            [[ -n "$writing" ]] || { [[ "$pane" == line ]] || echo clear-multi+accept; return; }
+            [[ -n "$writing" ]] || { [[ "$pane" == line* ]] || echo clear-multi+accept; return; }
             if [[ "$writing" == marked ]]; then
                 local said no='' sent=0 to
                 for to in "${@:5}"; do
@@ -78,10 +119,20 @@ key() {
                     [[ "$said" == 'sent to '* ]] && sent=$((sent + 1)) || no="${no:-$said}"
                 done
                 said="sent to $sent of $(($# - 4))${no:+; $no}"
-                echo "clear-multi+track-current+clear-query+enable-search+rebind(change,tab)+change-prompt($list_prompt)+$(say "$said")"; return
+                echo "clear-multi+track-current+clear-query+$listing+$(say "$said")"; return
             fi
             local said
-            if [[ "$writing" == all && -n "${text// /}" ]]; then
+            if [[ "$writing" == group && -n "${text// /}" ]]; then
+                # It goes to those the line names. If others are in the group by now, he sees that first.
+                local shown line group
+                shown=$(<"$SNG_ROWS.group")
+                line=$(to_group) || { say 'not sent: nobody in that group is on the bus now  Esc:cancel'; return; }
+                [[ "$(<"$SNG_ROWS.group")" == "$shown" ]] || { say "not sent, the group has changed. $line"; return; }
+                group=${shown%%$'\n'*}
+                SND_FROM=human "${SNA_SND:-$HOME/.claude/scripts/snd}" --human -g "$group" "$text" >/dev/null 2>&1 ||
+                    { say "not sent: the bus did not take it. $line"; return; }
+                said="sent to $(agents "${shown#*$'\n'}") in $group"
+            elif [[ "$writing" == all && -n "${text// /}" ]]; then
                 "${SNG_SNA:-$here/__sna.sh}" --human "$text" >/dev/null 2>&1 && said='sent to all agents' || said='not every group of agents got it'
                 local off
                 off=$(off_bus)
@@ -91,29 +142,50 @@ key() {
                 # What did not go out stays in the line, so he need not write it again.
                 [[ "$said" == 'sent to '* || -z "${text// /}" ]] || { say "$said"; return; }
             fi
-            echo "track-current+clear-query+enable-search+rebind(change,tab)+change-prompt($list_prompt)+$(say "$said")" ;;
+            echo "track-current+clear-query+$listing+$(say "$said")" ;;
         esc)
             [[ -n "$writing" ]] || { echo abort; return; }
-            echo "track-current+clear-query+enable-search+rebind(change,tab)+change-prompt($list_prompt)+$(say "")" ;;
+            echo "track-current+clear-query+$listing+$(say "")" ;;
         tell)
-            if ((${FZF_SELECT_COUNT:-0})); then
+            # Of the group $4, which is $text here. A second C-s takes what he wrote to all, a third back.
+            local line
+            if [[ "$writing" == all && -s "$SNG_ROWS.group" ]]; then
+                line=$(to_group) || line='nobody in that group is on the bus now  Esc:cancel  C-s:all'
+                echo "change-prompt($group_prompt)+$(say "$line")"
+            elif [[ "$writing" == group ]]; then
+                local off='' names
+                names=$(reach)
+                (($(off_bus) == 0)) || off=", not the $(off_bus) off the bus"
+                echo "change-prompt($all_prompt)+$(say "Enter:send to all $(agents "$names") in $(cut -f2 <<<"$names" | sort -u | grep -c .) groups$off  Esc:cancel  C-s:only $(head -n1 "$SNG_ROWS.group")")"
+            elif [[ -n "$writing" ]]; then
+                return 0
+            elif ((${FZF_SELECT_COUNT:-0})); then
                 echo "unbind(change,tab)+disable-search+clear-query+change-prompt($marked_prompt)+$(say "Enter:send to the $FZF_SELECT_COUNT marked  Esc:cancel")"
             else
-                local off to='every agent'
-                off=$(off_bus)
-                ((!off)) || to="all but the $off off the bus"
-                echo "unbind(change,tab)+disable-search+clear-query+change-prompt($all_prompt)+$(say "Enter:send to $to  Esc:cancel")"
+                [[ "$pane" == %* && -n "$text" ]] || { say "${name:-this} is in no group on the bus: C-s on an agent tells its group"; return; }
+                printf '%s\n' "$text" >"$SNG_ROWS.group"
+                line=$(to_group) || { say "nobody in $text is on the bus now"; return; }
+                echo "unbind(change,tab)+disable-search+clear-query+change-prompt($group_prompt)+$(say "$line")"
             fi ;;
         join)
             [[ -z "$writing" ]] || return 0
             echo "clear-multi+$(say "$("$facts" join "${@:2}")")" ;;
         # The message goes to the row under the cursor, so the footer always names it.
         focus)
-            # The line above the sessions off the bus is no row: the cursor goes on the way it was going.
-            if [[ "$pane" == line ]]; then
-                local last=0
-                read -r last 2>/dev/null <"$SNG_ROWS.pos" || true
-                if ((FZF_POS == 1 || FZF_POS > last && FZF_POS < FZF_MATCH_COUNT)); then echo down; else echo up; fi
+            # A line is no row: the cursor goes on the way it was going, or back at an end of the list. A query
+            # can leave lines alone, so it turns only once and then stays.
+            if [[ "$pane" == line* ]]; then
+                local last=0 way='' turned=''
+                read -r last way turned 2>/dev/null <"$SNG_ROWS.pos" || true
+                [[ -n "$way" ]] || { ((FZF_POS > last)) && way=down || way=up; }
+                if [[ "$way" == up ]] && ((FZF_POS == 1)); then
+                    way=down turned+=x
+                elif [[ "$way" == down ]] && ((FZF_POS >= FZF_MATCH_COUNT)); then
+                    way=up turned+=x
+                fi
+                [[ "$turned" == xx ]] && return
+                echo "$last $way $turned" >"$SNG_ROWS.pos"
+                echo "$way"
                 return
             fi
             echo "${FZF_POS:-0}" >"$SNG_ROWS.pos"
@@ -182,7 +254,7 @@ case "${1:-}" in
     *)
         SNG_ROWS=$(mktemp)
         export SNG_ROWS
-        trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new,.pos}' EXIT
+        trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new,.pos,.group}' EXIT
         "$facts" rows "$(list_width)" "$SNG_ROWS.facts" >"$SNG_ROWS"   # one look at the agents for both
         [[ -s "$SNG_ROWS" ]] || { echo 'sng: no agents have a pane here' >&2; exit 2; }
         if ! { : </dev/tty; } 2>/dev/null; then
@@ -196,9 +268,9 @@ case "${1:-}" in
             --bind "enter:transform($self --key enter {1} {2} {q} {+1})" \
             --bind "esc:transform($self --key esc)" \
             --bind "ctrl-r:transform($self --key reply {1} {2})" \
-            --bind "ctrl-s:transform($self --key tell {+2})" \
+            --bind "ctrl-s:transform($self --key tell {1} {2} {5})" \
             --bind "ctrl-x:transform($self --key join {+1})" \
-            --bind 'right-click:transform([[ {1} == line ]] || echo toggle)' \
+            --bind 'right-click:transform([[ {1} == line* ]] || echo toggle)' \
             --bind "ctrl-v:transform($self --key paste {1} {2})" \
             --bind "ctrl-g:transform($self --key news {q})" \
             --bind "ctrl-l:transform($self --key screen)" \
