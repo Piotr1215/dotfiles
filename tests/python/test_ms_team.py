@@ -1,0 +1,250 @@
+"""ms team: what code guarantees around the model's pick. No model, no bus and no live tmux here."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+
+import pytest
+
+SCRIPT = Path(__file__).parents[2] / 'scripts/__ms_team.py'
+if not (Path.home() / '.claude/scripts/__spawn_session_name.py').exists():
+    pytest.skip('needs the ~/.claude scripts', allow_module_level=True)
+
+
+@pytest.fixture
+def team(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('ms_team', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, 'STATE', tmp_path / 'state')
+    monkeypatch.setattr(module, 'LEDGER', tmp_path / 'ledger.tsv')
+    return module
+
+
+QUESTIONS = ['overlap', 'need', 'lead', 'roles', 'specialist', 'hire', 'learn', 'count', 'strength', 'precedent']
+
+
+def member(**change):
+    return {'role': 'implementer', 'model': 'claude/opus', 'effort': 'high', 'resume': '', 'cwd': '/tmp',
+            'worktree': False, 'agent': '', 'hires': [], 'skills': [], 'learn': '', 'why': 'Clear work.', 'task': 'Build it.', **change}
+
+
+def pick(*members, **change):
+    return {'goal': 'It runs.', 'say': 'On it.', 'question': '', 'join': '', 'allies': [], 'standing': '', 'name': 'stats-app', 'members': list(members),
+            'checklist': dict.fromkeys(QUESTIONS, 'x'), **change}
+
+
+def facts(**change):
+    return {'request': 'build it', 'sessions': [], 'standing': [], 'skills': {}, 'specialists': {}, 'outside': {}, 'live': {}, 'precedents': [], 'codex_only': False, **change}
+
+
+SESSION = {'key': 's1', 'name': 'learn-ai-architect', 'session': 'abc', 'runner': 'codex', 'model': 'gpt-6.3-astra',
+           'effort': 'persistent', 'cwd': '/tmp', 'live': False}
+
+
+def git(repo, *args):
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / 'app'
+    path.mkdir()
+    git(path, 'init', '-q')
+    git(path, 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'start')
+    return path
+
+
+def test_resumed_member_keeps_what_its_transcript_records(team):
+    plan = team.staff(pick(member(resume='s1', model='claude/haiku', effort='low', cwd='/')), facts(sessions=[SESSION]), [])
+    got = plan['members'][0]
+    assert (got['runner'], got['model'], got['effort'], got['cwd'], got['name']) == \
+        ('codex', 'gpt-6.3-astra', 'persistent', '/tmp', 'learn-ai-architect')
+
+
+def test_running_session_is_not_resumed_twice(team):
+    with pytest.raises(SystemExit, match='still running'):
+        team.staff(pick(member(resume='s1')), facts(sessions=[SESSION]), ['learn-ai-architect'])
+
+
+def test_every_name_is_unique_and_free(team):
+    plan = team.staff(pick(member(), member(), member(role='tester')), facts(), ['stats-app', 'stats-app-2-tester'])
+    names = [m['name'] for m in plan['members']]
+    assert plan['team'] == 'stats-app-2'
+    assert names == ['stats-app-2-implementer', 'stats-app-2-implementer-2', 'stats-app-2-tester-2']
+    assert len({m['window'] for m in plan['members']}) == 3
+
+
+@pytest.mark.parametrize('change, says', [
+    ({'effort': 'persistent'}, 'persistent'),
+    ({'cwd': '/no/such/place'}, 'does not exist'),
+])
+def test_impossible_member_is_refused(team, change, says):
+    assert says in ' '.join(team.problems(pick(member(**change)), facts()))
+
+
+def test_twelve_members_and_a_new_project_are_fine(team):
+    new = str(Path.home() / 'dev/ms-team-test-never-made')
+    assert team.problems(pick(*[member(cwd=new) for _ in range(12)]), facts()) == []
+
+
+def test_schema_offers_only_what_the_facts_hold(team):
+    item = team.schema(facts(sessions=[SESSION], skills={'verify': ''}, codex_only=True))['properties']['members']['items']['properties']
+    assert item['resume']['enum'] == ['', 's1']
+    assert item['skills']['items']['enum'] == ['verify']
+    assert all(m.startswith('codex/') for m in item['model']['enum'])
+
+
+def test_worktree_only_when_picked_and_possible(team, repo, tmp_path):
+    plan = team.staff(pick(member(cwd=str(repo)), member(cwd=str(repo), worktree=True), member(cwd=str(tmp_path), worktree=True)),
+                      facts(), [])
+    assert [m['worktree'] for m in plan['members']] == [False, True, False]
+    team.prepare(plan)
+    shared, own, plain = plan['members']
+    assert shared['cwd'] == str(repo) and plain['cwd'] == str(tmp_path)
+    assert own['cwd'] == str(repo.parent / 'app-worktrees' / own['name'])
+    assert subprocess.run(['git', '-C', own['cwd'], 'branch', '--show-current'], capture_output=True, text=True,
+                          check=True).stdout.strip() == f"agent/{own['name']}"
+
+
+def test_every_brief_carries_the_marching_orders(team, repo):
+    plan = team.staff(pick(member(role='architect', cwd=str(repo)), member(), member(role='tester')), facts(), [])
+    team.prepare(plan)
+    captain = plan['members'][0]['name']
+    for n, me in enumerate(plan['members']):
+        text = (team.STATE / 'stats-app' / f'brief-{n}.md').read_text()
+        assert text.startswith('build it\n')
+        assert f'agent_register with name "{me["name"]}" and group "stats-app"' in text
+        assert 'It runs.' in text and me['task'] in text
+        assert all(m['name'] in text for m in plan['members'])
+        assert ('You are captain:' in text) == (me['name'] == captain)
+        assert (f'report to {captain}' in text) == (me['name'] != captain)
+
+
+def test_tmuxinator_config_has_one_window_per_member(team):
+    plan = team.staff(pick(member(), member(role='tester')), facts(), [])
+    config = json.loads(team.prepare(plan).read_text())
+    assert [list(w) for w in config['windows']] == [['implementer'], ['tester']]
+
+
+def test_launch_lines(team, monkeypatch):
+    plan = team.staff(pick(member(resume='s1'), member(model='claude/opus', effort='xhigh')), facts(sessions=[SESSION]), [])
+    codex, claude = team.command(plan, 0), team.command(plan, 1)
+    assert codex[1:5] == ['resume', 'abc', '--model', 'gpt-6.3-astra']
+    assert 'model_reasoning_effort="persistent"' in codex
+    assert claude[1:5] == ['--model', 'opus', '--effort', 'xhigh']
+
+
+def test_missing_reads_the_group_not_only_the_name(team):
+    plan = team.staff(pick(member(), member(role='tester')), facts(), [])
+    team.LEDGER.write_text('stats-app\tstats-app-implementer\tstats-app\tid1\nstats-app\tstats-app-tester\tdefault\tid2\n')
+    assert [m['name'] for m in team.missing(plan)] == ['stats-app-tester']
+
+
+def test_settings_come_from_the_last_turn(team, tmp_path):
+    codex = tmp_path / 'c.jsonl'
+    codex.write_text('\n'.join(json.dumps({'type': 'turn_context', 'payload': {'model': 'm', 'effort': e, 'cwd': '/tmp'}})
+                               for e in ('low', 'persistent')))
+    claude = tmp_path / 'a.jsonl'
+    claude.write_text('\n'.join(json.dumps({'type': 'assistant', 'effort': 'high', 'cwd': '/tmp', 'message': {'model': m}})
+                                for m in ('claude-opus-5-6', '<synthetic>')))
+    assert team.settings(codex, 'codex') == ('m', 'persistent', '/tmp')
+    assert team.settings(claude, 'claude') == ('claude-opus-5-6', 'high', '/tmp')
+
+
+def test_references(team):
+    found = [{'github': 'a/b'}]
+    assert team.references('continue gh issue 7 and DEVOPS-12', found)[0] == ['DEVOPS-12', 'a/b#7']
+    assert team.references('https://github.com/x/y/pull/3', [])[0] == ['x/y#3']
+
+
+def test_standing_agents_are_read_from_the_tmuxinator_configs(team):
+    keys = {row['key'] for row in team.standing()}
+    assert 'services:sysadmin' in keys
+    assert not any(key.startswith('poke:') for key in keys)
+
+
+def test_the_plan_answers_every_question_of_the_checklist(team):
+    fields = team.schema(facts())['properties']
+    assert list(team.CHECKLIST) == QUESTIONS == fields['checklist']['required']
+    shown = team.describe(team.staff(pick(member()), facts(), []))
+    assert all(question in shown for question in team.CHECKLIST.values())
+
+
+def test_designated_agent_runs_as_its_definition_says(team):
+    known = facts(specialists={'researcher': {'about': 'a', 'model': 'sonnet', 'effort': ''}})
+    plan = team.staff(pick(member(agent='researcher', model='codex/astra', effort='persistent')), known, [])
+    assert team.command(plan, 0)[1:7] == ['--agent', 'researcher', '--model', 'sonnet', '--effort', 'medium']
+
+
+def test_an_agent_without_the_bus_is_hired_and_does_not_join(team):
+    known = team.specialists()
+    assert known['strategist']['joins'] and known['gcp-reader']['joins'] and not known['notion-reader']['joins']
+    assert 'text-rewrite' not in known
+    assert 'sre-team-assistant' in team.outside(known, work=True) and 'sre-team-assistant' not in team.outside(known, work=False)
+    plan = team.staff(pick(member(hires=['notion-reader'])), facts(outside=team.outside(known, work=False)), [])
+    assert 'notion-reader (Agent tool, subagent_type "notion-reader")' in team.brief(plan, plan['members'][0])
+
+
+def test_precedent_is_finished_work_like_this_with_its_line_up(team, tmp_path, monkeypatch):
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(request='build a dashboard for disk usage'), [])
+    team.prepare(plan)
+    ledger = tmp_path / 'events.jsonl'
+    rows = [('done', 's-team', plan['members'][0]['name'], 'x', 'The dashboard shows disk usage.'),
+            ('done', 's-other', 'mail-fix', 'repair the mail sync', 'Mail arrives again.'),
+            ('open', 's-open', 'disk-two', 'build a disk usage dashboard', '')]
+    ledger.write_text('\n'.join(json.dumps({'kind': k, 'session': s, 'name': n, 'asked_for': a, 'outcome': o, 'at': '2027-01-01T10:00:00'})
+                                for k, s, n, a, o in rows))
+    monkeypatch.setattr(team.who, 'EVENTS', ledger)
+    found = team.precedents('a dashboard of my disk usage')
+    assert [p['session'] for p in found] == ['s-team']
+    assert found[0]['who'] == 'architect claude opus high, tester claude opus high'
+
+
+def test_a_team_never_takes_the_name_of_its_agent(team):
+    plan = team.staff(pick(member(resume='s1'), name='learn-ai-architect'), facts(sessions=[SESSION]), [])
+    assert (plan['team'], plan['members'][0]['name']) == ('learn-ai-architect-team', 'learn-ai-architect')
+
+
+def test_a_running_session_is_sent_back_to_the_coach(team):
+    said = team.problems(pick(member(resume='s1')), facts(sessions=[{**SESSION, 'live': True}]))
+    assert 'running now' in said[0] and 'learn-ai-architect' in said[0]
+
+
+def test_allies_hear_of_each_other(team):
+    other = {'disk-app': {'pane': '%9', 'captain': 'disk-app-architect', 'group': 'disk-app', 'about': 'team, goal: disk stats'}}
+    plan = team.staff(pick(member(), member(role='tester'), allies=['disk-app']), facts(live=other), [])
+    assert 'Agree with disk-app-architect' in team.brief(plan, plan['members'][0])
+    assert 'stats-app-implementer agrees with disk-app-architect' in team.brief(plan, plan['members'][1])
+
+
+def test_live_lists_teams_once_and_agents_alone(team, monkeypatch):
+    team.prepare(team.staff(pick(member(), member(role='tester')), facts(), []))
+    rows = [('%1', 'stats-app', 'implementer', 'stats-app-implementer', 'stats-app', '/tmp'),
+            ('%2', 'stats-app', 'tester', 'stats-app-tester', 'stats-app', '/tmp'),
+            ('%3', 'solo', 'zsh', 'mail-fix', '', '/tmp'), ('%4', 'mine', 'zsh', 'caller', '', '/tmp'),
+            ('%5', 'services', 'sysadmin', 'sysadmin', 'tasks', '/tmp'), ('%6', 'shell', 'zsh', '', '', '/tmp')]
+    monkeypatch.setattr(team, 'run', lambda *a, **k: '\n'.join('\x1f'.join(r) for r in rows))
+    monkeypatch.setattr(team, 'standing', lambda: [{'key': 'services:sysadmin'}])
+    found = team.live('%4')
+    assert {k: v['pane'] for k, v in found.items()} == {'stats-app': '%1', 'mail-fix': '%3'}
+    assert 'It runs.' in found['stats-app']['about']
+
+
+def test_an_undecided_coach_asks_and_goes_on_with_the_answer(team, monkeypatch):
+    plans = iter([pick(question='Desktop or web? Both fit.'), pick(member())])
+    seen = []
+    monkeypatch.setattr(team, 'gather', lambda request, cwd: seen.append(request) or facts(request=request))
+    monkeypatch.setattr(team, 'pick', lambda facts, model: next(plans))
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True, raising=False)
+    monkeypatch.setattr('builtins.input', lambda text: 'web')
+    assert team.decide('build it', 'haiku')[1]['members']
+    assert seen[1].startswith('build it') and seen[1].endswith('Piotr: web')
+
+
+def test_an_undecided_coach_stops_when_nobody_can_answer(team, monkeypatch):
+    monkeypatch.setattr(team, 'gather', lambda request, cwd: facts())
+    monkeypatch.setattr(team, 'pick', lambda facts, model: pick(question='Desktop or web?'))
+    monkeypatch.setattr('sys.stdin.isatty', lambda: False, raising=False)
+    with pytest.raises(SystemExit, match='Desktop or web'):
+        team.decide('build it', 'haiku')

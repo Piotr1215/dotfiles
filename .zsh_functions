@@ -791,6 +791,12 @@ function ms() {
         return 1
     fi
 
+    # ms team "<request>" picks the agents the request needs and starts them as one session.
+    if [[ $1 == team ]]; then
+        ~/dev/dotfiles/scripts/__ms_team.py "${@:2}"
+        return
+    fi
+
     tmuxinator start "$@"
 }
 
