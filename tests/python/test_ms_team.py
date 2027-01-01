@@ -329,3 +329,53 @@ def test_goal_and_team_lines_do_not_name_the_topic(team, monkeypatch):
     monkeypatch.setattr(team, 'mentioned', lambda path, words, evidence: asked.append(words) or [])
     team.searched(Path('/x/learn-ai'), 'continue work we did yesterday\n\nGoal: finish the whole page\nTeam: same plus a tester')
     assert asked == [['learn-ai']]
+
+
+def test_a_run_leaves_a_log_that_explains_the_pick(team, monkeypatch):
+    answers = iter([pick(member(cwd='/no/such/place')), pick(member())])
+    monkeypatch.setattr(team, 'gather', lambda request, cwd: facts(request=request))
+    monkeypatch.setattr(team, 'prompt', lambda facts: 'ALL THE FACTS')
+    monkeypatch.setattr(team, 'ask', lambda text, facts, model: next(answers))
+    monkeypatch.setattr(team.namer, 'live_names', list)
+    team.play('build it', 'sonnet', True)
+    log = next((team.STATE / 'runs').glob('*.md')).read_text()
+    parts = ['## Request', '## Result', 'stats-app-implementer', 'does not exist', 'ALL THE FACTS']
+    assert [log.index(p) for p in parts] == sorted(log.index(p) for p in parts)
+
+
+def test_a_crash_is_in_the_log(team, monkeypatch):
+    monkeypatch.setattr(team, 'gather', lambda request, cwd: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        team.play('build it', 'sonnet', True)
+    assert 'ZeroDivisionError' in next((team.STATE / 'runs').glob('*.md')).read_text()
+
+
+def test_goals_hold_the_part_and_a_way_out(team):
+    plan = team.staff(pick(member(role='architect'), member(role='tester', task='Test\nit.' + 'x' * 9000)), facts(), [])
+    captain, tester = (team.goal_of(plan, m) for m in plan['members'])
+    assert captain.startswith('It runs. You checked this yourself') and 'decision of Piotr' in captain
+    assert tester.startswith('Your part is done and checked: Test it.') and len(tester) <= 3900 and '\n' not in tester
+
+
+def test_a_goal_is_typed_when_the_member_stops_and_not_before(team, monkeypatch):
+    plan = team.staff(pick(member()), facts(), [])
+    states, said = iter(['working', 'idle', 'idle', 'working', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle']), []
+
+    def fake(*argv, **_):
+        if 'list-panes' in argv:
+            return '%7 claude'
+        if 'display-message' in argv:
+            return f'%7 {next(states)}'
+        said.append(argv[3])
+        return 'not sent: a draft is in the prompt' if len(said) == 1 else 'sent to stats-app-implementer'
+    monkeypatch.setattr(team, 'run', fake)
+    monkeypatch.setattr(team.time, 'sleep', lambda _: None)
+    team.set_goals(plan)
+    assert len(said) == 2 and said[1].startswith('/goal It runs.') and next(states, None) is None
+
+
+def test_the_captain_reads_how_strong_everyone_is(team):
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
+    tester = plan['members'][1]
+    line = next(x for x in team.brief(plan, plan['members'][0]).splitlines() if x.startswith(f"- {tester['name']},"))
+    assert f"{tester['runner']} {tester['model']} {tester['effort']} effort" in line
