@@ -1,0 +1,31 @@
+{
+  "type": "phrase",
+  "description": "website cloudrumble.net",
+  "modes": [
+    1
+  ],
+  "usageCount": 0,
+  "prompt": false,
+  "omitTrigger": true,
+  "matchCase": false,
+  "showInTrayMenu": false,
+  "abbreviation": {
+    "abbreviations": [
+      ";;web"
+    ],
+    "backspace": true,
+    "ignoreCase": false,
+    "immediate": false,
+    "triggerInside": true,
+    "wordChars": "[\\w;]"
+  },
+  "hotkey": {
+    "modifiers": [],
+    "hotKey": null
+  },
+  "filter": {
+    "regex": null,
+    "isRecursive": false
+  },
+  "sendMode": "<shift>+<insert>"
+}
