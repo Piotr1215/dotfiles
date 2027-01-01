@@ -9,6 +9,8 @@ Piotr, 1 Jan 2027: "a dedicated tmuxinator session which would create bespoke gr
     ms team                        opens a form in Neovim; saving it starts the team
     F4                             the same form in its own tmux window
     ms team --again                the form as it was last saved
+    ms team --tune NAME --effort high --model opus    change a running member, for its session only
+    ms team --add TEAM --role R --task "..." --model claude/sonnet --effort medium --cwd DIR    one more member
     ms team --why, or S-F4         the log of the last run: line-up, checklist, refused plans, and every fact the coach was shown
 
 The form is a window and not a popup: a popup swallows every tmux key, so M-x could not paste a path into it.
@@ -46,6 +48,9 @@ Every member gets its part as a real /goal, so it keeps going until the part is 
 work more autonomously"). Claude judges a goal only when a turn ends, and a member that waits for a teammate
 rests after a few rounds with its goal still set, so goals and waiting go together.
 
+The captain shapes the team while it works ("captains might decide xyz is needed more or less"): --tune and --add
+are its tools, and its orders name them.
+
 A request can be anything, so each agent's folder is its own pick: any repo, or none. A worktree is a
 pick too ("nothing says that agents need worktree"), for agents that change one repo side by side. An
 earlier session is resumed in its own folder, with the runner, model and effort its transcript records.
@@ -54,7 +59,9 @@ Each team keeps its plan, briefs and tmuxinator config in ~/.local/state/ms-team
 import argparse
 import asyncio
 import concurrent.futures
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import itertools
 import json
@@ -731,8 +738,13 @@ def brief(plan, me):
     for ally in plan['allies']:
         orders += ['', f"At work next to you: {ally['key']}, {ally['about']}. {'Agree' if me is captain else captain['name'] + ' agrees'} with "
                    f"{ally['captain']} (agent_dm) who does what where the two meet, before anyone changes that part."]
+    shape = (f'The team is yours to shape while you work, without asking Piotr. When a part turns out harder or easier than its agent, change that '
+             f'agent, in the middle of its work too: `{tilde(SELF)} --tune <name> --effort <{"|".join(EFFORTS[:-1])}> --model <model>` (one or both, you '
+             f'too). When work has nobody for it, add an agent: `{tilde(SELF)} --add {team} --role <role> --task "<its part, and what done means>" '
+             f'--model <{"|".join(MODELS)}> --effort <effort> --cwd <folder>`, with --worktree for its own worktree and --agent for a designated agent. '
+             'It joins this group with orders like yours. Tell an agent that is no longer needed that its part is over and it can end its session.')
     if not others:
-        return '\n'.join([*orders, '', 'When the goal is reached and checked, tell Piotr here what was done and what is open.']) + '\n'
+        return '\n'.join([*orders, '', shape, 'When the goal is reached and checked, tell Piotr here what was done and what is open.']) + '\n'
     orders += ['', f'Your teammates, all in the group "{team}":',
                *(f"- {m['name']}, {title(m)}, {' '.join(filter(None, (m['runner'], m['model'], m['effort'] and m['effort'] + ' effort')))}, "
                  f"in {tilde(m['cwd'])}: {m['task']}{' Skills: ' + ', '.join(m['skills']) + '.' if m['skills'] else ''}" for m in others), '',
@@ -746,7 +758,7 @@ def brief(plan, me):
         orders.append(f"Work in separate worktrees meets through branches, and {captain['name']} brings them together.")
     orders.append('You are captain: settle who does what where the parts touch, keep everybody unblocked, and collect the reports. '
                   'Check the whole result against the goal yourself, tell the team it is done, then tell Piotr here what was '
-                  'done and what is open. Your `~/.claude/scripts/__session_settle.py done` is the record the next team starts from.'
+                  'done and what is open. Your `~/.claude/scripts/__session_settle.py done` is the record the next team starts from.\n' + shape
                   if me is captain else
                   f"When your part is done and checked, report to {captain['name']} with agent_dm: what you did, how you "
                   'checked it, what is open. Then stay for questions, registered on the bus, until the captain says the team is done.')
@@ -809,11 +821,11 @@ def panes(target):
     return [line.split() for line in run('tmux', 'list-panes', '-t', target, '-F', '#{pane_id} #{pane_current_command}').splitlines()]
 
 
-def missing(plan):
+def missing(plan, first=0):
     """Members without a registration in the team's group, by the ledger that the register call itself writes."""
     rows = LEDGER.read_text().splitlines() if LEDGER.exists() else []
     joined = {tuple(row.split('\t')[:3]) for row in rows}
-    return [m for m in plan['members'] if (plan['team'], m['name'], plan['team']) not in joined]
+    return [m for m in plan['members'][first:] if (plan['team'], m['name'], plan['team']) not in joined]
 
 
 def goal_of(plan, me):
@@ -828,9 +840,8 @@ def goal_of(plan, me):
     return ' '.join(text.split())[:3900]   # both programs take 4,000 characters
 
 
-async def codex_goal(pane, session, text):
-    """Sets a Codex member's goal on the app-server of its pane. An unfinished goal of a resumed member, paused or
-    not, holds requirements Piotr gave it, so it stays behind the new one."""
+async def codex(pane, session, work):
+    """Runs work(ask, thread id) on the app-server of a Codex member's pane."""
     sys.path.append(str(HOME / '.codex/scripts'))
     import websockets
     from __codex_resume_remote import request
@@ -839,28 +850,40 @@ async def codex_goal(pane, session, text):
     socket = next(HOME.glob(f'.codex*/app-server-control/{key}/app-server-control.sock'), None)
     if not socket:
         return 'no app-server for its pane'
+    count = 0
     async with asyncio.timeout(30), websockets.unix_connect(str(socket), uri='ws://localhost/', compression=None) as conn:
-        await request(conn, 1, 'initialize', {'clientInfo': {'name': 'ms-team', 'version': '1'}, 'capabilities': {'experimentalApi': True}})
+        async def ask(method, params):
+            nonlocal count
+            count += 1
+            return await request(conn, count, method, params)
+        await ask('initialize', {'clientInfo': {'name': 'ms-team', 'version': '1'}, 'capabilities': {'experimentalApi': True}})
         await conn.send(json.dumps({'method': 'initialized', 'params': {}}))
         if not session:
-            loaded = (await request(conn, 2, 'thread/loaded/list', {'limit': 100}))['data']
-            threads = [(await request(conn, 3 + n, 'thread/read', {'threadId': t, 'includeTurns': False}))['thread'] for n, t in enumerate(loaded)]
+            threads = [(await ask('thread/read', {'threadId': t, 'includeTurns': False}))['thread']
+                       for t in (await ask('thread/loaded/list', {'limit': 100}))['data']]
             own = [t['id'] for t in threads if t.get('threadSource') == 'user' and not t.get('ephemeral')]   # the other one writes the title
             if len(own) != 1:
                 return f'{len(own)} threads in its pane, not one'
             session = own[0]
-        old = (await request(conn, 899, 'thread/goal/get', {'threadId': session})).get('goal') or {}
+        return await work(ask, session)
+
+
+def codex_goal(text):
+    """An unfinished goal of a resumed member, paused or not, holds requirements Piotr gave it, so it stays behind the new one."""
+    async def work(ask, thread):
+        old = (await ask('thread/goal/get', {'threadId': thread})).get('goal') or {}
+        full = text
         if old.get('objective') and old['status'] != 'complete':
-            text = f"{text} Your earlier goal still holds where it does not contradict this one: {old['objective']}"[:3900]
-        got = await request(conn, 900, 'thread/goal/set', {'threadId': session, 'objective': text, 'status': 'active'})
-    return f"goal {got['goal']['status']}"
+            full = f"{text} Your earlier goal still holds where it does not contradict this one: {old['objective']}"[:3900]
+        return f"goal {(await ask('thread/goal/set', {'threadId': thread, 'objective': full, 'status': 'active'}))['goal']['status']}"
+    return work
 
 
-def set_goals(plan, wait=3 * 3600):
+def set_goals(plan, first=0, wait=3 * 3600):
     """Give every member its goal. Claude takes /goal as typed text, and setting it starts a turn, so it is typed
     when the member first stops: then the orders are read, and a member that stopped early goes on."""
     waiting = {}
-    for me in plan['members']:
+    for me in plan['members'][first:]:
         pane = next((p for p, _ in panes(f"={plan['team']}:={me['window']}")), '')
         if not pane:
             print(f"{me['name']}: pane is gone, no goal")
@@ -868,7 +891,7 @@ def set_goals(plan, wait=3 * 3600):
             waiting[pane] = me
         else:
             try:
-                print(f"{me['name']}: {asyncio.run(codex_goal(pane, me['session'], goal_of(plan, me)))}", flush=True)
+                print(f"{me['name']}: {asyncio.run(codex(pane, me['session'], codex_goal(goal_of(plan, me))))}", flush=True)
             except Exception as error:   # one member without a goal still has its orders
                 print(f"{me['name']}: no goal, {error!r}", flush=True)
     still, end = dict.fromkeys(waiting, 0), time.monotonic() + wait
@@ -889,13 +912,13 @@ def set_goals(plan, wait=3 * 3600):
         time.sleep(2)
 
 
-def watch(team):
+def watch(team, first=0):
     """Waits until the whole team is on the bus, then kicks off. A message to an agent that has not joined
     reaches nobody, so nobody has to guess when the others are there. Who is late is asked once to join."""
     plan = json.loads((STATE / team / 'plan.json').read_text())
     names = [m['name'] for m in plan['members']]
     start, asked = time.monotonic(), False
-    while (late := missing(plan)) and time.monotonic() - start < 300:
+    while (late := missing(plan, first)) and time.monotonic() - start < 300:
         if not asked and time.monotonic() - start > 90:
             asked = True
             for me in late:
@@ -903,15 +926,19 @@ def watch(team):
                     print(run(SNG, 'say', pane, f'Register on the agents bus now: agent_register with name "{me["name"]}" and group "{team}".'))
         time.sleep(2)
     print(f'{time.monotonic() - start:.0f}s, missing: {[m["name"] for m in late]}', flush=True)
-    for ally in plan['allies']:
+    for ally in plan['allies'] if not first else ():
         run(CLAUDE_SCRIPTS / 'snd', '-t', ally['captain'], f"Piotr started the team {team} next to your work. Its goal: {plan['goal']} Its captain "
             f"{names[0]} will agree with you who does what where you meet.", env={**os.environ, 'SND_FROM': 'ms-team'})
-    if len(names) > 1:
+    if first:
+        new = plan['members'][first]
+        run(CLAUDE_SCRIPTS / 'snd', '-g', team, f"{new['name']} {'did not join yet' if late else 'joined the team'}: {new['role']}, "
+            f"{new['runner']} {new['model']} {new['effort']}, in {tilde(new['cwd'])}. Its part: {new['task']}", env={**os.environ, 'SND_FROM': 'ms-team'})
+    elif len(names) > 1:
         there = [n for n in names if n not in [m['name'] for m in late]]
         text = f"The team {team} is on the bus: {', '.join(there)}. {names[0]} is captain."
         text += f" Not there yet: {', '.join(m['name'] for m in late)}." if late else ' Everyone is here, go.'
         run(CLAUDE_SCRIPTS / 'snd', '-g', team, text, env={**os.environ, 'SND_FROM': 'ms-team'})
-    set_goals(plan)
+    set_goals(plan, first)
 
 
 def go(session, window=''):
@@ -928,10 +955,146 @@ def start_team(plan):
     done = subprocess.run(['tmuxinator', 'start', '-p', str(config), '--no-attach'], capture_output=True, text=True, check=False)
     if subprocess.run(['tmux', 'has-session', '-t', f"={plan['team']}"], capture_output=True, check=False).returncode:
         raise SystemExit(f"ms team: tmuxinator did not start {plan['team']}: {(done.stderr or done.stdout).strip()}")
-    with open(STATE / plan['team'] / 'watch.log', 'w') as log:
+    (STATE / plan['team'] / 'watch.log').unlink(missing_ok=True)
+    with open(STATE / plan['team'] / 'watch.log', 'a') as log:   # add() writes to it too
         subprocess.Popen([str(SELF), '--watch', plan['team']], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
     go(plan['team'])
+
+
+# --- The captain's tools -----------------------------------------------------------------------
+
+def find(name):
+    """The running team of a member, its number there and its pane."""
+    for file in STATE.glob('*/plan.json'):
+        plan = json.loads(file.read_text())
+        for n, me in enumerate(plan['members']):
+            if me['name'] == name and (pane := next((p for p, _ in panes(f"={plan['team']}:={me['window']}")), '')):
+                return plan['team'], n, pane
+    raise SystemExit(f'ms team: no member {name} in a running team')
+
+
+@contextlib.contextmanager
+def changing(team):
+    """The plan of a team, kept from a second change at the same time and saved at the end."""
+    file = STATE / team / 'plan.json'
+    with open(STATE / team / 'lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        plan = json.loads(file.read_text())
+        yield plan
+        file.write_text(json.dumps(plan, indent=2, ensure_ascii=False))
+
+
+def seen(pane, pattern, wait=8):
+    """Waits for a pattern on a pane's screen."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        screen = run('tmux', 'capture-pane', '-p', '-t', pane)
+        if got := re.search(pattern, screen, re.M):
+            return got, screen
+        time.sleep(0.3)
+    return None, ''
+
+
+def keys(pane, *names):
+    for name in names:
+        run('tmux', 'send-keys', '-t', pane, name)
+        time.sleep(0.15)
+
+
+def choose(pane, what, want):
+    """Sets /effort or /model in a Claude pane through its picker, where s keeps the choice to this session. The typed
+    form would also save it as Piotr's default. It works while the agent is at work."""
+    said = run(SNG, 'say', pane, what)
+    if not said.startswith('sent to '):
+        return said
+    if not seen(pane, r's to use this session only')[0]:
+        return f'{what} did not open'
+    for _ in range(3):   # read, move, read again: the keys land a moment later
+        screen = seen(pane, r's to use this session only')[1].splitlines()
+        if what == '/effort':
+            marks = next((line.index('▲') for line in screen if '▲' in line), None)
+            labels = {m[0]: (m.start() + m.end() - 1) / 2 for line in screen if re.search(r'\blow\s+medium\s+high\b', line)
+                      for m in re.finditer(r'\b(?:low|medium|high|xhigh|max)\b', line)}
+            order = list(labels)
+            at = order.index(min(labels, key=lambda k: abs(labels[k] - marks))) if labels and marks is not None else None
+            to, back, on = order.index(want) if want in labels else None, 'Left', 'Right'
+        else:
+            rows = [m for line in screen if (m := re.match(r'\s*(❯)?\s*(\d+)\.\s+(\w+)(?: [\d.]+)?(?:\s|$)', line))]
+            at = next((n for n, m in enumerate(rows) if m[1]), None)
+            to, back, on = next((n for n, m in enumerate(rows) if m[3].lower() == want), None), 'Up', 'Down'
+        if at is None or to is None:
+            keys(pane, 'Escape')
+            return f'{want} is not in its {what} list'
+        if at == to:
+            break
+        keys(pane, *[on if to > at else back] * abs(to - at))
+        time.sleep(0.5)
+    else:
+        keys(pane, 'Escape')
+        return f'could not reach {want} in {what}'
+    keys(pane, 's')
+    got, _ = seen(pane, r'Switch model\?|Set (?:effort level|model) to|Kept (?:effort|model)')
+    if got and got[0] == 'Switch model?':   # the history is read again once at the new model's price
+        keys(pane, 'Enter')
+        time.sleep(1)
+    return '' if not seen(pane, r's to use this session only|Switch model\?', 1)[0] else f'{what} is still open'
+
+
+def tune(name, model, effort):
+    """Another model or effort for a running member, for this session only. It keeps its context and its work."""
+    team, n, pane = find(name)
+    with changing(team) as plan:
+        me = plan['members'][n]
+        family = (model or '').split('/')[-1]
+        if model and f"{me['runner']}/{family}" not in MODELS:
+            raise SystemExit(f"ms team: {name} runs on {me['runner']}, which has {', '.join(m.split('/')[1] for m in MODELS if m.startswith(me['runner']))}. "
+                             'For another program add a new agent')
+        if me['runner'] == 'claude':
+            # The model first: a switch can set the effort back.
+            for what, want in (('/model', family), ('/effort', effort)):
+                if want and (wrong := choose(pane, what, want)):
+                    raise SystemExit(f'ms team: {name} keeps its {what[1:]}: {wrong}')
+        else:
+            change = {**({'model': run(CLAUDE_SCRIPTS / '__models.sh', 'get', f'codex-{family}')} if model else {}), **({'effort': effort} if effort else {})}
+
+            async def work(ask, thread):
+                await ask('thread/settings/update', {'threadId': thread, **change})
+            if wrong := asyncio.run(codex(pane, me['session'], work)):
+                raise SystemExit(f'ms team: {name} is unchanged: {wrong}')
+        me['model'], me['effort'] = family or me['model'], effort or me['effort']
+        print(f"{name} now runs on {me['runner']} {me['model']} {me['effort']}")
+
+
+def add(team, role, task, model, effort, cwd, agent, apart):
+    """One more member for a running team, in a window of its session, with the same orders, bus group and goal as the others."""
+    if not panes(f'={team}:'):
+        raise SystemExit(f'ms team: no running team {team}')
+    runner, family = model.split('/') if '/' in model else ('claude', model)
+    if f'{runner}/{family}' not in MODELS:
+        raise SystemExit(f"ms team: no model {model}, there are {', '.join(MODELS)}")
+    with changing(team) as plan:
+        members = plan['members']
+        if len(members) >= MAX_MEMBERS:
+            raise SystemExit(f'ms team: {team} has {MAX_MEMBERS} members already')
+        cwd = Path(cwd or members[0]['cwd']).expanduser().resolve()
+        if not cwd.is_dir():
+            raise SystemExit(f'ms team: no folder {cwd}')
+        slug = '-'.join(re.findall(r'[a-z0-9]+', role.lower())) or 'agent'
+        name = namer.unique(f'{team}-{slug}', {*namer.live_names(), *(m['name'] for m in members)})
+        me = {'name': name, 'window': namer.unique(slug, [m['window'] for m in members]), 'role': role, 'skills': [], 'hires': {}, 'learn': '',
+              'why': 'the captain added it', 'task': task, 'runner': runner, 'model': family, 'effort': effort or 'medium', 'agent': agent or '',
+              'cwd': str(cwd), 'session': '', 'worktree': bool(apart and isolates(str(cwd)))}
+        if me['worktree']:
+            me['cwd'], me['branch'] = worktree(cwd, name)
+        members.append(me)
+        n = len(members) - 1
+        (STATE / team / f'brief-{n}.md').write_text(brief(plan, me))
+    pane = run('tmux', 'new-window', '-d', '-P', '-F', '#{pane_id}', '-t', f'={team}:', '-n', me['window'], '-c', me['cwd'])
+    run('tmux', 'send-keys', '-t', pane, f'{SELF} --run {team} {n}', 'Enter')
+    with open(STATE / team / 'watch.log', 'a') as log:
+        subprocess.Popen([str(SELF), '--watch', team, str(n)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    print(f"{name} is starting: {role}, {runner} {family} {me['effort']}, in {tilde(me['cwd'])}. The team hears when it is on the bus.")
 
 
 def start_standing(plan, facts):
@@ -1038,11 +1201,19 @@ def main():
     parser = argparse.ArgumentParser(prog='ms team', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('request', nargs='*')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--model', default=ROUTER)
+    parser.add_argument('--model', help='of the coach, or of the member with --tune and --add')
     parser.add_argument('--form', action='store_true', help='fill in the request in Neovim first, with the given text as the task')
     parser.add_argument('--again', action='store_true', help='open the form as it was last saved')
     parser.add_argument('--run', nargs=2, metavar=('TEAM', 'N'), help=argparse.SUPPRESS)
-    parser.add_argument('--watch', metavar='TEAM', help=argparse.SUPPRESS)
+    parser.add_argument('--watch', nargs='+', metavar='TEAM', help=argparse.SUPPRESS)
+    parser.add_argument('--tune', metavar='NAME', help='change --model or --effort of a running member, for its session only')
+    parser.add_argument('--add', metavar='TEAM', help='one more member for a running team: --role, --task, --model, --effort, --cwd')
+    parser.add_argument('--role')
+    parser.add_argument('--task')
+    parser.add_argument('--effort', choices=EFFORTS[:-1])
+    parser.add_argument('--cwd')
+    parser.add_argument('--agent')
+    parser.add_argument('--worktree', action='store_true')
     parser.add_argument('--goals', metavar='TEAM', help='set the /goal of every member of a running team')
     parser.add_argument('--why', action='store_true', help='open the log of the last run')
     args = parser.parse_args()
@@ -1053,7 +1224,16 @@ def main():
     if args.goals:
         return set_goals(json.loads((STATE / args.goals / 'plan.json').read_text()))
     if args.watch:
-        return watch(args.watch)
+        return watch(args.watch[0], *map(int, args.watch[1:]))
+    if args.tune:
+        if not args.model and not args.effort:
+            parser.error('--tune needs --model or --effort')
+        return tune(args.tune, args.model, args.effort)
+    if args.add:
+        if not args.role or not args.task:
+            parser.error('--add needs --role and --task')
+        return add(args.add, args.role, args.task, args.model or 'claude/sonnet', args.effort, args.cwd, args.agent, args.worktree)
+    args.model = args.model or ROUTER
     request = ' '.join(args.request).strip()
     if request and not args.form and not args.again:
         return play(request, args.model, args.dry_run)

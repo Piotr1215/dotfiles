@@ -379,3 +379,65 @@ def test_the_captain_reads_how_strong_everyone_is(team):
     tester = plan['members'][1]
     line = next(x for x in team.brief(plan, plan['members'][0]).splitlines() if x.startswith(f"- {tester['name']},"))
     assert f"{tester['runner']} {tester['model']} {tester['effort']} effort" in line
+
+
+EFFORT = """  Effort
+     Faster                             Smarter
+     {mark}
+     low     medium     high     xhigh      max      tab to toggle
+  s to use this session only"""
+MODEL = """  Select model
+    1.  Default (recommended)  Opus 5.6 · For complex work
+  {opus} 2.  Opus 5.6               For complex work
+    3.  Fable 5.2              For your toughest challenges
+    4.  Sonnet 5.6             Most efficient
+  {haiku} 5.  Haiku 5.5 ✔            Fastest
+  s to use this session only"""
+
+
+def picker(team, monkeypatch, screens):
+    pressed, screens = [], iter(screens)
+    monkeypatch.setattr(team, 'run', lambda *a, **_: 'sent to x')
+    monkeypatch.setattr(team, 'keys', lambda pane, *names: pressed.extend(names))
+    monkeypatch.setattr(team.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(team, 'seen', lambda pane, pattern, wait=8: (None, '') if 'Switch' in pattern else (True, next(screens)))
+    return pressed
+
+
+def test_effort_is_chosen_for_this_session_only(team, monkeypatch):
+    low, high = EFFORT.format(mark='─▲──'), EFFORT.format(mark='─' * 21 + '▲──')
+    pressed = picker(team, monkeypatch, ['open', low, high])
+    assert team.choose('%1', '/effort', 'high') == ''
+    assert pressed == ['Right', 'Right', 's'] and 'Enter' not in pressed   # Enter would save it as the default
+
+
+def test_a_model_is_found_by_name_and_an_unknown_one_changes_nothing(team, monkeypatch):
+    haiku, opus = MODEL.format(opus=' ', haiku='❯'), MODEL.format(opus='❯', haiku=' ')
+    pressed = picker(team, monkeypatch, ['open', haiku, opus])
+    assert team.choose('%1', '/model', 'opus') == '' and pressed == ['Up', 'Up', 'Up', 's']
+    pressed = picker(team, monkeypatch, ['open', haiku])
+    assert 'not in its' in team.choose('%1', '/model', 'gemini') and pressed == ['Escape']
+
+
+def test_the_captain_adds_a_member(team, monkeypatch, tmp_path):
+    monkeypatch.setattr(team, 'STATE', tmp_path)
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
+    (tmp_path / plan['team']).mkdir()
+    (tmp_path / plan['team'] / 'plan.json').write_text(json.dumps(plan))
+    calls = []
+    monkeypatch.setattr(team, 'run', lambda *a, **_: calls.append(a) or ('%9 zsh' if 'list-panes' in a else '%9'))
+    monkeypatch.setattr(team.subprocess, 'Popen', lambda argv, **_: calls.append(tuple(argv)))
+    monkeypatch.setattr(team.namer, 'live_names', lambda: [])
+    team.add(plan['team'], 'Tester', 'Draft the post.', 'claude/haiku', 'low', str(tmp_path), None, False)
+    new = json.loads((tmp_path / plan['team'] / 'plan.json').read_text())['members'][-1]
+    assert new['window'] != plan['members'][1]['window'] and new['name'] != plan['members'][1]['name']
+    assert 'Draft the post.' in (tmp_path / plan['team'] / 'brief-2.md').read_text()
+    assert (str(team.SELF), '--watch', plan['team'], '2') in calls
+    with pytest.raises(SystemExit, match='no model'):
+        team.add(plan['team'], 'x', 'y', 'claude/gemini', None, None, None, False)
+
+
+def test_only_the_captain_gets_the_tools(team):
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
+    captain, tester = (team.brief(plan, m) for m in plan['members'])
+    assert f"--add {plan['team']}" in captain and '--tune' in captain and '--tune' not in tester
