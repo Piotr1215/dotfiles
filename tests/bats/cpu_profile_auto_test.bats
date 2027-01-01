@@ -8,6 +8,7 @@ setup() {
   export CPU_PROFILE_AUTO_POWER_SUPPLY_DIR="$WORK/power_supply"
   export CPU_PROFILE_AUTO_STATE_DIR="$WORK/state"
   export CPU_PROFILE_AUTO_TEST_HOOK="$WORK/before-tick.sh"
+  export STEAM_VRAM_GUARD_THERMAL_STATE="$WORK/steam"
   export CPU_PROFILE_AUTO_TEST_START=1800000000
   export TEST_EPOCH=1800000000
   export TEST_PROFILE="$WORK/profile" TEST_CLOCK="$WORK/clock"
@@ -128,6 +129,14 @@ teardown() {
   [ "$status" -eq 0 ]
   [ "$(cat "$TEST_SETS")" = '1800000120 performance' ]
   [[ $output == *'switched to Performance; busy 120s=45.00%'* ]]
+}
+
+@test "no switch while steam runs, the profile is the person's then" {
+  touch "$STEAM_VRAM_GUARD_THERMAL_STATE"
+  export CPU_PROFILE_AUTO_TEST_TICKS=13
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$TEST_SETS" ]
 }
 
 @test "35 percent does not switch up" {

@@ -160,6 +160,47 @@ teardown() {
   [ -e "$STEAM_VRAM_GUARD_THERMAL_STATE" ]
 }
 
+@test "a profile picked while steam runs stays, on every later tick" {
+  STEAM_UP=1 S76_PROFILE=Battery run "$GUARD" --once
+  STEAM_UP=1 S76_PROFILE=Balanced run "$GUARD" --once
+  [ "$status" -eq 0 ]
+  STEAM_UP=1 S76_PROFILE=Performance run "$GUARD" --once
+  STEAM_UP=1 S76_PROFILE=Balanced run "$GUARD" --once
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$S76_CALLS" ]
+}
+
+@test "balanced picked while steam runs also loses the battery clock ceiling" {
+  touch "$STEAM_VRAM_GUARD_THERMAL_STATE"
+  echo 2700000 >"$STEAM_VRAM_GUARD_CPUFREQ_DIR/policy0/scaling_max_freq"
+
+  STEAM_UP=1 S76_PROFILE=Balanced run "$GUARD" --once
+
+  [ "$status" -eq 0 ]
+  grep -qxF -- "-n tee ${STEAM_VRAM_GUARD_CPUFREQ_DIR}/policy0/scaling_max_freq <- 5400000" "$CALLS"
+}
+
+@test "steam gone leaves a profile the person picked" {
+  echo user >"$STEAM_VRAM_GUARD_THERMAL_STATE"
+
+  STEAM_UP=0 S76_PROFILE=Performance run "$GUARD" --once
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$S76_CALLS" ]
+  [ ! -e "$STEAM_VRAM_GUARD_THERMAL_STATE" ]
+}
+
+@test "a profile that cannot be read is not taken for a choice" {
+  touch "$STEAM_VRAM_GUARD_THERMAL_STATE"
+  printf '#!/bin/sh\nexit 1\n' >"${WORK}/bin/system76-power"
+
+  STEAM_UP=1 run "$GUARD" --once
+
+  [ "$status" -eq 0 ]
+  [ ! -s "$STEAM_VRAM_GUARD_THERMAL_STATE" ]
+}
+
 @test "steam up with the battery clamp in place leaves cpu sysfs alone" {
   echo 50 >"$STEAM_VRAM_GUARD_PSTATE_DIR/max_perf_pct"
   echo 1 >"$STEAM_VRAM_GUARD_PSTATE_DIR/no_turbo"

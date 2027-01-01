@@ -6,9 +6,10 @@
 # - register the Steam client with GameMode, so the ~/.config/gamemode.ini knobs
 #   apply for the whole Steam session and not only while EVE runs. GameMode's
 #   reaper drops the registration by itself when the Steam process exits;
-# - hold the system76-power battery profile, Piotr's gaming profile, for the
-#   whole session, re-applying it when the EVE wrapper restores balanced on its
-#   last client exit. Balanced comes back when Steam exits. GameMode alone ran
+# - apply the system76-power battery profile, Piotr's gaming profile, once when
+#   Steam starts. A profile picked after that stands until Steam exits: until
+#   1 Jan 2027 the guard put battery back every two seconds, over his choice.
+#   Balanced comes back when Steam exits on battery. GameMode alone ran
 #   an idle Steam at 88C package (2026-10-01). The guard never writes CPU sysfs
 #   itself: EVE's max_perf_pct 60 plus turbo re-raise is measured for four EVE
 #   clients and lives in the EVE wrapper, and holding it for every game ran a
@@ -42,16 +43,32 @@ gamemode_register() {
   fi
 }
 
-# Hold the battery profile. The output is captured before matching because
+# The profile in use. The output is captured before matching because
 # system76-power panics on a closed pipe.
-thermal_engage() {
+on_battery_profile() {
   local profile
-  profile="$(system76-power profile 2>/dev/null || true)"
-  if [[ "$profile" != *"Power Profile: Battery"* ]]; then
-    system76-power profile battery >/dev/null
-    echo "steam up, battery profile applied"
+  profile="$(system76-power profile 2>/dev/null)" || return 2
+  [[ "$profile" == *"Power Profile: Battery"* ]]
+}
+
+# Apply the battery profile once per Steam session. The record says who chose
+# the profile in use: this guard, or "user" after any other one was seen.
+thermal_engage() {
+  local battery=0
+  [[ "$(cat "$thermal_state" 2>/dev/null || true)" != user ]] || return 0
+  on_battery_profile || battery=$?
+  if [[ ! -e "$thermal_state" ]]; then
+    if (( battery != 0 )); then
+      system76-power profile battery >/dev/null
+      echo "steam up, battery profile applied"
+    fi
+    touch "$thermal_state"
+    rm -f "$ceiling_state"
+  elif (( battery == 1 )); then
+    echo user >"$thermal_state"
+    touch "$ceiling_state"
+    echo "profile changed while steam runs, left alone until it exits"
   fi
-  touch "$thermal_state"
 }
 
 # Lift the battery profile's 2.7GHz ceiling once balanced has turned turbo back
@@ -69,7 +86,7 @@ ceiling_restore() {
     fi
   done
   rm -f "$ceiling_state"
-  echo "steam gone, cpu ceiling lifted"
+  echo "cpu ceiling lifted"
 }
 
 # One reconcile step between Steam's state, Ollama's, GameMode's, and the CPU's.
@@ -84,7 +101,9 @@ guard_tick() {
     fi
     gamemode_register "$pid"
     thermal_engage
-    rm -f "$ceiling_state"
+    if [[ -e "$ceiling_state" ]]; then
+      ceiling_restore
+    fi
     return
   fi
   if [[ -e "$state_file" ]]; then
@@ -93,10 +112,12 @@ guard_tick() {
     echo "steam gone, ollama started"
   fi
   if [[ -e "$thermal_state" ]]; then
-    system76-power profile balanced >/dev/null
+    if on_battery_profile; then
+      system76-power profile balanced >/dev/null
+      touch "$ceiling_state"
+      echo "steam gone, balanced profile restored"
+    fi
     rm -f "$thermal_state"
-    touch "$ceiling_state"
-    echo "steam gone, balanced profile restored"
   fi
   if [[ -e "$ceiling_state" ]]; then
     ceiling_restore

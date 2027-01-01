@@ -41,6 +41,7 @@ read_percent() {
 
 up_seconds=0 down_seconds=0 cooldown_seconds=0 manual_seconds=0
 up_threshold=0 down_threshold=0
+steam_state=${STEAM_VRAM_GUARD_THERMAL_STATE:-${XDG_RUNTIME_DIR:-/tmp}/steam-vram-guard.thermal}
 read_seconds up_seconds "${CPU_PROFILE_AUTO_UP_SECONDS:-120}"
 read_seconds down_seconds "${CPU_PROFILE_AUTO_DOWN_SECONDS:-300}"
 read_seconds cooldown_seconds "${CPU_PROFILE_AUTO_COOLDOWN_SECONDS:-300}"
@@ -297,6 +298,8 @@ tick() {
   fi
   apply_thermal_target "$profile"
 
+  # While Steam runs, its guard sets the profile once and then the person's choice stands.
+  [[ ! -e $steam_state ]] || return 0
   (( ${#times[@]} > 0 && observed_us >= manual_until )) || return 0
   (( last_switch < 0 || observed_us - last_switch >= cooldown_seconds * 1000000 )) || return 0
   case $profile in
