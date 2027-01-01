@@ -86,7 +86,7 @@ def test_impossible_member_is_refused(team, change, says):
 
 def test_twelve_members_and_a_new_project_are_fine(team):
     new = str(Path.home() / 'dev/ms-team-test-never-made')
-    assert team.problems(pick(*[member(cwd=new) for _ in range(12)]), facts()) == []
+    assert team.problems(pick(*[member(cwd=new, model=m) for m in ('codex/astra', 'claude/opus') * 6]), facts()) == []
 
 
 def test_schema_offers_only_what_the_facts_hold(team):
@@ -510,3 +510,26 @@ def test_a_team_whose_captain_is_done_is_shown_as_finished(team, monkeypatch, tm
     assert captain('2001-01-01T00:00:00+00:00', 'done').startswith('team, goal')   # an older job of a resumed captain
     assert captain('2999-01-01T00:00:00+00:00', 'done').startswith('FINISHED')
     assert captain('2999-01-01T00:00:00+00:00', 'open').startswith('team, goal')
+
+
+@pytest.mark.parametrize('models, change, fine', [
+    (['codex/astra'] + ['claude/opus'] * 11, {}, False),          # the swarm this rule comes from
+    (['codex/astra'] * 4 + ['claude/opus'] * 8, {}, True),
+    (['codex/astra', 'claude/opus', 'claude/opus'], {}, True),    # the line-up for something new
+    (['claude/opus', 'claude/opus'], {}, False),
+    (['codex/astra', 'codex/terra'], {}, False),
+    (['claude/opus'], {}, True),
+    (['claude/opus'] * 3, {'request': 'only Claude agents, please'}, True),
+    (['codex/astra'] + ['codex/terra'] * 2, {'codex_only': True}, True),
+    (['codex/terra', 'claude/opus'], {}, False),                  # Astra leads
+    (['claude/opus', 'codex/astra'], {}, False),
+])
+def test_a_team_balances_claude_and_codex(team, models, change, fine):
+    said = team.problems(pick(*[member(model=m) for m in models]), facts(**change))
+    assert (said == []) is fine
+
+
+def test_balance_counts_members_who_cannot_change(team):
+    resumed = facts(sessions=[SESSION])
+    assert team.problems(pick(member(resume='s1'), member()), resumed) == []      # the resumed one is Codex
+    assert team.problems(pick(member(agent='x'), member(agent='y')), facts()) == []   # nobody here can switch

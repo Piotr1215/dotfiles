@@ -104,6 +104,8 @@ ROUTER, THINKING = 'sonnet', 'high'
 MODELS = ['claude/haiku', 'claude/sonnet', 'claude/opus', 'claude/fable',
           'codex/luna', 'codex/terra', 'codex/sol', 'codex/astra']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
+# A request that names a model or a maker has decided on the mix itself.
+NAMED_MODEL = re.compile(r'\b(claude|codex|' + '|'.join(m.split('/')[1] for m in MODELS) + r')\b', re.I)
 MAX_MEMBERS = 20   # only stops a runaway plan; the request sets the size
 SITTING = datetime.timedelta(hours=3)
 AGENT_COMMAND = re.compile(r'__claude_with_monitor\.sh|__codex_with_app_server\.sh|__stable_agent_launch\.sh')
@@ -524,7 +526,8 @@ its key in allies. Both captains will be told to agree on the border. Merely sha
 repo is no overlap.
 - need: who does this match need? Name the kinds of work in it.
 - lead: who should lead? The member who can judge the whole result: an architect when there is one, else \
-the one with the widest part. That member comes first in members and is the captain.
+the one with the widest part. That member comes first in members and is the captain. A captain of others \
+is codex/astra high, unless the request names another or the captain is resumed.
 - roles: what separate responsibilities are there? Each goes to one member, as specific as you can name \
 it. Nobody is there without a part that no other member has.
 - specialist: is there one already? In this order:
@@ -548,8 +551,10 @@ outcome. Otherwise "".
 one goes to one. A wide job gets a wide team. Every extra member costs money and talking.
 - strength: how smart must each be? Weigh speed, cost and performance per member from the bench below. \
 Pay for strength where a wrong answer is expensive or the way is unknown, and take the cheap and fast one \
-where the work is clear. Agents on one model miss the same things, whatever their roles are called: when \
-several judge or test one thing, mix Claude and Codex, and weigh which model made it. Put the reason in that member's why, in a few words.
+where the work is clear. Put the reason in that member's why, in a few words.
+  Claude and Codex think differently and miss different things, so every team is a balance of both: about \
+half and half, captain included, at every strength. Let work that one of them made be judged by the other too. \
+Only the request itself can ask for one kind.
 - precedent: was something like this done before? Read "Precedents": what was asked, who did it, how it \
 ended. When one is really alike and ended well, start from its line-up and say so. Shared words are not \
 likeness. Then read "What was learned about teams": what Piotr and captains said about how line-ups worked. \
@@ -567,7 +572,7 @@ coding and debugging, medium for testing, review against a clear list and routin
 
 Precedents Piotr set himself:
 - A new app, tool or service to build, always these three: architect codex/astra high, implementer claude/opus xhigh, tester claude/opus medium.
-- The same job on several repos: one claude/opus medium per repo, each in its own repo folder.
+- The same job on several repos: one agent on medium per repo, each in its own repo folder, half claude/opus and half codex/terra. The captain has a repo too.
 
 cwd is the folder a member's own part needs. A match can be anything: code, the web, mail, this computer, \
 a cluster, a text. Choose per member: two members can sit in two entirely different repos, named in the \
@@ -648,6 +653,20 @@ def prompt(facts):
     ])
 
 
+def balance(members, facts):
+    """Says so when a team leans too far to Claude or to Codex. Half and half is the aim, a third is the floor.
+    Resumed and designated members are what they are, so only the others can be told to change."""
+    if facts['codex_only'] or len(members) < 2 or NAMED_MODEL.search(facts['request']):
+        return []
+    earlier = {s['key']: s['runner'] for s in facts['sessions']}
+    runners = [earlier.get(m['resume']) or ('claude' if m['agent'] else m['model'].split('/')[0]) for m in members]
+    free = {r for r, m in zip(runners, members) if not m['resume'] and not m['agent']}
+    few, many = sorted(('claude', 'codex'), key=runners.count)
+    if many not in free or runners.count(few) >= max(1, len(members) // 3):
+        return []
+    return [f'{runners.count(many)} of {len(members)} members run on {many}: move some to {few}, about half and half']
+
+
 def problems(plan, facts):
     """What is wrong with a plan, in words the model can act on."""
     if plan['question'] or plan['join'] or plan['standing']:
@@ -665,7 +684,11 @@ def problems(plan, facts):
             bad.append(f"cwd {member['cwd']} does not exist; use a path from the facts or {HOME}/dev/<short-name>")
         if member['effort'] == 'persistent' and not member['agent'] and member['model'] != 'codex/astra':
             bad.append(f"effort persistent does not work with {member['model']}")
-    return bad
+    lead = (plan['members'] or [None])[0]
+    if (len(plan['members']) > 1 and not lead['resume'] and not lead['agent'] and lead['model'] != 'codex/astra'
+            and not NAMED_MODEL.search(facts['request'])):
+        bad.append(f"the captain is on {lead['model']}: a captain of others is codex/astra high")
+    return bad + balance(plan['members'], facts)
 
 
 def ask(text, facts, model):
@@ -812,7 +835,7 @@ def brief(plan, me):
              f'agent, in the middle of its work too: `{tilde(SELF)} --tune <name> --effort <{"|".join(EFFORTS[:-1])}> --model <model>` (one or both, you '
              f'too). When work has nobody for it, add an agent: `{tilde(SELF)} --add {team} --role <role> --task "<its part, and what done means>" '
              f'--model <{"|".join(MODELS)}> --effort <effort> --cwd <folder>`, with --worktree for its own worktree and --agent for a designated agent. '
-             'It joins this group with orders like yours. Tell an agent that is no longer needed that its part is over and it can end its session.\n'
+             'It joins this group with orders like yours. Keep Claude and Codex about even in the team: they miss different things. Tell an agent that is no longer needed that its part is over and it can end its session.\n'
              f'The next teams learn from yours: when Piotr says how the team works for him, keep it with `{tilde(SELF)} --note {team} "<his words, and for what kind of work>" '
              '--by piotr`. At the end add your own with --by captain, if the line-up taught you something: who was too strong, too weak, missing or idle.')
     if not others:
