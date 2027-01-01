@@ -583,6 +583,7 @@ def test_the_captains_window_stays_and_it_knows_when_to_stop(team, working):
     captain, tester = (team.brief(plan, m) for m in plan['members'][:2])
     assert '--dismiss' in captain and 'not when nobody can find anything more' in captain and '--dismiss' not in tester
     assert 'closed its window' in team.goal_of(plan, plan['members'][0])
+    assert 'hand it over' in captain and 'hand it over' not in tester
 
 
 @pytest.mark.parametrize('models', [['claude/opus'] * 3, ['claude/fable', 'codex/astra', 'claude/fable'], ['codex/luna', 'claude/haiku']])

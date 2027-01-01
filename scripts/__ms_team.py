@@ -5,7 +5,7 @@ Piotr, 1 Jan 2027: "a dedicated tmuxinator session which would create bespoke gr
 
     ms team "create a web app to show my daily computer stats"
     ms team --dry-run "..."        print the plan, start nothing
-    ms team --model opus "..."   let another Claude model pick
+    ms team --model sonnet "..."   let another Claude model pick
     ms team                        opens a form in Neovim; saving it starts the team
     F4                             the same form in its own tmux window
     ms team --again                the form as it was last saved
@@ -96,13 +96,14 @@ import __spawn_session_name as namer  # noqa: E402  the lean claude call, and th
 import __who_worked as who  # noqa: E402  reads one transcript as evidence
 import __session_settle as settle  # noqa: E402  the list of closed sessions
 
-# Piotr, 1 Jan 2027: "this should be sonnet high thinking", after Haiku coached the first day.
+# Opus since 1 Jan 2027. On the same three requests it was as fast as Sonnet and mostly agreed with it. It picked 12
+# members where Sonnet picked 14, and more of them on medium. One call costs little beside a team.
 # What one run did, for --why. Piotr, same day: "so I can catch like ok it should have done xyz but didn't,
 # let me copy paste it to claude session so we can fix the script".
 LOG = []
 MEMORY = os.environ.get('AGENT_MEMORY_URL', 'https://agent-memory.tail165ec.ts.net').rstrip('/') + '/v1/long-term-memory'
 NOTES = 'ms-team'   # the namespace of what was learned about teams
-ROUTER, THINKING = 'sonnet', 'high'
+ROUTER, THINKING = 'opus', 'high'
 MODELS = ['claude/haiku', 'claude/sonnet', 'claude/opus', 'claude/fable',
           'codex/luna', 'codex/terra', 'codex/sol', 'codex/astra']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
@@ -835,6 +836,8 @@ def brief(plan, me):
              f'--model <{"|".join(MODELS)}> --effort <effort> --cwd <folder>`, with --worktree for its own worktree and --agent for a designated agent. '
              'It joins this group with orders like yours. Choose as a manager who pays from his own pocket: strength where the thinking '
              'turns out hard, a mind from the other maker where a second pair of eyes counts, and a lighter one where the path is clear.\n'
+             'Your result counts once whoever acts on it has it. Work out who that is, another captain next to you or an agent that waits for it, hand it over '
+             'yourself and see that they confirm. No answer means that it did not arrive: try another way.\n'
              'You also end the work. It is done when the goal is true, not when nobody can find anything more: what comes up beyond the goal goes under '
              f'open. As soon as an agent has reported and you need nothing more from it, close its window: `{tilde(SELF)} --dismiss <name> [<name>...]`. '
              'It closes nobody who is at work, and a closed session can be resumed. In the end every window is closed but yours, where Piotr reads the result.\n'
