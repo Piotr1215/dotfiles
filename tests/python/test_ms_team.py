@@ -441,3 +441,39 @@ def test_only_the_captain_gets_the_tools(team):
     plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
     captain, tester = (team.brief(plan, m) for m in plan['members'])
     assert f"--add {plan['team']}" in captain and '--tune' in captain and '--tune' not in tester
+
+
+def test_a_task_that_a_running_session_holds_starts_nothing(team, monkeypatch):
+    task = json.dumps([{'annotations': [{'description': 'tmux session old-one'}, {'description': 'tmux session stats-app'}]}])
+    monkeypatch.setattr(team, 'run', lambda *a, **_: task if a[0] == 'task' else 'other\nstats-app')
+    monkeypatch.setattr(team, 'decide', lambda *_: pytest.fail('asked the coach'))
+    with pytest.raises(SystemExit, match='stats-app is already at task 1234abcd'):
+        team.play('Build it', 'sonnet', False, '1234abcd-0000')
+
+
+def test_notes_on_teams_reach_the_coach_and_company_ones_stay_at_work(team, monkeypatch):
+    rows = [{'namespace': 'ms-team', 'topics': ['team-lineup'], 'created_at': '2027-01-01T00:00:00Z', 'text': 'Astra led well.'},
+            {'namespace': 'ms-team', 'topics': ['company'], 'created_at': '2027-01-01T00:00:00Z', 'text': 'Client work.'},
+            {'namespace': 'other', 'topics': [], 'created_at': '2027-01-01T00:00:00Z', 'text': 'Not ours.'}]
+    monkeypatch.setattr(team, 'memory', lambda *_: {'memories': rows})
+    assert team.learned('x', False) == ['- 2027-01-01: Astra led well.'] and len(team.learned('x', True)) == 2
+
+    def down(*_):
+        raise TimeoutError
+    monkeypatch.setattr(team, 'memory', down)
+    assert 'did not answer' in team.learned('x', False)[0]
+
+
+def test_a_note_carries_the_line_up_from_the_plan(team, monkeypatch, tmp_path):
+    monkeypatch.setattr(team, 'STATE', tmp_path)
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
+    (tmp_path / 'demo').mkdir()
+    (tmp_path / 'demo/plan.json').write_text(json.dumps(plan))
+    sent = []
+    monkeypatch.setattr(team, 'memory', lambda path, body, wait: sent.append(body['memories'][0]))
+    monkeypatch.setattr(team, 'github', lambda path: 'loft-sh/demo')
+    team.note('demo', 'Worked very well.', 'piotr')
+    lead = plan['members'][0]
+    assert sent[0]['namespace'] == 'ms-team' and 'company' in sent[0]['topics']
+    assert sent[0]['text'].startswith('Piotr on the team demo: Worked very well.')
+    assert f"architect and captain {lead['runner']} {lead['model']} {lead['effort']}" in sent[0]['text']

@@ -9,8 +9,10 @@ Piotr, 1 Jan 2027: "a dedicated tmuxinator session which would create bespoke gr
     ms team                        opens a form in Neovim; saving it starts the team
     F4                             the same form in its own tmux window
     ms team --again                the form as it was last saved
+    ms team --for UUID "..."       for a Taskwarrior task, as Gordon starts it: the task then names its session
     ms team --tune NAME --effort high --model opus    change a running member, for its session only
     ms team --add TEAM --role R --task "..." --model claude/sonnet --effort medium --cwd DIR    one more member
+    ms team --note TEAM "astra as captain worked very well for a course page"    the coach reads it for the next teams
     ms team --why, or S-F4         the log of the last run: line-up, checklist, refused plans, and every fact the coach was shown
 
 The form is a window and not a popup: a popup swallows every tmux key, so M-x could not paste a path into it.
@@ -33,7 +35,8 @@ is answered in the plan from facts that code gathered:
   is a team at it already    live ms team sessions and other agents in tmux, with goal and folder
   how many                   1, 2 or 12: as many as there are separate responsibilities
   how smart                  model and effort, weighed against speed and cost
-  is there a precedent       finished sessions and past teams, with who did it and how it ended
+  is there a precedent       finished sessions and past teams, with who did it and how it ended; and on the
+                             memory server, what he and the captains said about how a line-up worked
 
 Outcomes:
 
@@ -74,6 +77,8 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.request
+import uuid
 
 HOME = Path.home()
 SELF = Path(__file__).resolve()
@@ -92,6 +97,8 @@ import __who_worked as who  # noqa: E402  reads one transcript as evidence
 # What one run did, for --why. Piotr, same day: "so I can catch like ok it should have done xyz but didn't,
 # let me copy paste it to claude session so we can fix the script".
 LOG = []
+MEMORY = os.environ.get('AGENT_MEMORY_URL', 'https://agent-memory.tail165ec.ts.net').rstrip('/') + '/v1/long-term-memory'
+NOTES = 'ms-team'   # the namespace of what was learned about teams
 ROUTER, THINKING = 'sonnet', 'high'
 MODELS = ['claude/haiku', 'claude/sonnet', 'claude/opus', 'claude/fable',
           'codex/luna', 'codex/terra', 'codex/sol', 'codex/astra']
@@ -122,6 +129,11 @@ def tilde(path):
 
 # --- Facts -------------------------------------------------------------------------------------
 
+def github(path):
+    slug = re.search(r'github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$', run('git', '-C', path, 'config', '--get', 'remote.origin.url'))
+    return slug[1] if slug else ''
+
+
 def repos(request):
     """Checkouts the request names, by path or by folder name."""
     found = []
@@ -137,14 +149,19 @@ def repos(request):
                       if len(d.name) > 2 and d.name.lower() in words and (d / '.git').exists()]
     rows = []
     for path in dict.fromkeys(found):
-        origin = run('git', '-C', path, 'config', '--get', 'remote.origin.url')
-        slug = re.search(r'github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$', origin)
-        rows.append({'path': str(path), 'github': slug[1] if slug else '', 'field': field(path)})
+        rows.append({'path': str(path), 'github': github(path), 'field': field(path)})
     return rows
 
 
 STACK = {'package.json': 'Node', 'go.mod': 'Go', 'Cargo.toml': 'Rust', 'pyproject.toml': 'Python', 'Chart.yaml': 'Helm',
          'AGENTS.md': 'has AGENTS.md', 'justfile': 'justfile', 'Makefile': 'Makefile', '.github/workflows': 'GitHub CI'}
+
+
+def by_pr(path):
+    """True for a repo where agents may not push main. The push hook and the spawn script ask the same two lists."""
+    return bool(run('git', '-C', path, 'remote')) and subprocess.run(
+        ['bash', '-c', 'source "$1" && source "$2" && ! is_protected_repo "$3" && ! push_main_allowed "$3"', '-', str(CLAUDE_SCRIPTS / '__lib_protected_repos.sh'),
+         str(CLAUDE_SCRIPTS / '__lib_claude_account.sh'), str(path)], capture_output=True, check=False).returncode == 0
 
 
 def field(path):
@@ -153,6 +170,8 @@ def field(path):
     branch = run('git', '-C', path, 'branch', '--show-current')
     changed = len(run('git', '-C', path, 'status', '--porcelain').splitlines())
     parts.append(f'branch {branch or "none"}, {changed} uncommitted files')
+    if by_pr(path):
+        parts.append('changes go in by branch and PR')
     # The pane id stands first: str.strip() in run() takes a leading \x1f off a row without an agent name.
     rows = [row.split('\x1f') for row in run('tmux', 'list-panes', '-a', '-F', '#{pane_id}\x1f#{@agent_name}\x1f#{pane_current_path}').splitlines()]
     there = [name for _, name, cwd in rows if name and Path(cwd).is_relative_to(path)]
@@ -408,11 +427,45 @@ def is_work(found):
     return any(Path(r['path']).is_relative_to(HOME / 'loft') or r['github'].startswith('loft-sh/') for r in found)
 
 
+def memory(path, body, wait):
+    call = urllib.request.Request(MEMORY + path, json.dumps(body).encode(), {'Content-Type': 'application/json'})
+    with urllib.request.urlopen(call, timeout=wait) as reply:
+        return json.load(reply)
+
+
+def learned(request, company):
+    """What Piotr and captains said about line-ups, nearest to this request first. Notes from company repos show only
+    for a request in one: their text goes to the account that the coach runs on. No answer means no notes, never no team."""
+    try:
+        rows = memory('/search', {'text': request[:2000], 'search_mode': 'semantic', 'namespace': {'eq': NOTES}, 'limit': 30}, 6)['memories']
+    except (OSError, ValueError, KeyError) as error:
+        return [f'(the memory server did not answer: {error!r})']
+    # The server fills a short answer up with rows of other namespaces.
+    own = [r for r in rows if r.get('namespace') == NOTES and (company or 'company' not in (r.get('topics') or []))]
+    return [f"- {r['created_at'][:10]}: {r['text']}" for r in own[:10]]
+
+
+def note(team, text, by):
+    """Keeps one observation about a team. The line-up comes from the plan, so only the judgement is somebody's word."""
+    file = STATE / team / 'plan.json'
+    if not file.exists():
+        raise SystemExit(f'ms team: no team {team}')
+    plan = json.loads(file.read_text())
+    lineup = '; '.join(f"{m['role']}{' and captain' if n == 0 and len(plan['members']) > 1 else ''} {m.get('agent') or m['runner'] + ' ' + m['model']} {m['effort']}"
+                       for n, m in enumerate(plan['members']))
+    company = is_work([{'path': m['cwd'], 'github': github(m['cwd'])} for m in plan['members']])
+    memory('/', {'memories': [{
+        'id': uuid.uuid4().hex, 'namespace': NOTES, 'memory_type': 'semantic', 'topics': ['team-lineup', by, *(['company'] if company else [])], 'entities': [team],
+        'text': f"{'Piotr' if by == 'piotr' else 'The captain'} on the team {team}: {text.strip()} Line-up: {lineup}. Match: {' '.join(plan['request'].split())[:300]}"}]}, 20)
+    print(f'noted for the next teams: {text.strip()}')
+
+
 def gather(request, cwd):
     found = repos(request)
     codex_only = run(CLAUDE_SCRIPTS / '__gordon_runner_mode.sh', 'get') == 'codex-only'
     with concurrent.futures.ThreadPoolExecutor() as pool:
         agents, taught, past = pool.submit(standing), pool.submit(skills, found), pool.submit(precedents, request)
+        notes = pool.submit(learned, request, is_work(found))
         refs, issues = references(request, found)
         known = {} if codex_only else specialists()
         return {'request': request, 'cwd': str(cwd), 'repos': found, 'others': other_repos(found), 'refs': refs, 'issues': issues,
@@ -420,7 +473,7 @@ def gather(request, cwd):
                 'standing': agents.result(), 'skills': taught.result(),
                 'specialists': {n: a for n, a in known.items() if a['joins']}, 'outside': outside(known, is_work(found)),
                 'live': live(os.environ.get('TMUX_PANE', '')),
-                'precedents': past.result(), 'codex_only': codex_only}
+                'precedents': past.result(), 'learned': notes.result(), 'codex_only': codex_only}
 
 
 # --- The pick ----------------------------------------------------------------------------------
@@ -488,7 +541,8 @@ Pay for strength where a wrong answer is expensive or the way is unknown, and ta
 where the work is clear. Put the reason in that member's why, in a few words.
 - precedent: was something like this done before? Read "Precedents": what was asked, who did it, how it \
 ended. When one is really alike and ended well, start from its line-up and say so. Shared words are not \
-likeness. Say "none" when there is none.
+likeness. Then read "What was learned about teams": what Piotr and captains said about how line-ups worked. \
+Where the work is of the same kind, follow it, and name it here. Piotr's word outweighs a captain's. Say "none" when there is none.
 
 The bench, from strongest, slowest and dearest to lightest, fastest and cheapest:
 - claude/fable high: a hard unknown cause, a deeply unclear problem.
@@ -507,7 +561,8 @@ a cluster, a text. Choose per member: two members can sit in two entirely differ
 request or listed under "Other repos". Give an absolute path from the facts. A part that needs no repo \
 takes {home}. A new project gets a new folder, {home}/dev/<short-name>.
 worktree is true only for a member that changes files in a repo while somebody else changes the same repo: \
-another member, an agent at work there now, or uncommitted files it would collide with. It is false for \
+another member, an agent at work there now, or uncommitted files it would collide with; and for a member that \
+changes files in a repo whose changes go in by branch and PR. It is false for \
 reading, research, operations, a repo of its own, a resumed member, and members who build on one \
 another's files turn by turn.
 role is one or two words, and names the repo when members do the same job in different repos. task is one \
@@ -574,6 +629,7 @@ def prompt(facts):
         listing('Outside help', [f"- {name}: {o['about']}" for name, o in facts['outside'].items()]),
         listing('Precedents', [f"- {p['at']}, {p['who'] or 'unknown'}{', not proven' if p['unproven'] else ''}\n  asked: {p['asked'][:300]}"
                                f"\n  outcome: {p['outcome'][:300]}" for p in facts['precedents']]),
+        listing('What was learned about teams', facts.get('learned') or []),
         listing('Skills', [f'- {name}: {about}' for name, about in facts['skills'].items()]),
     ])
 
@@ -742,7 +798,9 @@ def brief(plan, me):
              f'agent, in the middle of its work too: `{tilde(SELF)} --tune <name> --effort <{"|".join(EFFORTS[:-1])}> --model <model>` (one or both, you '
              f'too). When work has nobody for it, add an agent: `{tilde(SELF)} --add {team} --role <role> --task "<its part, and what done means>" '
              f'--model <{"|".join(MODELS)}> --effort <effort> --cwd <folder>`, with --worktree for its own worktree and --agent for a designated agent. '
-             'It joins this group with orders like yours. Tell an agent that is no longer needed that its part is over and it can end its session.')
+             'It joins this group with orders like yours. Tell an agent that is no longer needed that its part is over and it can end its session.\n'
+             f'The next teams learn from yours: when Piotr says how the team works for him, keep it with `{tilde(SELF)} --note {team} "<his words, and for what kind of work>" '
+             '--by piotr`. At the end add your own with --by captain, if the line-up taught you something: who was too strong, too weak, missing or idle.')
     if not others:
         return '\n'.join([*orders, '', shape, 'When the goal is reached and checked, tell Piotr here what was done and what is open.']) + '\n'
     orders += ['', f'Your teammates, all in the group "{team}":',
@@ -956,6 +1014,7 @@ def start_team(plan):
     if subprocess.run(['tmux', 'has-session', '-t', f"={plan['team']}"], capture_output=True, check=False).returncode:
         raise SystemExit(f"ms team: tmuxinator did not start {plan['team']}: {(done.stderr or done.stdout).strip()}")
     (STATE / plan['team'] / 'watch.log').unlink(missing_ok=True)
+    run('tmux', 'set-option', '-t', f"={plan['team']}:", '@spawn_origin', 'piotr')   # Gordon closes only what is his
     with open(STATE / plan['team'] / 'watch.log', 'a') as log:   # add() writes to it too
         subprocess.Popen([str(SELF), '--watch', plan['team']], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
@@ -1201,6 +1260,7 @@ def main():
     parser = argparse.ArgumentParser(prog='ms team', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('request', nargs='*')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--for', dest='held', default='', metavar='UUID', help='the Taskwarrior task this is for: it is tied to the session')
     parser.add_argument('--model', help='of the coach, or of the member with --tune and --add')
     parser.add_argument('--form', action='store_true', help='fill in the request in Neovim first, with the given text as the task')
     parser.add_argument('--again', action='store_true', help='open the form as it was last saved')
@@ -1215,12 +1275,16 @@ def main():
     parser.add_argument('--agent')
     parser.add_argument('--worktree', action='store_true')
     parser.add_argument('--goals', metavar='TEAM', help='set the /goal of every member of a running team')
+    parser.add_argument('--note', nargs=2, metavar=('TEAM', 'TEXT'), help='what was learned about a team, for the coach of the next ones')
+    parser.add_argument('--by', choices=['piotr', 'captain'], default='piotr')
     parser.add_argument('--why', action='store_true', help='open the log of the last run')
     args = parser.parse_args()
     if args.why:
         return why()
     if args.run:
         return run_member(args.run[0], int(args.run[1]))
+    if args.note:
+        return note(*args.note, args.by)
     if args.goals:
         return set_goals(json.loads((STATE / args.goals / 'plan.json').read_text()))
     if args.watch:
@@ -1236,7 +1300,7 @@ def main():
     args.model = args.model or ROUTER
     request = ' '.join(args.request).strip()
     if request and not args.form and not args.again:
-        return play(request, args.model, args.dry_run)
+        return play(request, args.model, args.dry_run, args.held)
     if not sys.stdin.isatty():
         parser.error('say what the team should do')
     last = STATE / 'last-form.json'
@@ -1283,9 +1347,27 @@ def why():
     os.execvp('nvim', ['nvim', '-R', '-c', 'nnoremap <buffer> q :qa!<CR>', str(logs[-1])])
 
 
-def play(request, model, dry_run):
+def holder(task):
+    """The running session that already has this task, by the line every start leaves on it."""
+    rows = json.loads(run('task', 'rc.context=none', 'rc.hooks=off', 'rc.verbose=nothing', task, 'export') or '[]')
+    if len(rows) != 1:
+        raise SystemExit(f'ms team: {len(rows)} tasks match {task}, not one')
+    named = [m[1] for a in rows[0].get('annotations', []) if (m := re.match(r'tmux session ([\w.-]+)', a['description']))]
+    live = run('tmux', 'list-sessions', '-F', '#{session_name}').splitlines()
+    return next((name for name in named if name in live), '')
+
+
+def hold(task, session):
+    """Ties a session to its task, so the board shows it and nobody starts a second one. Its origin keeps Gordon from closing it."""
+    run(CLAUDE_SCRIPTS / '__tw.sh', 'note', task, f'tmux session {session}')
+    print(f'task {task[:8]} is held by {session}')
+
+
+def play(request, model, dry_run, task=''):
     """One run from request to start. It leaves a log whatever happens."""
     result = 'stopped'
+    if task and (session := holder(task)):
+        raise SystemExit(f'ms team: {session} is already at task {task[:8]}, nothing was started')
     try:
         facts, plan = decide(request, model)
         if plan['join'] or plan['standing']:
@@ -1293,12 +1375,17 @@ def play(request, model, dry_run):
             print(result)
             if not dry_run:
                 join(plan, facts) if plan['join'] else start_standing(plan, facts)
+                if task:
+                    hold(task, run('tmux', 'display-message', '-p', '-t', facts['live'][plan['join']]['pane'], '#{session_name}')
+                         if plan['join'] else plan['standing'].split(':')[0])
             return
         plan = staff(plan, facts, namer.live_names())
         result = describe(plan)
         print(result)
         if not dry_run:
             start_team(plan)
+            if task:
+                hold(task, plan['team'])
     except SystemExit as stop:
         result += f'\n\nStopped: {stop.code}'
         raise
