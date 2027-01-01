@@ -12,6 +12,7 @@ Piotr, 1 Jan 2027: "a dedicated tmuxinator session which would create bespoke gr
     ms team --for UUID "..."       for a Taskwarrior task, as Gordon starts it: the task then names its session
     ms team --tune NAME --effort high --model opus    change a running member, for its session only
     ms team --add TEAM --role R --task "..." --model claude/sonnet --effort medium --cwd DIR    one more member
+    ms team --dismiss NAME...      close the windows of members whose part is over
     ms team --note TEAM "astra as captain worked very well for a course page"    the coach reads it for the next teams
     ms team --why, or S-F4         the log of the last run: line-up, checklist, refused plans, and every fact the coach was shown.
                                    A started team has it in its window "coach"
@@ -93,6 +94,7 @@ LAUNCHER = {'claude': CLAUDE_SCRIPTS / '__claude_with_monitor.sh',
 sys.path.insert(0, str(CLAUDE_SCRIPTS))
 import __spawn_session_name as namer  # noqa: E402  the lean claude call, and the names in use
 import __who_worked as who  # noqa: E402  reads one transcript as evidence
+import __session_settle as settle  # noqa: E402  the list of closed sessions
 
 # Piotr, 1 Jan 2027: "this should be sonnet high thinking", after Haiku coached the first day.
 # What one run did, for --why. Piotr, same day: "so I can catch like ok it should have done xyz but didn't,
@@ -106,6 +108,7 @@ MODELS = ['claude/haiku', 'claude/sonnet', 'claude/opus', 'claude/fable',
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
 # A request that names a model or a maker has decided on the mix itself.
 NAMED_MODEL = re.compile(r'\b(claude|codex|' + '|'.join(m.split('/')[1] for m in MODELS) + r')\b', re.I)
+COSTLY = {'claude/fable', 'codex/astra'}
 MAX_MEMBERS = 20   # only stops a runaway plan; the request sets the size
 SITTING = datetime.timedelta(hours=3)
 AGENT_COMMAND = re.compile(r'__claude_with_monitor\.sh|__codex_with_app_server\.sh|__stable_agent_launch\.sh')
@@ -527,7 +530,8 @@ repo is no overlap.
 - need: who does this match need? Name the kinds of work in it.
 - lead: who should lead? The member who can judge the whole result: an architect when there is one, else \
 the one with the widest part. That member comes first in members and is the captain. A captain of others \
-is codex/astra high, unless the request names another or the captain is resumed.
+is codex/astra high, unless the request names another or the captain is resumed. When the whole match is \
+routine, with nobody above medium, codex/sol medium leads.
 - roles: what separate responsibilities are there? Each goes to one member, as specific as you can name \
 it. Nobody is there without a part that no other member has.
 - specialist: is there one already? In this order:
@@ -550,8 +554,11 @@ outcome. Otherwise "".
 - count: how many are necessary? 1, 2 or 12: as many as there are separate responsibilities. A job for \
 one goes to one. A wide job gets a wide team. Every extra member costs money and talking.
 - strength: how smart must each be? Weigh speed, cost and performance per member from the bench below. \
-Pay for strength where a wrong answer is expensive or the way is unknown, and take the cheap and fast one \
-where the work is clear. Put the reason in that member's why, in a few words.
+Pay for strength where the thinking is hard: an open judgement, a whole that has to hang together, an unknown \
+way. Take the cheap and fast one where the work is clear. That a mistake would be costly does not make the \
+work hard: checking facts is following sources and comparing text, so it goes to a middle model. Put the reason in that member's why, in a few words.
+  claude/fable and codex/astra cost far more than the rest. Use them sparingly, for what is very hard or very \
+important: besides the captain at most one member, and mostly none.
   Claude and Codex think differently and miss different things, so every team is a balance of both: about \
 half and half, captain included, at every strength. Let work that one of them made be judged by the other too. \
 Only the request itself can ask for one kind.
@@ -561,18 +568,18 @@ likeness. Then read "What was learned about teams": what Piotr and captains said
 Where the work is of the same kind, follow it, and name it here. Piotr's word outweighs a captain's. Say "none" when there is none.
 
 The bench, from strongest, slowest and dearest to lightest, fastest and cheapest:
-- claude/fable high: a hard unknown cause, a deeply unclear problem.
+- claude/fable high: a hard unknown cause, a deeply unclear problem, the structure and flow of a whole work such as a course or a book.
 - codex/astra high: architecture and design. Effort persistent exists only here, for long open-ended work.
 - claude/opus: builds and changes things. xhigh as main implementer of something new, high for ordinary \
 coding and debugging, medium for testing, review against a clear list and routine upkeep.
 - codex/sol high: adversarial review, a second opinion on work that Claude made, hard reasoning.
 - codex/terra medium: general work and bounded changes to code.
-- claude/sonnet medium: research, reading, writing up.
+- claude/sonnet medium: research, reading, checking facts against sources, writing up.
 - claude/haiku low, codex/luna low: small mechanical jobs.
 
 Precedents Piotr set himself:
 - A new app, tool or service to build, always these three: architect codex/astra high, implementer claude/opus xhigh, tester claude/opus medium.
-- The same job on several repos: one agent on medium per repo, each in its own repo folder, half claude/opus and half codex/terra. The captain has a repo too.
+- The same job on several repos: one agent on medium per repo, each in its own repo folder, half claude/opus and half codex/terra. The captain, codex/sol medium, has a repo too.
 
 cwd is the folder a member's own part needs. A match can be anything: code, the web, mail, this computer, \
 a cluster, a text. Choose per member: two members can sit in two entirely different repos, named in the \
@@ -685,9 +692,16 @@ def problems(plan, facts):
         if member['effort'] == 'persistent' and not member['agent'] and member['model'] != 'codex/astra':
             bad.append(f"effort persistent does not work with {member['model']}")
     lead = (plan['members'] or [None])[0]
-    if (len(plan['members']) > 1 and not lead['resume'] and not lead['agent'] and lead['model'] != 'codex/astra'
-            and not NAMED_MODEL.search(facts['request'])):
-        bad.append(f"the captain is on {lead['model']}: a captain of others is codex/astra high")
+    fresh = [m for m in plan['members'] if not m['resume'] and not m['agent']]
+    if len(plan['members']) > 1 and not NAMED_MODEL.search(facts['request']):
+        hard = any(m['effort'] not in ('low', 'medium') for m in fresh if m is not lead)
+        if lead in fresh and hard and lead['model'] != 'codex/astra':
+            bad.append(f"the captain is on {lead['model']}: who leads hard work is codex/astra high")
+        if lead in fresh and not hard and lead['model'] in COSTLY:
+            bad.append(f"nobody works above medium, so {lead['model']} is too costly as captain: take codex/sol medium")
+        costly = [m['role'] for m in fresh if m is not lead and m['model'] in COSTLY]
+        if len(costly) > 1:
+            bad.append(f"{', '.join(costly)} run on the costliest models: besides the captain at most one may, for the hardest part")
     return bad + balance(plan['members'], facts)
 
 
@@ -808,7 +822,7 @@ def describe(plan):
 def brief(plan, me):
     """One agent's marching orders. The request stands first and in Piotr's own words."""
     team, captain = plan['team'], plan['members'][0]
-    others = [m for m in plan['members'] if m is not me]
+    others = [m for m in plan['members'] if m is not me and not m.get('closed')]
 
     def title(m):
         return m['role'] if not others or m is not captain or m['role'] == 'captain' else f"{m['role']} and captain"
@@ -835,7 +849,11 @@ def brief(plan, me):
              f'agent, in the middle of its work too: `{tilde(SELF)} --tune <name> --effort <{"|".join(EFFORTS[:-1])}> --model <model>` (one or both, you '
              f'too). When work has nobody for it, add an agent: `{tilde(SELF)} --add {team} --role <role> --task "<its part, and what done means>" '
              f'--model <{"|".join(MODELS)}> --effort <effort> --cwd <folder>`, with --worktree for its own worktree and --agent for a designated agent. '
-             'It joins this group with orders like yours. Keep Claude and Codex about even in the team: they miss different things. Tell an agent that is no longer needed that its part is over and it can end its session.\n'
+             'It joins this group with orders like yours. Keep Claude and Codex about even in the team: they miss different things. '
+             'Fable and Astra cost far more than the others: only for what is very hard or very important.\n'
+             'You also end the work. It is done when the goal is true, not when nobody can find anything more: what comes up beyond the goal goes under '
+             f'open. As soon as an agent has reported and you need nothing more from it, close its window: `{tilde(SELF)} --dismiss <name> [<name>...]`. '
+             'It closes nobody who is at work, and a closed session can be resumed. In the end every window is closed but yours, where Piotr reads the result.\n'
              f'The next teams learn from yours: when Piotr says how the team works for him, keep it with `{tilde(SELF)} --note {team} "<his words, and for what kind of work>" '
              '--by piotr`. At the end add your own with --by captain, if the line-up taught you something: who was too strong, too weak, missing or idle.')
     if not others:
@@ -846,6 +864,7 @@ def brief(plan, me):
                f'Talk to one with agent_dm, to all with agent_broadcast and group "{team}". Messages arrive on their own, so '
                'never poll. Ask the teammate who owns a question instead of guessing, answer when asked, and say at once what '
                'changes another one\'s part.',
+               'A long report goes into a file: the message holds the result in a few lines and the path.',
                'You get a message when everyone is on the bus. Start the work that needs nobody else before that.']
     if any(m['cwd'] == me['cwd'] for m in others):
         orders.append('You share your folder with a teammate: agree who writes which files before anyone edits.')
@@ -856,7 +875,7 @@ def brief(plan, me):
                   'done and what is open. Your `~/.claude/scripts/__session_settle.py done` is the record the next team starts from.\n' + shape
                   if me is captain else
                   f"When your part is done and checked, report to {captain['name']} with agent_dm: what you did, how you "
-                  'checked it, what is open. Then stay for questions, registered on the bus, until the captain says the team is done.')
+                  'checked it, what is open. Then stay for questions, registered on the bus, until the captain closes your window.')
     return '\n'.join(orders) + '\n'
 
 
@@ -927,7 +946,8 @@ def goal_of(plan, me):
     """What a member's /goal holds: something its own output can show, and a way out when it cannot go on."""
     captain = plan['members'][0]
     if me is captain:
-        text = (f"{plan['goal']} You checked this yourself and the proof is in this conversation. Or: the only thing left is a step or a "
+        alone = '' if len(plan['members']) == 1 else ' Every teammate has reported and you closed its window.'
+        text = (f"{plan['goal']} You checked this yourself and the proof is in this conversation.{alone} Or: the only thing left is a step or a "
                 'decision of Piotr, and you told him here what it is.')
     else:
         text = (f"Your part is done and checked: {me['task']} You reported it to {captain['name']} with agent_dm. Or: {captain['name']} said "
@@ -1162,6 +1182,67 @@ def tune(name, model, effort):
         print(f"{name} now runs on {me['runner']} {me['model']} {me['effort']}")
 
 
+def unfinished(me, pane):
+    """Why a member's window has to stay open, or ''."""
+    state, typed = run('tmux', 'display-message', '-p', '-t', pane, '#{@claude_state}|#{@agent_human_input}').split('|')
+    if state != 'idle':
+        return 'it is at work'
+    if typed.isdecimal() and time.time() - int(typed) < 300:
+        return 'Piotr typed there in the last five minutes'
+    if me.get('branch') and run('git', '-C', me['cwd'], 'status', '--porcelain'):
+        return f"its worktree {tilde(me['cwd'])} has changes that are not committed"
+    return run(SNG, 'unready', pane)
+
+
+def codex_thread(team, n, pane):
+    """The session id of a Codex member, which its pane does not carry. '' when it cannot be told: the window closes anyway."""
+    me = json.loads((STATE / team / 'plan.json').read_text())['members'][n]
+    if me['runner'] != 'codex' or me['session']:
+        return me['session']
+
+    async def work(_, thread):
+        return thread
+    try:
+        got = asyncio.run(codex(pane, '', work))
+        return str(uuid.UUID(got))
+    except Exception:
+        return ''
+
+
+def dismiss(names, wait=60):
+    """Closes the windows of members whose part is over. The captain's stays: Piotr reads the result there.
+    A member that just sent its report still ends its turn, so each gets a minute to stop."""
+    waiting, end, kept = {name: find(name) for name in names}, time.monotonic() + wait, []
+    for name, (team, n, _) in list(waiting.items()):
+        if n == 0:
+            kept.append(f'{name} stays open: it is the captain, and Piotr reads the result there')
+            del waiting[name]
+    idle = dict.fromkeys(waiting, 0)
+    while waiting:
+        for name, (team, n, pane) in list(waiting.items()):
+            why = unfinished(json.loads((STATE / team / 'plan.json').read_text())['members'][n], pane)
+            idle[name] = 0 if why else idle[name] + 1   # twice, as an agent with a goal is idle for a moment between two turns
+            if idle[name] == 2:
+                session = run('tmux', 'display-message', '-p', '-t', pane, '#{@agent_resume_handle}') or codex_thread(team, n, pane)
+                # A pane that somebody else opened beside it is not the member's. The reading margin is.
+                margin = run('tmux', 'show-options', '-wqv', '-t', pane, '@reading_margin_pane')
+                alone = {p for p, _ in panes(pane)} <= {pane, margin}
+                run('tmux', 'kill-window' if alone else 'kill-pane', '-t', pane)
+                with changing(team) as plan:
+                    plan['members'][n]['closed'] = True
+                resume = f"{'codex resume' if plan['members'][n]['runner'] == 'codex' else 'claude -r'} {session}" if session else ''
+                settle.log('close', session or pane, name=name, outcome='Its part was over, so its captain closed it.', resume=resume)
+                print(f"{name} is closed{': ' + resume if resume else ''}")
+                del waiting[name]
+            elif why and time.monotonic() > end:
+                kept.append(f'{name} stays open: {why}')
+                del waiting[name]
+        if waiting:
+            time.sleep(2)
+    if kept:
+        raise SystemExit('ms team: ' + '; '.join(kept))
+
+
 def add(team, role, task, model, effort, cwd, agent, apart):
     """One more member for a running team, in a window of its session, with the same orders, bus group and goal as the others."""
     if not panes(f'={team}:'):
@@ -1305,6 +1386,7 @@ def main():
     parser.add_argument('--watch', nargs='+', metavar='TEAM', help=argparse.SUPPRESS)
     parser.add_argument('--tune', metavar='NAME', help='change --model or --effort of a running member, for its session only')
     parser.add_argument('--add', metavar='TEAM', help='one more member for a running team: --role, --task, --model, --effort, --cwd')
+    parser.add_argument('--dismiss', nargs='+', metavar='NAME', help='close the windows of members whose part is over')
     parser.add_argument('--role')
     parser.add_argument('--task')
     parser.add_argument('--effort', choices=EFFORTS[:-1])
@@ -1330,6 +1412,8 @@ def main():
         if not args.model and not args.effort:
             parser.error('--tune needs --model or --effort')
         return tune(args.tune, args.model, args.effort)
+    if args.dismiss:
+        return dismiss(args.dismiss)
     if args.add:
         if not args.role or not args.task:
             parser.error('--add needs --role and --task')

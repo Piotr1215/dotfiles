@@ -964,25 +964,33 @@ def card(pane):
     print('\n'.join(out))
 
 
+def unready(agent):
+    """Why keys must not go to this agent's prompt, or ''."""
+    pane = agent['pane_id']
+    # There the first key would answer the question.
+    if agent['@agent_wait']:
+        return f"{agent['name']} shows a permission question, Enter goes there"
+    # A launched agent's pane is its own; a session found in a pane may sit behind a shell or an editor.
+    if not agent['tagged'] and not in_front(agent, agent['session']):
+        return f"typing in that pane does not reach {agent['name']}, Enter goes there"
+    prompts = [x for x in tmux('capture-pane', '-ep', '-t', pane).splitlines() if re.match(r'\s*[❯›]', ANSI.sub('', x))]
+    if not prompts:
+        return f"no prompt on the screen of {agent['name']}"
+    # Dim text is the program's own hint. Anything else is a draft, and this would be added to it.
+    draft = ANSI.sub('', re.sub(r'\x1b\[(?:0;)?2m.*?(?=\x1b\[(?:0|22)?m|$)', '', prompts[-1])).strip().lstrip('❯› \xa0')
+    if draft and draft != 'Ask Codex to do anything':
+        return f"a draft is in the prompt of {agent['name']}"
+    return ''
+
+
 def say(pane, text):
     agent = next(iter(agents(only=pane)), None)
     if agent is None:
         return 'that agent is gone'
     if not text.strip():
         return 'nothing to send'
-    # There the first key would answer the question.
-    if agent['@agent_wait']:
-        return f"not sent: {agent['name']} shows a permission question, Enter goes there"
-    # A launched agent's pane is its own; a session found in a pane may sit behind a shell or an editor.
-    if not agent['tagged'] and not in_front(agent, agent['session']):
-        return f"not sent: typing in that pane does not reach {agent['name']}, Enter goes there"
-    prompts = [x for x in tmux('capture-pane', '-ep', '-t', pane).splitlines() if re.match(r'\s*[❯›]', ANSI.sub('', x))]
-    if not prompts:
-        return f"not sent: no prompt on the screen of {agent['name']}"
-    # Dim text is the program's own hint. Anything else is a draft, and this would be added to it.
-    draft = ANSI.sub('', re.sub(r'\x1b\[(?:0;)?2m.*?(?=\x1b\[(?:0|22)?m|$)', '', prompts[-1])).strip().lstrip('❯› \xa0')
-    if draft and draft != 'Ask Codex to do anything':
-        return f"not sent: a draft is in the prompt of {agent['name']}"
+    if why := unready(agent):
+        return f'not sent: {why}'
 
     def pictures():
         return tmux('capture-pane', '-p', '-t', pane).count('[Image #')
@@ -1029,6 +1037,9 @@ if __name__ == '__main__':
             print(say(*args))
         elif command == 'join':
             print(join(*args))
+        elif command == 'unready':
+            agent = next(iter(agents(only=args[0])), None)
+            print(unready(agent) if agent else 'that agent is gone')
         elif command in ('rows', 'summary', 'screen', 'card'):
             {'rows': rows, 'summary': summary, 'screen': screen, 'card': card}[command](*args)
         else:

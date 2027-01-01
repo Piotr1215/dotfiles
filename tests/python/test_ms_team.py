@@ -4,6 +4,7 @@ import json
 import shutil
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
@@ -86,7 +87,7 @@ def test_impossible_member_is_refused(team, change, says):
 
 def test_twelve_members_and_a_new_project_are_fine(team):
     new = str(Path.home() / 'dev/ms-team-test-never-made')
-    assert team.problems(pick(*[member(cwd=new, model=m) for m in ('codex/astra', 'claude/opus') * 6]), facts()) == []
+    assert team.problems(pick(*[member(cwd=new, model=m) for m in ['codex/astra', *['claude/opus', 'codex/sol'] * 5, 'claude/opus']]), facts()) == []
 
 
 def test_schema_offers_only_what_the_facts_hold(team):
@@ -514,7 +515,7 @@ def test_a_team_whose_captain_is_done_is_shown_as_finished(team, monkeypatch, tm
 
 @pytest.mark.parametrize('models, change, fine', [
     (['codex/astra'] + ['claude/opus'] * 11, {}, False),          # the swarm this rule comes from
-    (['codex/astra'] * 4 + ['claude/opus'] * 8, {}, True),
+    (['codex/astra'] + ['codex/sol'] * 3 + ['claude/opus'] * 8, {}, True),
     (['codex/astra', 'claude/opus', 'claude/opus'], {}, True),    # the line-up for something new
     (['claude/opus', 'claude/opus'], {}, False),
     (['codex/astra', 'codex/terra'], {}, False),
@@ -533,3 +534,88 @@ def test_balance_counts_members_who_cannot_change(team):
     resumed = facts(sessions=[SESSION])
     assert team.problems(pick(member(resume='s1'), member()), resumed) == []      # the resumed one is Codex
     assert team.problems(pick(member(agent='x'), member(agent='y')), facts()) == []   # nobody here can switch
+
+
+@pytest.fixture
+def working(team, monkeypatch, tmp_path):
+    """A team of three whose windows are only rows here: state, last key Piotr typed, what the prompt says."""
+    plan = team.staff(pick(member(role='architect'), member(role='tester'), member(role='writer')), facts(), [])
+    monkeypatch.setattr(team, 'STATE', tmp_path)
+    (tmp_path / plan['team']).mkdir()
+    (tmp_path / plan['team'] / 'plan.json').write_text(json.dumps(plan))
+    rows = {f'%{n}': {'state': 'idle', 'typed': '', 'prompt': '', 'name': m['name'], 'panes': [f'%{n}']} for n, m in enumerate(plan['members'])}
+    windows = {m['window']: f'%{n}' for n, m in enumerate(plan['members'])}
+    done = []
+
+    def run(*args, **_):
+        args = [str(a) for a in args]
+        pane = args[args.index('-t') + 1] if '-t' in args else args[-1]
+        pane = windows.get(pane.split(':=')[-1], pane)
+        if 'kill-window' in args or 'kill-pane' in args:
+            done.append((args[1], pane))
+        if 'list-panes' in args:
+            return '\n'.join(f'{p} claude' for p in rows[pane]['panes'])
+        if '#{@claude_state}|#{@agent_human_input}' in args:
+            return f"{rows[pane]['state']}|{rows[pane]['typed']}"
+        if 'unready' in args:
+            return rows[pane]['prompt']
+        return 'a-session' if '#{@agent_resume_handle}' in args else ''
+    monkeypatch.setattr(team, 'run', run)
+    monkeypatch.setattr(team.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(team.settle, 'log', lambda kind, session, **more: done.append((kind, session, more['name'])))
+    return plan, rows, done
+
+
+def test_the_captain_closes_who_is_done(team, working):
+    plan, rows, done = working
+    rows['%2']['panes'].append('%77')   # a pane that somebody opened beside the writer stays
+    team.dismiss([m['name'] for m in plan['members'][1:]])
+    assert ('kill-window', '%1') in done and ('kill-pane', '%2') in done
+    assert ('close', 'a-session', plan['members'][1]['name']) in done   # he can find and resume it
+    left = json.loads((team.STATE / plan['team'] / 'plan.json').read_text())
+    assert [m.get('closed', False) for m in left['members']] == [False, True, True]
+    assert plan['members'][1]['name'] not in team.brief(left, left['members'][0])
+
+
+@pytest.mark.parametrize('row, says', [
+    ({'state': 'working'}, 'at work'),
+    ({'typed': str(int(time.time()))}, 'Piotr typed'),
+    ({'prompt': 'a draft is in the prompt'}, 'draft'),
+])
+def test_a_window_in_use_stays_open(team, working, row, says):
+    plan, rows, done = working
+    rows['%1'].update(row)
+    with pytest.raises(SystemExit, match=says):
+        team.dismiss([plan['members'][1]['name'], plan['members'][2]['name']], wait=0)
+    assert [d for d in done if d[0].startswith('kill')] == [('kill-window', '%2')]
+
+
+def test_uncommitted_work_keeps_a_window_open(team, working, monkeypatch):
+    plan, _, _ = working
+    fake = team.run
+    monkeypatch.setattr(team, 'run', lambda *a, **k: ' M app.py' if 'status' in a else fake(*a, **k))
+    assert 'not committed' in team.unfinished({**plan['members'][1], 'branch': 'agent/x'}, '%1')
+    assert team.unfinished(plan['members'][1], '%1') == ''
+
+
+def test_the_captains_window_stays_and_it_knows_when_to_stop(team, working):
+    plan, _, done = working
+    with pytest.raises(SystemExit, match='captain'):
+        team.dismiss([plan['members'][0]['name']])
+    assert done == []
+    captain, tester = (team.brief(plan, m) for m in plan['members'][:2])
+    assert '--dismiss' in captain and 'not when nobody can find anything more' in captain and '--dismiss' not in tester
+    assert 'closed its window' in team.goal_of(plan, plan['members'][0])
+
+
+@pytest.mark.parametrize('crew, says', [
+    ([('codex/astra', 'high'), ('claude/fable', 'high'), ('claude/opus', 'high')], ''),        # one hardest part
+    ([('codex/astra', 'high'), ('claude/fable', 'high'), ('claude/fable', 'high')], 'at most one'),
+    ([('codex/astra', 'high'), ('codex/astra', 'high'), ('claude/fable', 'high')], 'at most one'),
+    ([('codex/astra', 'high'), ('claude/opus', 'medium'), ('codex/terra', 'medium')], 'too costly as captain'),
+    ([('codex/sol', 'medium'), ('claude/opus', 'medium'), ('codex/terra', 'medium')], ''),     # routine work
+    ([('codex/sol', 'medium'), ('claude/opus', 'high')], 'who leads hard work'),
+])
+def test_the_costliest_models_are_the_exception(team, crew, says):
+    said = ' '.join(team.problems(pick(*[member(model=m, effort=e) for m, e in crew]), facts()))
+    assert says in said if says else said == ''
