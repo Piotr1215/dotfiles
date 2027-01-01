@@ -5,8 +5,12 @@ Piotr, 1 Jan 2027: "a dedicated tmuxinator session which would create bespoke gr
 
     ms team "create a web app to show my daily computer stats"
     ms team --dry-run "..."        print the plan, start nothing
-    ms team --model sonnet "..."   let another Claude model pick
-    M-x, type the request, C-r     the same from the picker
+    ms team --model opus "..."   let another Claude model pick
+    ms team                        opens a form in Neovim; saving it starts the team
+    F4                             the same form in its own tmux window
+    ms team --again                the form as it was last saved
+
+The form is a window and not a popup: a popup swallows every tmux key, so M-x could not paste a path into it.
 
 Code gathers the facts (repos, issues, the sessions that did the work, skills, tmuxinator sessions
 that hold an agent), a small model picks from them, and code checks the pick and starts it. The model
@@ -45,6 +49,7 @@ Each team keeps its plan, briefs and tmuxinator config in ~/.local/state/ms-team
 import argparse
 import concurrent.futures
 import datetime
+import itertools
 import json
 import math
 import os
@@ -52,7 +57,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import traceback
 
 HOME = Path.home()
 SELF = Path(__file__).resolve()
@@ -67,7 +74,8 @@ sys.path.insert(0, str(CLAUDE_SCRIPTS))
 import __spawn_session_name as namer  # noqa: E402  the lean claude call, and the names in use
 import __who_worked as who  # noqa: E402  reads one transcript as evidence
 
-ROUTER = 'haiku'
+# Piotr, 1 Jan 2027: "this should be sonnet high thinking", after Haiku coached the first day.
+ROUTER, THINKING = 'sonnet', 'high'
 MODELS = ['claude/haiku', 'claude/sonnet', 'claude/opus', 'claude/fable',
           'codex/luna', 'codex/terra', 'codex/sol', 'codex/astra']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
@@ -75,7 +83,7 @@ MAX_MEMBERS = 20   # only stops a runaway plan; the request sets the size
 SITTING = datetime.timedelta(hours=3)
 AGENT_COMMAND = re.compile(r'__claude_with_monitor\.sh|__codex_with_app_server\.sh|__stable_agent_launch\.sh')
 AGAIN = re.compile(r'\b(?:continue|resume|pick up|carry on|go on|keep (?:going|working)|again|earlier|yesterday|last (?:time|night|week))\b', re.I)
-COMMON = set('the and for with from that this was were are work working works want would like please about repo repos in on gh issue issues session sessions'.split())
+COMMON = set('the and for with from that this was were are work working works want would like please about repo repos in on gh issue issues session sessions did done our same team today finish things stuff'.split())
 LINEAR = re.compile(r'\b([A-Z]{2,9}-\d{1,6})\b')
 GITHUB = re.compile(r'(?:https?://github\.com/)?\b([\w.-]+/[\w.-]+?)(?:/(?:pull|issues)/|#)(\d+)\b')
 
@@ -128,8 +136,9 @@ def field(path):
     branch = run('git', '-C', path, 'branch', '--show-current')
     changed = len(run('git', '-C', path, 'status', '--porcelain').splitlines())
     parts.append(f'branch {branch or "none"}, {changed} uncommitted files')
-    there = [row.split('\x1f')[0] for row in run('tmux', 'list-panes', '-a', '-F', '#{@agent_name}\x1f#{pane_current_path}').splitlines()
-             if row.split('\x1f')[0] and Path(row.split('\x1f')[1]).is_relative_to(path)]
+    # The pane id stands first: str.strip() in run() takes a leading \x1f off a row without an agent name.
+    rows = [row.split('\x1f') for row in run('tmux', 'list-panes', '-a', '-F', '#{pane_id}\x1f#{@agent_name}\x1f#{pane_current_path}').splitlines()]
+    there = [name for _, name, cwd in rows if name and Path(cwd).is_relative_to(path)]
     return ', '.join(parts + ([f"agents at work there now: {', '.join(sorted(set(there)))}"] if there else []))
 
 
@@ -202,7 +211,8 @@ def told(transcript, needle, evidence):
 def searched(path, request):
     """Sessions behind work that the request names in words. The best proof is the git commit command a
     session typed, wherever it ran. A session that only speaks of the topic is marked as weak."""
-    words = [w for w in re.findall(r'[a-z][\w-]{2,}', AGAIN.sub(' ', request).lower())
+    task = re.split(r'\n(?:Where|Goal|Team): ', request)[0]   # his goal and team lines do not name the topic
+    words = [w for w in re.findall(r'[a-z][\w-]{2,}', AGAIN.sub(' ', task).lower())
              if w not in COMMON and w not in str(path).lower()][:4]
     if words:
         subjects = run('git', '-C', path, 'log', '--since=60.days', '-10', '-i', '--all-match', '--format=%s',
@@ -214,17 +224,24 @@ def searched(path, request):
             rows = [told(f, needle, f'proven: it committed "{subjects[0]}", whatever it was asked at first') for f in files[:12] if 'subagents' not in f]
             if any(rows):
                 return [r for r in rows if r]
+    rows = mentioned(path, words, 'only mentions the topic') if words else []
+    # "Continue what we did yesterday" names no topic, or one that nobody wrote down: then it is the last work here.
+    return rows or mentioned(path, [path.name], 'worked in this repo')
+
+
+def mentioned(path, words, evidence):
+    """The newest sessions of a repo that hold these words."""
+    def hits(flag):
+        return run('search-sessions', *words, flag, '--project', path.name, '--since', '14 days ago',
+                   '--format', 'jsonl', '--limit', '60').splitlines()
     files = {}
-    for flag in ('--deep', '--codex'):
-        out = run('search-sessions', *(words or [path.name]), flag, '--project', path.name, '--since', '14 days ago',
-                  '--format', 'jsonl', '--limit', '60')
-        for line in out.splitlines():
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        for line in itertools.chain(*pool.map(hits, ('--deep', '--codex'))):
             hit = json.loads(line)
             if hit.get('project_path') == str(path) and 'subagents' not in hit['transcript_path']:
                 files[hit['transcript_path']] = max(hit['timestamp'], files.get(hit['transcript_path'], ''))
-    newest = sorted(files, key=files.get, reverse=True)[:6]
-    rows = [told(f, r'(?!)', 'only mentions the topic' if words else 'worked in this repo') for f in newest]
-    return [r for r in rows if r]
+        newest = sorted(files, key=files.get, reverse=True)[:6]
+        return [r for r in pool.map(lambda f: told(f, r'(?!)', evidence), newest) if r]
 
 
 def sessions(refs, found, request):
@@ -411,6 +428,9 @@ the match (his request), what winning it means (the goal) and the field it is pl
 state, who is already there). Code gathered the facts. You do not play. Answer only through the \
 structured output.
 
+The request can hold lines that start with Where:, Goal: and Team:. Those are decisions Piotr already \
+made. Follow them to the letter and decide only what he left open.
+
 goal: what is true when the match is won, in one or two sentences, in a form that somebody can check by \
 running or looking at something. Take it from the request and the issue text. Add no requirement of your own.
 
@@ -566,8 +586,8 @@ def ask(text, facts, model):
     done = subprocess.run(
         [namer.claude_bin(), '-p', '--model', model, '--output-format', 'json', '--json-schema', json.dumps(schema(facts)),
          '--safe-mode', '--disable-slash-commands', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
-         '--system-prompt', SYSTEM.replace('{home}', str(HOME)), '--effort', 'medium', '--max-budget-usd', '0.50'],
-        input=text, capture_output=True, text=True, timeout=120, check=False, cwd='/tmp',
+         '--system-prompt', SYSTEM.replace('{home}', str(HOME)), '--effort', THINKING, '--max-budget-usd', '1'],
+        input=text, capture_output=True, text=True, timeout=240, check=False, cwd='/tmp',
         env=namer.account_env('work' if is_work(facts['repos']) else 'home'))
     try:
         answer = json.loads(done.stdout)
@@ -856,18 +876,70 @@ def join(plan, facts):
         run('tmux', 'switch-client', '-t', row['pane'])
 
 
+FORM = """\
+# A team for a task. Write, save, quit: saving starts it. Quit without saving and nothing happens.
+# task    what you want, as many lines as you like
+# where   repos or folders, when the task does not say
+# goal    what is true when it is done
+# team    who you already know you want: astra high as architect, claude medium as tester
+# start   no shows the line-up and starts nobody
+# Tab goes to the next field, Shift-Tab back. Only the task is needed: the coach decides everything you leave empty.
+"""
+FIELDS = SELF.parent / '__ms_team_form.lua'   # Tab walks the fields
+ANSWER = "# The coach cannot decide this alone. Write your answer, save, quit. Quit without saving to stop.\n"
+
+
+def edit(text, line):
+    """Piotr edits text in Neovim, in this pane. None when he quits without saving."""
+    with tempfile.TemporaryDirectory(prefix='ms-team-') as folder:
+        file = Path(folder) / 'team'
+        file.write_text(text)
+        before = file.stat().st_mtime_ns
+        subprocess.run([os.environ.get('EDITOR') or 'nvim', '-c', 'setfiletype conf', '-c', f'luafile {FIELDS}', f'+{line}', '-c', 'startinsert!', str(file)], check=False)
+        return file.read_text() if file.exists() and file.stat().st_mtime_ns != before else None
+
+
+def fields(text, names):
+    """The fields of a form. A value runs over any number of lines, up to the next field."""
+    parts = re.split(rf"^({'|'.join(names)}):[ \t]*", re.sub(r'\A(?:#.*\n)+', '', text), flags=re.M)
+    return {name: value.strip() for name, value in zip(parts[1::2], parts[2::2])}
+
+
+def form(values):
+    """Ask for a request: its fields, or None."""
+    rows = [f"{name}: {values.get(name, '')}".rstrip(' ') + ('' if values.get(name) else ' ') for name in ('task', 'where', 'goal', 'team')]
+    text = edit(FORM + '\n'.join([*rows, f"start: {values.get('start') or 'yes'}"]) + '\n',
+                FORM.count('\n') + 1 + values.get('task', '').count('\n'))
+    got = fields(text, ('task', 'where', 'goal', 'team', 'start')) if text else {}
+    return got if got.get('task') else None
+
+
+def wording(got):
+    """The request as the coach and every member read it."""
+    lines = [f'{name.capitalize()}: {got[name]}' for name in ('where', 'goal', 'team') if got.get(name)]
+    return got['task'] + ('\n\n' + '\n'.join(lines) if lines else '')
+
+
+def clarify(question):
+    """Piotr's answer to the coach, written in Neovim like the request itself."""
+    quoted = ''.join(f'# {line}\n' for line in question.splitlines())
+    text = edit(f'{ANSWER}#\n{quoted}answer: \n', question.count('\n') + 4)
+    return fields(text, ('answer',)).get('answer', '') if text else ''
+
+
 def decide(request, model):
     """Facts and a plan. When the coach cannot decide, Piotr answers in place and it goes on."""
     while True:
         print('reading repos, sessions, teams and skills...', file=sys.stderr)
         facts = gather(request, Path.cwd())
+        print('the coach is picking the team, about half a minute...', file=sys.stderr)
         plan = pick(facts, model)
         if not plan['question'] and (plan['join'] or plan['standing'] or plan['members']):
             return facts, plan
         question = plan['question'] or plan['say']
         if not sys.stdin.isatty():
             raise SystemExit(question)
-        answer = input(f'{question}\nanswer> ').strip()
+        answer = clarify(question)
         if not answer:
             raise SystemExit(0)
         request = f'{request}\n\nAsked back: {question}\nPiotr: {answer}'
@@ -878,7 +950,8 @@ def main():
     parser.add_argument('request', nargs='*')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--model', default=ROUTER)
-    parser.add_argument('--popup', action='store_true', help='edit the request first, and hold an error on the screen')
+    parser.add_argument('--form', action='store_true', help='fill in the request in Neovim first, with the given text as the task')
+    parser.add_argument('--again', action='store_true', help='open the form as it was last saved')
     parser.add_argument('--run', nargs=2, metavar=('TEAM', 'N'), help=argparse.SUPPRESS)
     parser.add_argument('--watch', metavar='TEAM', help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -887,37 +960,46 @@ def main():
     if args.watch:
         return watch(args.watch)
     request = ' '.join(args.request).strip()
-    if args.popup:
-        import readline
-        readline.set_startup_hook(lambda: readline.insert_text(request))
-        try:
-            request = input('team> ').strip()
-        except (EOFError, KeyboardInterrupt):
-            return
-    if not request:
-        if args.popup:
-            return
+    if request and not args.form and not args.again:
+        return play(request, args.model, args.dry_run)
+    if not sys.stdin.isatty():
         parser.error('say what the team should do')
-    try:
-        facts, plan = decide(request, args.model)
-        if plan['join'] or plan['standing']:
-            print(f"{plan['say']}\n{checklist(plan)}\n{'handed to ' + plan['join'] if plan['join'] else 'standing agent ' + plan['standing']}")
-            if not args.dry_run:
-                join(plan, facts) if plan['join'] else start_standing(plan, facts)
-            return
-        plan = staff(plan, facts, namer.live_names())
-        print(describe(plan))
-        if not args.dry_run:
-            start_team(plan)
-    except (EOFError, KeyboardInterrupt):
-        return
-    except SystemExit as stop:
-        if args.popup and stop.code:
+    last = STATE / 'last-form.json'
+    got = json.loads(last.read_text()) if args.again and last.exists() else {'task': request}
+    while got := form(got):
+        STATE.mkdir(parents=True, exist_ok=True)
+        last.write_text(json.dumps(got, indent=2, ensure_ascii=False))
+        dry = args.dry_run or got.get('start', '').lower().startswith('n')
+        try:
+            play(wording(got), args.model, dry)
+            if not dry:
+                return None
+        except SystemExit as stop:
+            if not stop.code:
+                return None
             print(stop.code)
-            input('Enter closes this. ')
-            return
-        raise
+        except Exception:   # a crash must not close the window and take his text with it
+            traceback.print_exc()
+        # The window closes with this process, so what it says waits for him. His text is still there.
+        input('\nEnter opens the form again, C-c closes. ')
+    return None
+
+
+def play(request, model, dry_run):
+    facts, plan = decide(request, model)
+    if plan['join'] or plan['standing']:
+        print(f"{plan['say']}\n{checklist(plan)}\n{'handed to ' + plan['join'] if plan['join'] else 'standing agent ' + plan['standing']}")
+        if not dry_run:
+            join(plan, facts) if plan['join'] else start_standing(plan, facts)
+        return
+    plan = staff(plan, facts, namer.live_names())
+    print(describe(plan))
+    if not dry_run:
+        start_team(plan)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit(130)

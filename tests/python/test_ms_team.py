@@ -1,6 +1,7 @@
 """ms team: what code guarantees around the model's pick. No model, no bus and no live tmux here."""
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import subprocess
 
@@ -237,7 +238,7 @@ def test_an_undecided_coach_asks_and_goes_on_with_the_answer(team, monkeypatch):
     monkeypatch.setattr(team, 'gather', lambda request, cwd: seen.append(request) or facts(request=request))
     monkeypatch.setattr(team, 'pick', lambda facts, model: next(plans))
     monkeypatch.setattr('sys.stdin.isatty', lambda: True, raising=False)
-    monkeypatch.setattr('builtins.input', lambda text: 'web')
+    monkeypatch.setattr(team, 'clarify', lambda question: 'web')
     assert team.decide('build it', 'haiku')[1]['members']
     assert seen[1].startswith('build it') and seen[1].endswith('Piotr: web')
 
@@ -248,3 +249,83 @@ def test_an_undecided_coach_stops_when_nobody_can_answer(team, monkeypatch):
     monkeypatch.setattr('sys.stdin.isatty', lambda: False, raising=False)
     with pytest.raises(SystemExit, match='Desktop or web'):
         team.decide('build it', 'haiku')
+
+
+def editor(tmp_path, monkeypatch, body):
+    """An editor that runs body on the form; $f is the file."""
+    script = tmp_path / 'editor'
+    script.write_text(f'#!/bin/sh\nfor f; do :; done\n{body}\n')
+    script.chmod(0o755)
+    monkeypatch.setenv('EDITOR', str(script))
+
+
+def test_form_takes_many_lines_and_his_own_decisions(team, tmp_path, monkeypatch):
+    editor(tmp_path, monkeypatch, r"""sed -i 's|^task:.*|task: fix it\n# not a comment\n- see: ~/dev/x|; s|^team:.*|team: astra high leads|' "$f" """)
+    got = team.form({'task': ''})
+    assert got['task'] == 'fix it\n# not a comment\n- see: ~/dev/x'
+    assert got['start'] == 'yes'
+    assert team.wording(got) == 'fix it\n# not a comment\n- see: ~/dev/x\n\nTeam: astra high leads'
+
+
+def test_quitting_without_saving_starts_nothing(team, tmp_path, monkeypatch):
+    editor(tmp_path, monkeypatch, 'exit 0')
+    assert team.form({'task': 'typed in the picker'}) is None
+
+
+def test_saving_an_untouched_form_takes_the_typed_task(team, tmp_path, monkeypatch):
+    editor(tmp_path, monkeypatch, 'sleep 0.02; touch "$f"')
+    assert team.form({'task': 'typed in the picker'})['task'] == 'typed in the picker'
+
+
+def test_the_answer_to_the_coach_is_written_in_the_editor(team, tmp_path, monkeypatch):
+    editor(tmp_path, monkeypatch, r"""grep -q '^# Desktop or web?' "$f" && sed -i 's|^answer:.*|answer: web|' "$f" """)
+    assert team.clarify('Desktop or web?\nBoth fit.') == 'web'
+
+
+@pytest.mark.skipif(not shutil.which('nvim'), reason='needs nvim')
+def test_tab_walks_the_fields_and_wraps(team, tmp_path):
+    file = tmp_path / 'team'
+    file.write_text('# help\ntask: one\ntwo\nwhere:\nstart: yes\n')
+    keys = r'AX<Tab>W<Tab>S<Tab>T<S-Tab>!<Esc>:wq<CR>'
+    subprocess.run(['nvim', '--clean', '--headless', str(file), '-c', f'luafile {team.FIELDS}', '+2', '-c',
+                    f'lua vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("{keys}", true, true, true), "tx", false)'],
+                   timeout=20, check=False, capture_output=True)
+    assert file.read_text() == '# help\ntask: oneX\ntwoT\nwhere: W\nstart: yesS!\n'
+
+
+def test_field_reads_panes_without_an_agent(team, repo, monkeypatch):
+    stub = repo.parent / 'bin'
+    stub.mkdir()
+    (stub / 'tmux').write_text(f"#!/bin/sh\nprintf '%%1\\037\\037/x\\n%%2\\037busy\\037{repo}\\n'\n")
+    (stub / 'tmux').chmod(0o755)
+    monkeypatch.setenv('PATH', f"{stub}:{team.os.environ['PATH']}")
+    assert team.field(repo).endswith('agents at work there now: busy')
+
+
+def test_a_crash_keeps_the_window_and_his_text(team, monkeypatch, capsys):
+    shown = []
+    monkeypatch.setattr('sys.argv', ['ms team', '--form'])
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True, raising=False)
+    monkeypatch.setattr(team, 'form', lambda got: shown.append(got) or (None if len(shown) > 1 else {'task': 'mine'}))
+    monkeypatch.setattr(team, 'play', lambda *a: 1 / 0)
+    monkeypatch.setattr('builtins.input', lambda text: '')
+    team.main()
+    assert shown[1] == {'task': 'mine'} and 'ZeroDivisionError' in capsys.readouterr().err
+
+
+def test_again_opens_the_last_saved_form(team, monkeypatch):
+    shown = []
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True, raising=False)
+    monkeypatch.setattr(team, 'play', lambda *a: None)
+    monkeypatch.setattr(team, 'form', lambda got: shown.append(got) or {'task': 'mine', 'team': 'same'})
+    for flag in ('--form', '--again'):
+        monkeypatch.setattr('sys.argv', ['ms team', flag])
+        team.main()
+    assert shown == [{'task': ''}, {'task': 'mine', 'team': 'same'}]
+
+
+def test_goal_and_team_lines_do_not_name_the_topic(team, monkeypatch):
+    asked = []
+    monkeypatch.setattr(team, 'mentioned', lambda path, words, evidence: asked.append(words) or [])
+    team.searched(Path('/x/learn-ai'), 'continue work we did yesterday\n\nGoal: finish the whole page\nTeam: same plus a tester')
+    assert asked == [['learn-ai']]

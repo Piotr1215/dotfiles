@@ -44,7 +44,6 @@ help_function() {
     echo "  Ctrl+F    Switch to all files"
     echo "  Ctrl+B    Switch to bookmarks"
     echo "  Ctrl+O    GitHub repo search"
-    echo "  Ctrl+R    Start a team of agents for the typed request (ms team)"
     echo "  Ctrl+K    Switch Kubernetes context for this pane"
     echo "  Ctrl+C    Cancel"
     echo "  Tab       Multi-select"
@@ -189,9 +188,6 @@ KCTX_BIND="ctrl-k:execute-silent(touch $KCTX_MARKER)+abort"
 AGENTS_BIND="ctrl-a:execute-silent(touch $AGENTS_MARKER)+abort"
 
 
-# Agent team (Ctrl+R) - the typed text becomes the request, open to edit before it starts.
-TEAM_BIND="ctrl-r:execute(~/dev/dotfiles/scripts/__ms_team.py --popup {q})+abort"
-
 COPY_BIND="ctrl-y:execute-silent(~/dev/dotfiles/scripts/__copy_path_with_notification.sh {})+execute-silent(touch /tmp/file_opener_copied)+abort"
 
 PASTE_BIND="tab:execute-silent(~/dev/dotfiles/scripts/__copy_path_with_notification.sh {})+execute-silent(touch /tmp/file_opener_paste)+abort"
@@ -232,7 +228,7 @@ while true; do
             fi' \
         --preview-window 'right:50%:wrap' \
         --header ' go    C-t:sessions C-x:home C-f:30d C-b:marks C-o:github
- open  C-g:PRs C-l:Linear C-n:mail C-s:panes C-a:agents C-r:team C-k:kctx
+ open  C-g:PRs C-l:Linear C-n:mail C-s:panes C-a:agents C-k:kctx
  act   C-d:toggles C-e:edit C-u:music C-y:copy Tab:paste' \
         --prompt 'all> ' \
         --bind "start:reload($PICKER_CHOICES)" \
@@ -248,7 +244,6 @@ while true; do
         --bind "$MUSIC_BIND" \
         --bind "$KCTX_BIND" \
         --bind "$AGENTS_BIND" \
-        --bind "$TEAM_BIND" \
         --bind "$COPY_BIND" \
         --bind "$PASTE_BIND" \
         --bind "$SEARCH_BIND" \
