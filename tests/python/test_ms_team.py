@@ -492,3 +492,21 @@ def test_a_started_team_shows_the_coachs_reasons_in_a_window(team, monkeypatch, 
     team.play('Build it', 'sonnet', False)
     window = next(c for c in calls if 'coach' in c)
     assert calls[0] == 'start' and window[-1].endswith('.md') and Path(window[-1].split()[-1]).exists()
+
+
+def test_a_team_whose_captain_is_done_is_shown_as_finished(team, monkeypatch, tmp_path):
+    monkeypatch.setattr(team, 'STATE', tmp_path)
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
+    (tmp_path / 'demo').mkdir()
+    (tmp_path / 'demo/plan.json').write_text(json.dumps(plan))
+    events = tmp_path / 'events.jsonl'
+    monkeypatch.setattr(team.who, 'EVENTS', events)
+    monkeypatch.setattr(team, 'standing', lambda: [])
+    monkeypatch.setattr(team, 'run', lambda *_, **__: '\x1f'.join(('%1', 'demo', 'architect', plan['members'][0]['name'], 'demo', '/x')))
+
+    def captain(at, kind):
+        events.write_text(json.dumps({'at': at, 'kind': kind, 'name': plan['members'][0]['name'], 'outcome': 'Released.'}) + '\n')
+        return team.live('')['demo']['about']
+    assert captain('2001-01-01T00:00:00+00:00', 'done').startswith('team, goal')   # an older job of a resumed captain
+    assert captain('2999-01-01T00:00:00+00:00', 'done').startswith('FINISHED')
+    assert captain('2999-01-01T00:00:00+00:00', 'open').startswith('team, goal')
