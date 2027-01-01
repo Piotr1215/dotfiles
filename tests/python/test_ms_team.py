@@ -23,7 +23,7 @@ def team(tmp_path, monkeypatch):
     return module
 
 
-QUESTIONS = ['overlap', 'need', 'lead', 'roles', 'specialist', 'hire', 'learn', 'count', 'strength', 'precedent']
+QUESTIONS = ['overlap', 'need', 'lead', 'roles', 'specialist', 'hire', 'learn', 'count', 'strength', 'precedent', 'doubt']
 
 
 def member(**change):
@@ -513,29 +513,6 @@ def test_a_team_whose_captain_is_done_is_shown_as_finished(team, monkeypatch, tm
     assert captain('2999-01-01T00:00:00+00:00', 'open').startswith('team, goal')
 
 
-@pytest.mark.parametrize('models, change, fine', [
-    (['codex/astra'] + ['claude/opus'] * 11, {}, False),          # the swarm this rule comes from
-    (['codex/astra'] + ['codex/sol'] * 3 + ['claude/opus'] * 8, {}, True),
-    (['codex/astra', 'claude/opus', 'claude/opus'], {}, True),    # the line-up for something new
-    (['claude/opus', 'claude/opus'], {}, False),
-    (['codex/astra', 'codex/terra'], {}, False),
-    (['claude/opus'], {}, True),
-    (['claude/opus'] * 3, {'request': 'only Claude agents, please'}, True),
-    (['codex/astra'] + ['codex/terra'] * 2, {'codex_only': True}, True),
-    (['codex/terra', 'claude/opus'], {}, False),                  # Astra leads
-    (['claude/opus', 'codex/astra'], {}, False),
-])
-def test_a_team_balances_claude_and_codex(team, models, change, fine):
-    said = team.problems(pick(*[member(model=m) for m in models]), facts(**change))
-    assert (said == []) is fine
-
-
-def test_balance_counts_members_who_cannot_change(team):
-    resumed = facts(sessions=[SESSION])
-    assert team.problems(pick(member(resume='s1'), member()), resumed) == []      # the resumed one is Codex
-    assert team.problems(pick(member(agent='x'), member(agent='y')), facts()) == []   # nobody here can switch
-
-
 @pytest.fixture
 def working(team, monkeypatch, tmp_path):
     """A team of three whose windows are only rows here: state, last key Piotr typed, what the prompt says."""
@@ -608,14 +585,13 @@ def test_the_captains_window_stays_and_it_knows_when_to_stop(team, working):
     assert 'closed its window' in team.goal_of(plan, plan['members'][0])
 
 
-@pytest.mark.parametrize('crew, says', [
-    ([('codex/astra', 'high'), ('claude/fable', 'high'), ('claude/opus', 'high')], ''),        # one hardest part
-    ([('codex/astra', 'high'), ('claude/fable', 'high'), ('claude/fable', 'high')], 'at most one'),
-    ([('codex/astra', 'high'), ('codex/astra', 'high'), ('claude/fable', 'high')], 'at most one'),
-    ([('codex/astra', 'high'), ('claude/opus', 'medium'), ('codex/terra', 'medium')], 'too costly as captain'),
-    ([('codex/sol', 'medium'), ('claude/opus', 'medium'), ('codex/terra', 'medium')], ''),     # routine work
-    ([('codex/sol', 'medium'), ('claude/opus', 'high')], 'who leads hard work'),
-])
-def test_the_costliest_models_are_the_exception(team, crew, says):
-    said = ' '.join(team.problems(pick(*[member(model=m, effort=e) for m, e in crew]), facts()))
-    assert says in said if says else said == ''
+@pytest.mark.parametrize('models', [['claude/opus'] * 3, ['claude/fable', 'codex/astra', 'claude/fable'], ['codex/luna', 'claude/haiku']])
+def test_the_line_up_is_the_coachs_to_judge(team, models):
+    assert team.problems(pick(*[member(model=m) for m in models]), facts()) == []
+
+
+def test_a_member_in_a_public_repo_is_told(team, tmp_path):
+    shown = facts(repos=[{'path': str(tmp_path), 'public': True}])
+    plan = team.staff(pick(member(cwd=str(tmp_path / 'docs')), member(cwd='/')), shown, [])
+    here, there = (team.brief(plan, m) for m in plan['members'])
+    assert 'The repo is public' in here and 'The repo is public' not in there

@@ -106,9 +106,6 @@ ROUTER, THINKING = 'sonnet', 'high'
 MODELS = ['claude/haiku', 'claude/sonnet', 'claude/opus', 'claude/fable',
           'codex/luna', 'codex/terra', 'codex/sol', 'codex/astra']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
-# A request that names a model or a maker has decided on the mix itself.
-NAMED_MODEL = re.compile(r'\b(claude|codex|' + '|'.join(m.split('/')[1] for m in MODELS) + r')\b', re.I)
-COSTLY = {'claude/fable', 'codex/astra'}
 MAX_MEMBERS = 20   # only stops a runaway plan; the request sets the size
 SITTING = datetime.timedelta(hours=3)
 AGENT_COMMAND = re.compile(r'__claude_with_monitor\.sh|__codex_with_app_server\.sh|__stable_agent_launch\.sh')
@@ -140,6 +137,11 @@ def github(path):
     return slug[1] if slug else ''
 
 
+def public(slug):
+    """True when everybody can read the repo."""
+    return bool(slug) and run('gh', 'api', f'repos/{slug}', '--jq', '.visibility') == 'public'
+
+
 def repos(request):
     """Checkouts the request names, by path or by folder name."""
     found = []
@@ -155,7 +157,9 @@ def repos(request):
                       if len(d.name) > 2 and d.name.lower() in words and (d / '.git').exists()]
     rows = []
     for path in dict.fromkeys(found):
-        rows.append({'path': str(path), 'github': github(path), 'field': field(path)})
+        seen_by_all = public(slug := github(path))
+        rows.append({'path': str(path), 'github': slug, 'public': seen_by_all,
+                     'field': field(path) + (', public: a commit pushed there is published' if seen_by_all else '')})
     return rows
 
 
@@ -505,6 +509,7 @@ CHECKLIST = {
     'count': 'How many are necessary?',
     'strength': 'How smart do they have to be, against speed and cost?',
     'precedent': 'Is there a precedent, a similar task that was handled successfully?',
+    'doubt': 'Where does this line-up waste money, and where is it weak?',
 }
 
 SYSTEM = """You are the coach of Piotr's agents. He names a match, and you form the team for it. You know \
@@ -528,10 +533,8 @@ to its key and members to []. It gets the request.
 its key in allies. Both captains will be told to agree on the border. Merely sharing a topic or a big \
 repo is no overlap.
 - need: who does this match need? Name the kinds of work in it.
-- lead: who should lead? The member who can judge the whole result: an architect when there is one, else \
-the one with the widest part. That member comes first in members and is the captain. A captain of others \
-is codex/astra high, unless the request names another or the captain is resumed. When the whole match is \
-routine, with nobody above medium, codex/sol medium leads.
+- lead: who should lead? The one who can best judge whether the whole is won and keep the others moving. \
+Organizing is a skill of its own. That member comes first in members and is the captain.
 - roles: what separate responsibilities are there? Each goes to one member, as specific as you can name \
 it. Nobody is there without a part that no other member has.
 - specialist: is there one already? In this order:
@@ -551,35 +554,39 @@ idle most of the match. A teammate that fits beats a hire. Say "nobody" when the
 - learn: what do they have to learn first? Give each member the skills that clearly cover its part. When \
 it meets something no skill covers, set its learn to what it reads first: a document, a code area, a past \
 outcome. Otherwise "".
-- count: how many are necessary? 1, 2 or 12: as many as there are separate responsibilities. A job for \
-one goes to one. A wide job gets a wide team. Every extra member costs money and talking.
-- strength: how smart must each be? Weigh speed, cost and performance per member from the bench below. \
-Pay for strength where the thinking is hard: an open judgement, a whole that has to hang together, an unknown \
-way. Take the cheap and fast one where the work is clear. That a mistake would be costly does not make the \
-work hard: checking facts is following sources and comparing text, so it goes to a middle model. Put the reason in that member's why, in a few words.
-  claude/fable and codex/astra cost far more than the rest. Use them sparingly, for what is very hard or very \
-important: besides the captain at most one member, and mostly none.
-  Claude and Codex think differently and miss different things, so every team is a balance of both: about \
-half and half, captain included, at every strength. Let work that one of them made be judged by the other too. \
-Only the request itself can ask for one kind.
+- count: how many are necessary? As few as can win it, and as many as there are separate responsibilities. Every \
+extra member costs money and talking. The captain can add somebody while the team plays.
+- strength: how smart must each be? No table answers this. Judge every part as a manager who pays from his own pocket \
+and answers for the result:
+  Where is this match won or lost? That part deserves the best mind. The others have to be good enough for theirs.
+  What would a stronger mind change in the result of this part, and what would a weaker one break? When you cannot \
+name it, take the weaker. Strength buys thinking: a part can matter a lot and still be easy.
+  Who notices what the others miss? Minds from one maker share their blind spots, and Claude and Codex think differently. \
+A mixed team sees more, above all where one judges what another made.
+  Is the price in proportion to what the result is worth to Piotr? The captain can raise a member later, so a start \
+that is too light is cheap to correct. One that is too heavy is already paid.
+  Put the reason in that member's why, in a few words.
 - precedent: was something like this done before? Read "Precedents": what was asked, who did it, how it \
 ended. When one is really alike and ended well, start from its line-up and say so. Shared words are not \
 likeness. Then read "What was learned about teams": what Piotr and captains said about how line-ups worked. \
-Where the work is of the same kind, follow it, and name it here. Piotr's word outweighs a captain's. Say "none" when there is none.
+Take it as experience, Piotr's above a captain's: see why he said it, and whether that reason holds for this match. Name what you used. Say "none" when there is none.
+- doubt: look at the line-up you are about to name as somebody who has to defend it. Where does it waste money, where \
+is it weak, who would not be missed? Change it, and say here what you changed or why it stands.
 
-The bench, from strongest, slowest and dearest to lightest, fastest and cheapest:
-- claude/fable high: a hard unknown cause, a deeply unclear problem, the structure and flow of a whole work such as a course or a book.
-- codex/astra high: architecture and design. Effort persistent exists only here, for long open-ended work.
-- claude/opus: builds and changes things. xhigh as main implementer of something new, high for ordinary \
-coding and debugging, medium for testing, review against a clear list and routine upkeep.
-- codex/sol high: adversarial review, a second opinion on work that Claude made, hard reasoning.
-- codex/terra medium: general work and bounded changes to code.
-- claude/sonnet medium: research, reading, checking facts against sources, writing up.
-- claude/haiku low, codex/luna low: small mechanical jobs.
+The bench, from strongest, slowest and dearest to lightest, fastest and cheapest. What each is known for, as a help and \
+not as a limit:
+- claude/fable: the deepest thinker, for the unclear and for a whole that has to hang together. Far dearer than the rest.
+- codex/astra: architecture, design, organizing others. Far dearer than the rest. Effort persistent exists only here, for long open-ended work.
+- claude/opus: builds, debugs, tests and judges well.
+- codex/sol: hard reasoning, adversarial review, a second opinion.
+- codex/terra: general work and bounded changes.
+- claude/sonnet: research, reading, comparing with sources, writing up.
+- claude/haiku, codex/luna: small mechanical jobs.
+Effort is the second dial: high and above for work that needs long thought, medium for work with a clear path, low for the mechanical.
 
-Precedents Piotr set himself:
-- A new app, tool or service to build, always these three: architect codex/astra high, implementer claude/opus xhigh, tester claude/opus medium.
-- The same job on several repos: one agent on medium per repo, each in its own repo folder, half claude/opus and half codex/terra. The captain, codex/sol medium, has a repo too.
+Line-ups that Piotr found good, as experience:
+- Something new to build: architect codex/astra high, implementer claude/opus xhigh, tester claude/opus medium.
+- The same job in several repos: one agent on medium per repo, each in its own repo folder.
 
 cwd is the folder a member's own part needs. A match can be anything: code, the web, mail, this computer, \
 a cluster, a text. Choose per member: two members can sit in two entirely different repos, named in the \
@@ -660,20 +667,6 @@ def prompt(facts):
     ])
 
 
-def balance(members, facts):
-    """Says so when a team leans too far to Claude or to Codex. Half and half is the aim, a third is the floor.
-    Resumed and designated members are what they are, so only the others can be told to change."""
-    if facts['codex_only'] or len(members) < 2 or NAMED_MODEL.search(facts['request']):
-        return []
-    earlier = {s['key']: s['runner'] for s in facts['sessions']}
-    runners = [earlier.get(m['resume']) or ('claude' if m['agent'] else m['model'].split('/')[0]) for m in members]
-    free = {r for r, m in zip(runners, members) if not m['resume'] and not m['agent']}
-    few, many = sorted(('claude', 'codex'), key=runners.count)
-    if many not in free or runners.count(few) >= max(1, len(members) // 3):
-        return []
-    return [f'{runners.count(many)} of {len(members)} members run on {many}: move some to {few}, about half and half']
-
-
 def problems(plan, facts):
     """What is wrong with a plan, in words the model can act on."""
     if plan['question'] or plan['join'] or plan['standing']:
@@ -691,18 +684,7 @@ def problems(plan, facts):
             bad.append(f"cwd {member['cwd']} does not exist; use a path from the facts or {HOME}/dev/<short-name>")
         if member['effort'] == 'persistent' and not member['agent'] and member['model'] != 'codex/astra':
             bad.append(f"effort persistent does not work with {member['model']}")
-    lead = (plan['members'] or [None])[0]
-    fresh = [m for m in plan['members'] if not m['resume'] and not m['agent']]
-    if len(plan['members']) > 1 and not NAMED_MODEL.search(facts['request']):
-        hard = any(m['effort'] not in ('low', 'medium') for m in fresh if m is not lead)
-        if lead in fresh and hard and lead['model'] != 'codex/astra':
-            bad.append(f"the captain is on {lead['model']}: who leads hard work is codex/astra high")
-        if lead in fresh and not hard and lead['model'] in COSTLY:
-            bad.append(f"nobody works above medium, so {lead['model']} is too costly as captain: take codex/sol medium")
-        costly = [m['role'] for m in fresh if m is not lead and m['model'] in COSTLY]
-        if len(costly) > 1:
-            bad.append(f"{', '.join(costly)} run on the costliest models: besides the captain at most one may, for the hardest part")
-    return bad + balance(plan['members'], facts)
+    return bad
 
 
 def ask(text, facts, model):
@@ -785,6 +767,7 @@ def staff(plan, facts, taken):
                 effort = special['effort'] or ('medium' if effort == 'persistent' else effort)
             settled = {'runner': runner, 'model': family, 'effort': effort, 'agent': member['agent'],
                        'cwd': str(Path(member['cwd']).expanduser()), 'session': ''}
+            settled['public'] = any(r.get('public') and Path(settled['cwd']).is_relative_to(r['path']) for r in facts.get('repos', []))
             # The captain of a new project stays in the project folder itself: the result ends up there.
             settled['worktree'] = member['worktree'] and (isolates(settled['cwd']) if Path(settled['cwd']).exists() else bool(members))
         name = namer.unique((old or {}).get('name') or f'{team}-{role}', used)
@@ -833,7 +816,8 @@ def brief(plan, me):
               'these, also if you were registered under another name or group before.',
               f"2. Your part: {me['task']}",
               f"3. The team wins when this is true: {plan['goal']}",
-              f"4. Your folder: {tilde(me['cwd'])}" + (f", your own worktree on branch {me['branch']}." if me.get('branch') else '.')]
+              f"4. Your folder: {tilde(me['cwd'])}" + (f", your own worktree on branch {me['branch']}." if me.get('branch') else '.')
+              + (' The repo is public, so drafts and private things stay out of its commits.' if me.get('public') else '')]
     first = [*([f"load the skills {', '.join(me['skills'])}"] if me['skills'] else []), *([f"learn this: {me['learn']}"] if me['learn'] else [])]
     if first:
         orders.append(f"{len(orders) - 3}. Before you start, {' and '.join(first)}")
@@ -849,8 +833,8 @@ def brief(plan, me):
              f'agent, in the middle of its work too: `{tilde(SELF)} --tune <name> --effort <{"|".join(EFFORTS[:-1])}> --model <model>` (one or both, you '
              f'too). When work has nobody for it, add an agent: `{tilde(SELF)} --add {team} --role <role> --task "<its part, and what done means>" '
              f'--model <{"|".join(MODELS)}> --effort <effort> --cwd <folder>`, with --worktree for its own worktree and --agent for a designated agent. '
-             'It joins this group with orders like yours. Keep Claude and Codex about even in the team: they miss different things. '
-             'Fable and Astra cost far more than the others: only for what is very hard or very important.\n'
+             'It joins this group with orders like yours. Choose as a manager who pays from his own pocket: strength where the thinking '
+             'turns out hard, a mind from the other maker where a second pair of eyes counts, and a lighter one where the path is clear.\n'
              'You also end the work. It is done when the goal is true, not when nobody can find anything more: what comes up beyond the goal goes under '
              f'open. As soon as an agent has reported and you need nothing more from it, close its window: `{tilde(SELF)} --dismiss <name> [<name>...]`. '
              'It closes nobody who is at work, and a closed session can be resumed. In the end every window is closed but yours, where Piotr reads the result.\n'
