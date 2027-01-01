@@ -13,7 +13,8 @@ Piotr, 1 Jan 2027: "a dedicated tmuxinator session which would create bespoke gr
     ms team --tune NAME --effort high --model opus    change a running member, for its session only
     ms team --add TEAM --role R --task "..." --model claude/sonnet --effort medium --cwd DIR    one more member
     ms team --note TEAM "astra as captain worked very well for a course page"    the coach reads it for the next teams
-    ms team --why, or S-F4         the log of the last run: line-up, checklist, refused plans, and every fact the coach was shown
+    ms team --why, or S-F4         the log of the last run: line-up, checklist, refused plans, and every fact the coach was shown.
+                                   A started team has it in its window "coach"
 
 The form is a window and not a popup: a popup swallows every tmux key, so M-x could not paste a path into it.
 
@@ -1277,10 +1278,10 @@ def main():
     parser.add_argument('--goals', metavar='TEAM', help='set the /goal of every member of a running team')
     parser.add_argument('--note', nargs=2, metavar=('TEAM', 'TEXT'), help='what was learned about a team, for the coach of the next ones')
     parser.add_argument('--by', choices=['piotr', 'captain'], default='piotr')
-    parser.add_argument('--why', action='store_true', help='open the log of the last run')
+    parser.add_argument('--why', nargs='?', const='', metavar='FILE', help='open the log of the last run')
     args = parser.parse_args()
-    if args.why:
-        return why()
+    if args.why is not None:
+        return why(args.why)
     if args.run:
         return run_member(args.run[0], int(args.run[1]))
     if args.note:
@@ -1337,11 +1338,12 @@ def write_log(request, result):
         old.unlink()
     LOG.clear()
     print(f'why: {tilde(file)} (Shift+F4)', file=sys.stderr)
+    return file
 
 
-def why():
-    """The newest log in Neovim."""
-    logs = sorted((STATE / 'runs').glob('*.md'))
+def why(file=''):
+    """One log in Neovim, the newest without a name."""
+    logs = [file] if file else sorted((STATE / 'runs').glob('*.md'))
     if not logs:
         raise SystemExit('ms team: no run has a log yet')
     os.execvp('nvim', ['nvim', '-R', '-c', 'nnoremap <buffer> q :qa!<CR>', str(logs[-1])])
@@ -1365,7 +1367,7 @@ def hold(task, session):
 
 def play(request, model, dry_run, task=''):
     """One run from request to start. It leaves a log whatever happens."""
-    result = 'stopped'
+    result, started = 'stopped', ''
     if task and (session := holder(task)):
         raise SystemExit(f'ms team: {session} is already at task {task[:8]}, nothing was started')
     try:
@@ -1384,6 +1386,7 @@ def play(request, model, dry_run, task=''):
         print(result)
         if not dry_run:
             start_team(plan)
+            started = plan['team']
             if task:
                 hold(task, plan['team'])
     except SystemExit as stop:
@@ -1394,7 +1397,9 @@ def play(request, model, dry_run, task=''):
         raise
     finally:
         if LOG or 'Traceback' in result:
-            write_log(request, result)
+            file = write_log(request, result)
+            if started:   # the form's window closes now, so the coach's reasons wait where Piotr lands
+                run('tmux', 'new-window', '-d', '-t', f'={started}:', '-n', 'coach', f'{SELF} --why {file}')
 
 
 if __name__ == '__main__':

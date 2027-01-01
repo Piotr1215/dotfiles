@@ -477,3 +477,18 @@ def test_a_note_carries_the_line_up_from_the_plan(team, monkeypatch, tmp_path):
     assert sent[0]['namespace'] == 'ms-team' and 'company' in sent[0]['topics']
     assert sent[0]['text'].startswith('Piotr on the team demo: Worked very well.')
     assert f"architect and captain {lead['runner']} {lead['model']} {lead['effort']}" in sent[0]['text']
+
+
+def test_a_started_team_shows_the_coachs_reasons_in_a_window(team, monkeypatch, tmp_path):
+    monkeypatch.setattr(team, 'STATE', tmp_path)
+    plan, calls = pick(member()), []
+    monkeypatch.setattr(team, 'decide', lambda *_: team.LOG.append(('What the coach was shown', 'x')) or (facts(), plan))
+    monkeypatch.setattr(team, 'start_team', lambda plan: calls.append('start'))
+    monkeypatch.setattr(team.namer, 'live_names', lambda: [])
+    monkeypatch.setattr(team, 'run', lambda *a, **_: calls.append(a) or '')
+    team.play('Build it', 'sonnet', True)
+    assert not [c for c in calls if 'coach' in c]
+    calls.clear()
+    team.play('Build it', 'sonnet', False)
+    window = next(c for c in calls if 'coach' in c)
+    assert calls[0] == 'start' and window[-1].endswith('.md') and Path(window[-1].split()[-1]).exists()
