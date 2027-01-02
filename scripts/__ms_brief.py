@@ -6,6 +6,8 @@ team lead", "like executive summary from each team lead", "to a CEO or SLT membe
 what's planned and what are blockers or decisions I need to make", without "too deep tactical details".
 
 First come the decisions of all teams in one list, since those wait for him, then a few lines per team, the worst first.
+A team whose session has ended stays below them for a day, and for a week while its decision is open: the work is over
+then, but what it left for him is not.
 
     __ms_brief.py                      show it; C-e in sng. With a pane id it marks the team of that agent
     __ms_brief.py write --team T ...   a captain hands in its summary, which replaces the one before
@@ -41,6 +43,7 @@ FIELDS = {
     'decision': (220, 'what only he can decide, with your recommendation; or none'),
 }
 OLD = 30 * 60
+DAY = 24 * 3600
 MARK = '\x1b[38;5;161m▌\x1b[0m'   # as fzf marks the row under the cursor
 SIDE = 12
 
@@ -130,6 +133,16 @@ def asked(team):
         return 0
 
 
+def ended(live, now):
+    """The last summaries of teams that are no longer at work, newest first."""
+    found = []
+    for team in sorted(os.listdir(sng.TEAMS)) if os.path.isdir(sng.TEAMS) else []:
+        said = None if team in live else brief(team, 0)
+        if said and now - said['at'] < (7 * DAY if said['decision'].lower() not in NONE else DAY):
+            found.append((team, said))
+    return sorted(found, key=lambda x: -x[1]['at'])
+
+
 def show(args):
     full = int(os.environ.get('FZF_PREVIEW_COLUMNS') or os.environ.get('COLUMNS') or 110) - 1
     wide, now = min(full, 134) - SIDE, time.time()
@@ -150,7 +163,9 @@ def show(args):
         working = f"{len(states)} agent{'' if len(states) == 1 else 's'}, {sum(s in ('working', 'job runs') for _, s, _, _ in states)} working"
         here = args.pane in [p['pane_id'] for p in panes]
         teams.append((list(STATUS).index(said['status']) if said else len(STATUS), team, said, working, here, asked(team) if asked(team) > since else 0))
-    if not teams:
+    past = ended({x[1] for x in teams}, now)
+    decisions += [(f"{team}, ended, asked {sng.age(said['at'], now)} ago", said['decision']) for team, said in past if said['decision'].lower() not in NONE]
+    if not teams and not past:
         print('No team is at work. F4 starts one.')
         return 0
     teams.sort(key=lambda x: x[:2])
@@ -159,6 +174,11 @@ def show(args):
         lines = textwrap.wrap(text, wide, max_lines=most, placeholder=' …')
         for n, line in enumerate(lines or ['']):
             print(f"\x1b[{label_colour}m{label if n == 0 else '':<{SIDE}}\x1b[0m\x1b[{colour}m{line}\x1b[0m")
+
+    def left(said):
+        for label, field, colours in (('IN FLIGHT', 'flight', ()), ('PLANNED', 'planned', ()), ('BLOCKER', 'blocker', ('38;5;203', '1;38;5;203'))):
+            if said[field].lower() not in NONE:
+                put(label, said[field], *colours)
 
     print('\x1b[1;38;5;16;48;5;215m NEEDS YOU \x1b[0m' if decisions else '\x1b[1;32mNothing needs you.\x1b[0m')
     for team, text in decisions:
@@ -179,10 +199,11 @@ def show(args):
         put('', said['headline'], '1')
         for n, result in enumerate(said['done'] or ['nothing yet']):
             put('' if n else 'DONE', result)
-        put('IN FLIGHT', said['flight'])
-        put('PLANNED', said['planned'])
-        if said['blocker'].lower() not in NONE:
-            put('BLOCKER', said['blocker'], '38;5;203', '1;38;5;203')
+        left(said)
+    for team, said in past:
+        print(f"\n\x1b[2m{'─' * full}\x1b[0m\n\x1b[1m{team}\x1b[0m  \x1b[38;5;248mENDED  was {said['status'].replace('-', ' ')}, written {sng.age(said['at'], now)} ago\x1b[0m")
+        put('', said['headline'])
+        left({**said, 'flight': 'none'})   # nobody is at it any more
     return 0
 
 

@@ -125,3 +125,28 @@ def test_a_captain_who_wrote_the_decision_down_is_not_listed_again_for_waiting(t
     teams.write('boats', decision='Sail on Monday? I would.')
     screen = teams.run()[1]
     assert 'boats: Sail on Monday? I would.' in screen and 'waits for your answer' not in screen
+
+
+def test_what_an_ended_team_left_for_him_stays(teams):
+    pane, = teams.crew('boats', 'boss')
+    quiet, = teams.crew('crew', 'zed')
+    teams.crew('dock', 'dora')
+    teams.write('boats', status='blocked', decision='Sail on Monday? I would.', flight='Rigging')
+    teams.write('crew', headline='The roof is on.')
+    for gone in (pane, quiet):
+        teams.tmux('kill-pane', '-t', gone)
+    screen = teams.run()[1]
+    lines = [x.strip() for x in screen.splitlines()]
+    assert lines[:2] == ['NEEDS YOU', 'boats, ended, asked 0m ago: Sail on Monday? I would.']
+    assert [x.split('  ')[:2] for x in lines if re.search(r' agents?, |ENDED', x)] == [['dock', 'NO SUMMARY YET'], ['crew', 'ENDED'], ['boats', 'ENDED']]
+    assert 'was blocked' in screen and 'Rigging' not in screen and 'The roof is on.' in screen
+
+    def aged(team, days):
+        file = teams.tmp / 'teams' / team / 'executive.json'
+        file.write_text(json.dumps({**json.loads(file.read_text()), 'at': time.time() - days * 86400}))
+    aged('boats', 2)
+    aged('crew', 2)
+    screen = teams.run()[1]
+    assert 'Sail on Monday?' in screen and 'The roof is on.' not in screen   # an open decision outlives the day
+    aged('boats', 8)
+    assert 'Sail on Monday?' not in teams.run()[1]
