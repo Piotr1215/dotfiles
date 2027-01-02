@@ -472,6 +472,20 @@ listen() {
   [ -e "${WORK}/ran" ]
 }
 
+# A shell that opens a connection itself looks like an intruder to process-guard.
+@test "CRON_NEEDS tcp: no shell opens the connection" {
+  mkdir -p "${WORK}/shim"
+  printf '#!/bin/sh\ncase "$*" in */dev/tcp/*) : >"%s/shell-connect" ;; esac\nexec /bin/bash "$@"\n' "$WORK" >"${WORK}/shim/bash"
+  chmod +x "${WORK}/shim/bash"
+  listen
+  job="$(job_script ran.sh '#!/bin/bash' "touch '${WORK}/ran'" 'exit 0')"
+  PATH="${WORK}/shim:$PATH" CRON_NEEDS="tcp:127.0.0.1:${PORT}" run /bin/bash "$CRON_RUN" job -- "$job"
+  kill "$LISTENER"
+  [ "$status" -eq 0 ]
+  [ -e "${WORK}/ran" ]
+  [ ! -e "${WORK}/shell-connect" ]
+}
+
 @test "a run that fails because its host went away mid-run is skipped" {
   listen
   job="$(job_script drop.sh '#!/usr/bin/env bash' "kill ${LISTENER}; sleep 0.5" 'echo "rsync: connection reset"' 'exit 12')"

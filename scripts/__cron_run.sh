@@ -290,7 +290,6 @@ if [ -t 0 ]; then caller="interactive"; else caller=$(cron_run_caller); fi
 needs_unmet() {
     local spec h net_place="${CRON_NET_PLACE:-$HOME/.claude/scripts/__net_place.sh}"
     for spec in ${CRON_NEEDS:-}; do
-        # shellcheck disable=SC2016 # tcp: $1 and $2 expand in the inner bash
         case "$spec" in
             # A share whose network is away is skipped before it is touched: the
             # touch would start a mount that hangs and then fails (22 Dec 2026).
@@ -298,7 +297,9 @@ needs_unmet() {
                 timeout 10 mountpoint -q "${spec#mount:}" &&
                 timeout -k 2 10 touch "${spec#mount:}/.cron-probe" 2>/dev/null ;;
             home-lan) "$net_place" has home-lan ;;
-            tcp:*:*) h="${spec#tcp:}"; timeout 10 bash -c ': <"/dev/tcp/$1/$2"' _ "${h%:*}" "${h##*:}" 2>/dev/null ;;
+            # nc, not bash on /dev/tcp: a shell that opens a connection to a public
+            # address is what process-guard wakes the sysadmin for (2 Jan 2027).
+            tcp:*:*) h="${spec#tcp:}"; timeout 10 nc -z "${h%:*}" "${h##*:}" 2>/dev/null ;;
             *) echo "malformed CRON_NEEDS entry: ${spec}" >&2; false ;;
         esac || { echo "${spec#*:}"; return 0; }
     done
