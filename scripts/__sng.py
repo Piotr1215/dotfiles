@@ -260,6 +260,19 @@ def find_groups(panes):
         pane['role'] = '' if pane['captain'] and role == 'captain' else role
 
 
+def leaders():
+    """Each team at work: its captain's bus name, its group, whether the bus hears the captain now, and its panes."""
+    panes = agents(off=False)
+    find_groups(panes)
+    led = {p['group']: p for p in panes if p['captain']}
+    return [(team(group)[0]['name'], group, led[group]['heard'], [p for p in panes if p['group'] == group]) for group in sorted(led)]
+
+
+def captains():
+    for name, group, heard, _ in leaders():
+        print(name, group, '' if heard else 'mute', sep='\t')
+
+
 def cpu_seconds(agent):
     """Processor time of an agent and all it started, ended commands included."""
     ticks = 0
@@ -1040,8 +1053,8 @@ if __name__ == '__main__':
         elif command == 'unready':
             agent = next(iter(agents(only=args[0])), None)
             print(unready(agent) if agent else 'that agent is gone')
-        elif command in ('rows', 'summary', 'screen', 'card'):
-            {'rows': rows, 'summary': summary, 'screen': screen, 'card': card}[command](*args)
+        elif command in ('rows', 'summary', 'screen', 'card', 'captains'):
+            {'rows': rows, 'summary': summary, 'screen': screen, 'card': card, 'captains': captains}[command](*args)
         else:
             sys.exit(__doc__)
     except (BrokenPipeError, KeyboardInterrupt):

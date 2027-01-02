@@ -11,9 +11,12 @@
 # In the list, agents that need Piotr come first, with their question. C-r answers one
 # from here: the words go into that agent's own prompt, since an agent does not take a
 # bus message as Piotr's yes. Agents stand under a line for the bus group they are in. C-s tells or asks
-# the whole group of the one under the cursor, over the bus, and C-s again all groups, as sna does; with
-# agents marked by Tab it types the message into their prompts instead. The line above the keys says who
-# gets it before it is sent. Typing a group's name finds its agents. The captain of a team that ms team
+# the whole group of the one under the cursor, over the bus, C-s again only the captains of all teams, and
+# once more all groups, as sna does; with agents marked by Tab it types the message into their prompts
+# instead. The line above the keys says who gets it before it is sent. Each captain also reads who else
+# got it, so they can agree on one answer. C-e puts the executive summaries of all teams in place of the
+# card: first what waits for his decision, then what is done, in flight, planned and blocked in each. C-f asks
+# every captain for a fresh one, and C-r answers the team under the cursor, which the summaries mark. Typing a group's name finds its agents. The captain of a team that ms team
 # started is the first of its group and has the word before its name; typing "captain" finds them all.
 #
 # Sessions that are not on the agents bus stand after the agents, under a line of their own,
@@ -28,20 +31,23 @@ set -euo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}")
 here=$(dirname "$self")
 facts="$here/__sng.py"
+briefs="$here/__ms_brief.py"
 jump="${SNG_JUMP:-$here/__tmux_jump.sh}"
 presence="${AGENTS_PRESENCE_HELPER:-$here/__agents_presence.sh}"
 keys='Enter:go  C-r:reply  Tab:mark  C-v:paste, pictures too
-C-s:tell its group, twice: all, with marks: the marked
+C-s:tell its group, captains or all, or the marked
 C-g:next that needs you or has news  PgDn/PgUp:scroll
 C-l:its screen  C-o:links  C-t:type name  C-y:copy name
+C-e:summary of every team  C-f:ask for fresh ones
 C-x:ask a session to join the bus  Esc:back'
 # Nothing on this screen moves: the prompts have one width, every row and the card's header one
 # height, and all that the list has to say goes to a line of the footer that is always there.
-list_prompt='agents> '
-all_prompt='to all> '
-group_prompt=' group> '
-reply_prompt=' reply> '
-marked_prompt='marked> '
+list_prompt='  agents> '
+all_prompt='  to all> '
+captains_prompt='captains> '
+group_prompt='   group> '
+reply_prompt='   reply> '
+marked_prompt='  marked> '
 card_window='right:68%:wrap:~21'   # the list needs only names and a short note each; ~21 is HEADER in __sng.py
 
 # The list has the third that the card leaves, less fzf's own marks at both ends.
@@ -80,7 +86,39 @@ to_group() {
     printf 'Enter:send to %s in %s' "$(agents "$names")" "$group"
     ((more <= 0)) || printf ', %s of them not in this list' "$more"
     [[ -z "$mute" ]] || printf ', without %s (not heard on the bus)' "$mute"
-    printf '  Esc:cancel  C-s:all'
+    printf '  Esc:cancel  C-s:captains, then all'
+}
+
+# The line that says which captains get the message, whom it writes to $SNG_ROWS.captains, or fails when
+# the bus hears none.
+to_captains() {
+    local all names mute n
+    all=$("$facts" captains)
+    names=$(awk -F'\t' '$3 != "mute" { print $1 "\t" $2 }' <<<"$all")
+    printf '%s\n' "$names" >"$SNG_ROWS.captains"
+    [[ -n "$names" ]] || return 1
+    n=$(grep -c . <<<"$names")
+    printf 'Enter:send to %s captain%s  Esc:cancel  C-s:all  (%s)' "$n" "$( ((n == 1)) || echo s)" "$(cut -f2 <<<"$names" | paste -sd, | sed 's/,/, /g')"
+    mute=$(awk -F'\t' '$3 == "mute" { print $1 }' <<<"$all" | paste -sd, | sed 's/,/, /g')
+    [[ -z "$mute" ]] || printf ', without %s (not heard on the bus)' "$mute"
+}
+
+# Sends $1 to each captain in $SNG_ROWS.captains and prints what came of it. Each one also reads who else
+# got it: without that they cannot give him one answer together.
+tell_captains() {
+    local names name text="$1" sent=0 n no=''
+    mapfile -t names < <(cut -f1 "$SNG_ROWS.captains")
+    n=${#names[@]}
+    ((n == 1)) || text+=" (Piotr sent this to $n captains: $(printf '%s, ' "${names[@]}" | sed 's/, $//'). If he asks for one answer from all, agree over the bus who writes it.)"
+    for name in "${names[@]}"; do
+        if SND_FROM=human "${SNA_SND:-$HOME/.claude/scripts/snd}" --human -t "$name" "$text" >/dev/null 2>&1; then
+            sent=$((sent + 1))
+        else
+            no+="${no:+, }$name"
+        fi
+    done
+    ((sent)) || { echo 'not sent: the bus did not take it'; return 1; }
+    echo "sent to $sent of $n captain$( ((n == 1)) || echo s)${no:+, not to $no}"
 }
 
 # Says $1 on the message line of the footer; "" clears it.
@@ -106,7 +144,7 @@ next_news() { tr '\n\0' ' \n' <"$SNG_ROWS" | awk -F'\t' -v at="$1" '$4 ~ /!/ { i
 key() {
     local writing='' pane="${2:-}" name="${3:-}" text="${4:-}"
     local listing="enable-search+rebind(change,tab)+change-prompt($list_prompt)"
-    case "${FZF_PROMPT:-}" in "$reply_prompt") writing=one ;; "$group_prompt") writing=group ;; "$all_prompt") writing=all ;; "$marked_prompt") writing=marked ;; esac
+    case "${FZF_PROMPT:-}" in "$reply_prompt") writing=one ;; "$group_prompt") writing=group ;; "$captains_prompt") writing=captains ;; "$all_prompt") writing=all ;; "$marked_prompt") writing=marked ;; esac
     case "$1" in
         reply) echo "unbind(change,tab)+disable-search+clear-query+change-prompt($reply_prompt)+$(say "Enter:send to $name  Esc:cancel")" ;;
         enter)
@@ -132,6 +170,13 @@ key() {
                 SND_FROM=human "${SNA_SND:-$HOME/.claude/scripts/snd}" --human -g "$group" "$text" >/dev/null 2>&1 ||
                     { say "not sent: the bus did not take it. $line"; return; }
                 said="sent to $(agents "${shown#*$'\n'}") in $group"
+            elif [[ "$writing" == captains && -n "${text// /}" ]]; then
+                # As with a group: if the captains are others by now, he sees that first.
+                local shown line
+                shown=$(<"$SNG_ROWS.captains")
+                line=$(to_captains) || { say 'not sent: the bus hears no captain now  Esc:cancel  C-s:all'; return; }
+                [[ "$(<"$SNG_ROWS.captains")" == "$shown" ]] || { say "not sent, the captains have changed. $line"; return; }
+                said=$(tell_captains "$text") || { say "$said. $line"; return; }
             elif [[ "$writing" == all && -n "${text// /}" ]]; then
                 "${SNG_SNA:-$here/__sna.sh}" --human "$text" >/dev/null 2>&1 && said='sent to all agents' || said='not every group of agents got it'
                 local off
@@ -147,12 +192,15 @@ key() {
             [[ -n "$writing" ]] || { echo abort; return; }
             echo "track-current+clear-query+$listing+$(say "")" ;;
         tell)
-            # Of the group $4, which is $text here. A second C-s takes what he wrote to all, a third back.
+            # Of the group $4, which is $text here. A second C-s takes what he wrote to the captains, a third to
+            # all, a fourth back. With no captain on the bus the second goes to all.
             local line
             if [[ "$writing" == all && -s "$SNG_ROWS.group" ]]; then
-                line=$(to_group) || line='nobody in that group is on the bus now  Esc:cancel  C-s:all'
+                line=$(to_group) || line='nobody in that group is on the bus now  Esc:cancel  C-s:captains, then all'
                 echo "change-prompt($group_prompt)+$(say "$line")"
-            elif [[ "$writing" == group ]]; then
+            elif [[ "$writing" == group ]] && line=$(to_captains); then
+                echo "change-prompt($captains_prompt)+$(say "$line")"
+            elif [[ "$writing" == group || "$writing" == captains ]]; then
                 local off='' names
                 names=$(reach)
                 (($(off_bus) == 0)) || off=", not the $(off_bus) off the bus"
@@ -196,6 +244,16 @@ key() {
             else
                 echo "change-preview-label( screen )+change-preview-window(${card_window%:*})+change-preview:$facts screen {1}"
             fi ;;
+        briefs)
+            if [[ "${FZF_PREVIEW_LABEL:-}" == *teams* ]]; then
+                echo "change-preview-label( agent )+change-preview-window($card_window)+change-preview:$facts card {1}"
+            else
+                echo "change-preview-label( teams )+change-preview-window(${card_window%:*})+change-preview:$briefs show {1}"
+            fi ;;
+        # It costs each captain a turn, so it goes out on his key and never by itself.
+        fresh)
+            [[ -z "$writing" ]] || return 0
+            say "$("$briefs" ask --human || true)" ;;
         news)
             local to
             to=$(next_news "${FZF_POS:-0}")
@@ -254,7 +312,7 @@ case "${1:-}" in
     *)
         SNG_ROWS=$(mktemp)
         export SNG_ROWS
-        trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new,.pos,.group}' EXIT
+        trap 'rm -f "$SNG_ROWS"{,.new,.cpu,.cpu.new,.scrolled,.said,.facts,.facts.new,.pos,.group,.captains}' EXIT
         "$facts" rows "$(list_width)" "$SNG_ROWS.facts" >"$SNG_ROWS"   # one look at the agents for both
         [[ -s "$SNG_ROWS" ]] || { echo 'sng: no agents have a pane here' >&2; exit 2; }
         if ! { : </dev/tty; } 2>/dev/null; then
@@ -274,6 +332,8 @@ case "${1:-}" in
             --bind "ctrl-v:transform($self --key paste {1} {2})" \
             --bind "ctrl-g:transform($self --key news {q})" \
             --bind "ctrl-l:transform($self --key screen)" \
+            --bind "ctrl-e:transform($self --key briefs)" \
+            --bind "ctrl-f:transform($self --key fresh)" \
             --bind 'page-down,page-up:execute-silent(touch "$SNG_ROWS.scrolled")' --bind 'page-down:+preview-half-page-down,page-up:+preview-half-page-up' \
             --bind "ctrl-o:execute($here/__tmux_pane_urls.sh --pick {1})" \
             --bind "ctrl-y:execute-silent(printf %s {2} | xsel --clipboard --input; echo {2} copied >\"\$SNG_ROWS.said\")+transform-footer($self --footer)" \

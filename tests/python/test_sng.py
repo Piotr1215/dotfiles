@@ -565,3 +565,69 @@ def test_the_captain_of_a_team_stands_first_and_says_so(bus):
     assert re.search(r'AGENT: +gone · on the bus, group aft\n', cards['gone'])
     (bus.tmp / 'teams/crew/plan.json').write_text('{"team": "cr')   # being written
     assert listed(bus)[5:8] == ['crew · 2', 'abe', 'zed']
+
+
+def test_his_words_go_to_the_captains_alone_and_each_reads_who_else_got_them(bus):
+    def crew(team, *names):
+        (bus.tmp / 'teams' / team).mkdir(parents=True, exist_ok=True)
+        (bus.tmp / 'teams' / team / 'plan.json').write_text(json.dumps({'team': team, 'members': [{'name': n, 'role': 'x'} for n in names]}))
+        for name in names:
+            bus.agent(name)
+            bus.hears(name, team)
+
+    def press(key, prompt, *args):
+        """What fzf is told to do, and the line that then stands above the keys."""
+        env = {**bus.env, 'TMUX': f"{bus.tmp / 's'},0,0", 'FZF_PROMPT': prompt, 'FZF_COLUMNS': '200', 'SNG_ROWS': str(bus.tmp / 'rows'),
+               'SNA_SND': str(bus.tmp / 'snd')}
+        out = subprocess.run(['bash', SNG.with_suffix('.sh'), '--key', key, *args], env=env, capture_output=True, text=True, check=True).stdout
+        said = bus.tmp / 'rows.said'
+        return out, said.read_text().strip() if said.exists() else ''
+
+    def sent():
+        log = bus.tmp / 'sent'
+        lines = log.read_text().splitlines() if log.exists() else []
+        log.unlink(missing_ok=True)
+        return lines
+
+    (bus.tmp / 'snd').write_text('#!/bin/bash\n[[ "$3" != "$(cat "$0.refuse" 2>/dev/null)" ]] || exit 2\necho "$SND_FROM $*" >>"${0%snd}sent"\n')
+    (bus.tmp / 'snd').chmod(0o755)
+    crew('boats', 'boss', 'mate')
+    bus.agent('plain')
+    bus.hears('plain', 'aft')
+    (bus.tmp / 'rows').write_text(bus.sng('rows', '60'))
+
+    # One captain: no word about others. C-s goes group, captains, all and back.
+    out, said = press('tell', '  agents> ', '%1', 'plain', 'aft')
+    assert 'change-prompt(   group> )' in out and '1 agent in aft' in said
+    out, said = press('tell', '   group> ', '%1', 'plain', 'aft')
+    assert 'change-prompt(captains> )' in out and said.startswith('Enter:send to 1 captain ') and said.endswith('(boats)')
+    out, said = press('tell', 'captains> ', '%1', 'plain', 'aft')
+    assert 'change-prompt(  to all> )' in out and 'all 3 agents' in said
+    assert 'change-prompt(   group> )' in press('tell', '  to all> ', '%1', 'plain', 'aft')[0]
+    press('tell', '   group> ', '%1', 'plain', 'aft')
+    assert press('enter', 'captains> ', '%1', 'plain', 'how far?')[1] == 'sent to 1 of 1 captain'
+    assert sent() == ['human --human -t boss how far?']
+
+    # Another team starts while he writes: nothing goes out until he has seen that.
+    crew('crew', 'zed', 'abe')
+    out, said = press('enter', 'captains> ', '%1', 'plain', 'one joint update')
+    assert 'clear-query' not in out and said.startswith('not sent, the captains have changed. Enter:send to 2 captains') and not sent()
+    out, said = press('enter', 'captains> ', '%1', 'plain', 'one joint update')
+    assert 'clear-query' in out and 'change-prompt(  agents> )' in out and said == 'sent to 2 of 2 captains'
+    first, second = sent()
+    assert first.startswith('human --human -t boss one joint update (') and second.startswith('human --human -t zed one joint update (')
+    assert all('2 captains: boss, zed. If he' in x for x in (first, second))
+
+    (bus.tmp / 'snd.refuse').write_text('zed')
+    assert press('enter', 'captains> ', '%1', 'plain', 'again')[1] == 'sent to 1 of 2 captains, not to zed'
+    assert len(sent()) == 1
+
+    # One the bus does not hear is named, and with none left C-s goes on to all.
+    (bus.tmp / 'beats').write_text('')
+    bus.hears('boss', 'boats')
+    bus.hears('plain', 'aft')
+    (bus.tmp / 'ledger').write_text('s-zed\tzed\tcrew\tz-1\n')
+    assert press('tell', '   group> ', '%1', 'plain', 'aft')[1].endswith('(boats), without zed (not heard on the bus)')
+    (bus.tmp / 'beats').write_text('')
+    bus.hears('plain', 'aft')
+    assert 'change-prompt(  to all> )' in press('tell', '   group> ', '%1', 'plain', 'aft')[0]
