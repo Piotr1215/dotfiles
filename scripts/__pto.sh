@@ -8,17 +8,22 @@ set -eo pipefail
 
 # Function to display help message
 help_function() {
-	echo "Usage: __pto.sh [-h|--help]"
+	echo "Usage: __pto.sh [on|off] [--next-start] [-h|--help]"
 	echo ""
 	echo "Toggle PTO (Paid Time Off) mode in __boot.sh."
 	echo "When PTO mode is enabled, the boot script will use weekend mode"
 	echo "even on weekdays (no Slack, no Work profile)."
 	echo ""
 	echo "Options:"
+	echo "  on, off       Set PTO mode; already there means nothing changes."
+	echo "                With neither, toggle it."
+	echo "  --next-start  Change only what the next start does; leave the"
+	echo "                current home or work mode alone."
 	echo "  -h, --help    Show this help message and exit."
 	echo ""
 	echo "Examples:"
-	echo "  __pto.sh      Toggle PTO mode on/off"
+	echo "  __pto.sh                    Toggle PTO mode on/off"
+	echo "  __pto.sh off --next-start   Regular starts again, mode stays as it is"
 }
 
 # Check for help argument
@@ -26,6 +31,20 @@ if [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]]; then
 	help_function
 	exit 0
 fi
+
+target="" next_start=0
+for arg in "$@"; do
+	case "$arg" in
+	on) target=1 ;;
+	off) target=0 ;;
+	--next-start) next_start=1 ;;
+	*)
+		echo "Error: unknown argument '$arg'" >&2
+		help_function >&2
+		exit 2
+		;;
+	esac
+done
 
 # Get the directory where this script is located
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,8 +64,13 @@ if [[ -z "$current_value" ]]; then
 	exit 1
 fi
 
-# Toggle the value
-if [[ "$current_value" == "0" ]]; then
+if [[ "$target" == "$current_value" ]]; then
+	echo "PTO mode is already $([[ "$target" == 1 ]] && echo ON || echo OFF). Nothing changed."
+	exit 0
+fi
+
+# Without on or off, toggle the value
+if [[ "${target:-$((1 - current_value))}" == "1" ]]; then
 	new_value=1
 	mode="ON"
 	emoji="🏖️"
@@ -67,6 +91,11 @@ updated_value=$(grep -E "^timeoff=" "$boot_script" | cut -d= -f2)
 if [[ "$updated_value" != "$new_value" ]]; then
 	echo "Error: Failed to update timeoff setting" >&2
 	exit 1
+fi
+
+if [[ "$next_start" == "1" ]]; then
+	echo "PTO mode is $mode from the next start. The current mode stays as it is."
+	exit 0
 fi
 
 # Apply runtime environment switch (mirrors ufp function)
