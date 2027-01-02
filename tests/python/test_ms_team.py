@@ -744,6 +744,6 @@ def test_who_leads_brings_decisions_to_him(team):
     ask = 'approval/request --from boat-lead --topic '
     for members in ([me], [me, mate]):
         plan = {'team': 'boat', 'request': 'x', 'goal': 'It floats.', 'members': members, 'allies': []}
-        assert ask in team.brief(plan, me)
+        assert ask in team.brief(plan, me) and 'approval/withdraw` with the same --from' in team.brief(plan, me)
         assert 'asked him for it in Slack' in team.goal_of(plan, me) and 'told him here' not in team.goal_of(plan, me)
     assert ask not in team.brief(plan, mate)   # a member reports to its captain
