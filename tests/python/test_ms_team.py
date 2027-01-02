@@ -735,3 +735,15 @@ def test_a_member_in_a_public_repo_is_told(team, tmp_path):
     plan = team.staff(pick(member(cwd=str(tmp_path / 'docs')), member(cwd='/')), shown, [])
     here, there = (team.brief(plan, m) for m in plan['members'])
     assert 'The repo is public' in here and 'The repo is public' not in there
+
+
+def test_who_leads_brings_decisions_to_him(team):
+    """Captains waited in their own window for Piotr to come by. Whoever leads asks him in Slack, a lone agent too."""
+    me, mate = ({'name': n, 'role': 'r', 'task': 't', 'cwd': '/tmp', 'skills': [], 'learn': '', 'hires': {}, 'session': '',
+                 'runner': 'claude', 'model': 'opus', 'effort': 'high'} for n in ('boat-lead', 'boat-mate'))
+    ask = 'approval/request --from boat-lead --topic '
+    for members in ([me], [me, mate]):
+        plan = {'team': 'boat', 'request': 'x', 'goal': 'It floats.', 'members': members, 'allies': []}
+        assert ask in team.brief(plan, me)
+        assert 'asked him for it in Slack' in team.goal_of(plan, me) and 'told him here' not in team.goal_of(plan, me)
+    assert ask not in team.brief(plan, mate)   # a member reports to its captain

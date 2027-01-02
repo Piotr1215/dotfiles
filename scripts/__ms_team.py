@@ -87,6 +87,7 @@ import uuid
 HOME = Path.home()
 SELF = Path(__file__).resolve()
 CLAUDE_SCRIPTS = HOME / '.claude/scripts'
+ASK = HOME / 'dev/intake/handlers/approval/request'   # a question to Piotr in Slack; a rule brings his answer back to the asker
 SNG = SELF.parent / '__sng.py'
 TMUXINATOR = HOME / '.config/tmuxinator'
 STATE = Path(os.environ.get('MS_TEAM_STATE') or HOME / '.local/state/ms-team')
@@ -872,6 +873,10 @@ def brief(plan, me):
              'You also end the work. It is done when the goal is true, not when nobody can find anything more: what comes up beyond the goal goes under '
              f'open. As soon as an agent has reported and you need nothing more from it, close its window: `{tilde(SELF)} --dismiss <name> [<name>...]`. '
              'It closes nobody who is at work, and a closed session can be resumed. In the end every window is closed but yours, where Piotr reads the result.\n'
+             'You own the outcome, also when Piotr visits, steers for a while and leaves: he expects the work to be finished. What only he can decide or '
+             f'approve you bring to him, as soon as you know it: `{tilde(ASK)} --from {captain["name"]} --topic <kind-of-question> "<question>"`. It reaches him in Slack '
+             'wherever he is, and his answer comes back to you as a message. He reads it cold, between other things, so it holds what he wanted, the '
+             'choice, what you recommend and why, and what a yes sets off. Meanwhile go on with all that does not depend on it.\n'
              'Piotr follows all teams on one screen and not in your window, so keep your executive summary there up to date, the first as soon as '
              f'you know how the work will go. Hand it in with {summary.form(team)}\n'
              f'The next teams learn from yours: when Piotr says how the team works for him, keep it with `{tilde(SELF)} --note {team} "<his words, and for what kind of work>" '
@@ -968,7 +973,7 @@ def goal_of(plan, me):
     if me is captain:
         alone = '' if len(plan['members']) == 1 else ' Every teammate has reported and you closed its window.'
         text = (f"{plan['goal']} You checked this yourself and the proof is in this conversation.{alone} Or: the only thing left is a step or a "
-                'decision of Piotr, and you told him here what it is.')
+                'decision of Piotr, and you asked him for it in Slack as your orders say.')
     else:
         text = (f"Your part is done and checked: {me['task']} You reported it to {captain['name']} with agent_dm. Or: {captain['name']} said "
                 f"the team is done, or you reported to {captain['name']} what blocks you and only a person can remove.")
