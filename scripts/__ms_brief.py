@@ -45,16 +45,19 @@ MARK = '\x1b[38;5;161m▌\x1b[0m'   # as fzf marks the row under the cursor
 SIDE = 12
 
 
-def request():
-    """What a captain is asked. It is told the form here, so a team that started before this existed can answer too."""
+def form(team='<your team>'):
+    """How a captain hands in a summary. ms team puts it into a new captain's orders, and request() sends it to one at work."""
     me = os.path.realpath(__file__).replace(sng.HOME, '~', 1)
-    form = ' '.join(f"--{name} '...'" for name in FIELDS)
-    return (f"Piotr wants your team's executive summary on his overview of all teams. Hand it in with: {me} write --team <your team> "
-            f"--status {'|'.join(STATUS)} {form}. " + ' '.join(f'{name}: {about}.' for name, (_, about) in FIELDS.items()) +
+    return (f"`{me} write --team {team} --status {'|'.join(STATUS)} {' '.join(f"--{name} '...'" for name in FIELDS)}`. " +
+            ' '.join(f'{name}: {about}.' for name, (_, about) in FIELDS.items()) +
             ' Write it for a CEO who reads it in ten seconds and knows nothing of the work inside: results and what they mean, in plain '
             'words, no names of agents, files, commands or commits. Only what is checked counts as done; say what is not proven. '
-            'Then carry on with your work, he needs no answer here. Hand in a new one by yourself when the status changes, '
-            'a result is there, or you need his decision.')
+            'Hand in a new one by yourself when the status changes, a result is there, or you need his decision.')
+
+
+def request():
+    return (f"Piotr wants your team's executive summary on his overview of all teams. Hand it in with {form()} "
+            'Then carry on with your work, he needs no answer here.')
 
 
 def path(team):

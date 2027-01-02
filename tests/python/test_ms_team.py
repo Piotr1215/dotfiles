@@ -717,6 +717,14 @@ def test_the_captains_window_stays_and_it_knows_when_to_stop(team, working):
     assert 'hand it over' in captain and 'hand it over' not in tester
 
 
+def test_whoever_leads_keeps_piotrs_overview_up_to_date(team):
+    plan = team.staff(pick(member(role='architect'), member(role='tester')), facts(), [])
+    alone = team.staff(pick(member(role='architect')), facts(), [])
+    order = f"__ms_brief.py write --team {plan['team']} --status "
+    assert order in team.brief(plan, plan['members'][0]) and order in team.brief(alone, alone['members'][0])
+    assert '__ms_brief.py' not in team.brief(plan, plan['members'][1])
+
+
 @pytest.mark.parametrize('models', [['claude/opus'] * 3, ['claude/fable', 'codex/astra', 'claude/fable'], ['codex/luna', 'claude/haiku']])
 def test_the_line_up_is_the_coachs_to_judge(team, models):
     assert team.problems(pick(*[member(model=m) for m in models]), facts()) == []

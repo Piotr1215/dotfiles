@@ -97,6 +97,8 @@ sys.path.insert(0, str(CLAUDE_SCRIPTS))
 import __spawn_session_name as namer  # noqa: E402  the lean claude call, and the names in use
 import __who_worked as who  # noqa: E402  reads one transcript as evidence
 import __session_settle as settle  # noqa: E402  the list of closed sessions
+sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+import __ms_brief as summary  # noqa: E402  the overview of all teams
 
 # Opus since 1 Jan 2027. On the same three requests it was as fast as Sonnet and mostly agreed with it. It picked 12
 # members where Sonnet picked 14, and more of them on medium. One call costs little beside a team.
@@ -870,6 +872,8 @@ def brief(plan, me):
              'You also end the work. It is done when the goal is true, not when nobody can find anything more: what comes up beyond the goal goes under '
              f'open. As soon as an agent has reported and you need nothing more from it, close its window: `{tilde(SELF)} --dismiss <name> [<name>...]`. '
              'It closes nobody who is at work, and a closed session can be resumed. In the end every window is closed but yours, where Piotr reads the result.\n'
+             'Piotr follows all teams on one screen and not in your window, so keep your executive summary there up to date, the first as soon as '
+             f'you know how the work will go. Hand it in with {summary.form(team)}\n'
              f'The next teams learn from yours: when Piotr says how the team works for him, keep it with `{tilde(SELF)} --note {team} "<his words, and for what kind of work>" '
              '--by piotr`. At the end add your own with --by captain, if the line-up taught you something: who was too strong, too weak, missing or idle.')
     if not others:
