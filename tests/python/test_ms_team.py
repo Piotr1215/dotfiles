@@ -294,6 +294,137 @@ def test_tab_walks_the_fields_and_wraps(team, tmp_path):
     assert file.read_text() == '# help\ntask: oneX\ntwoT\nwhere: W\nstart: yesS!\n'
 
 
+HOSTILE = 'first\ngoal: not a field\n\\team: has a backslash\n\tindented <Tab> <Esc>\n# heading\n\nstart: no\nżółć 日本\nlast'
+
+
+@pytest.mark.parametrize('value', [HOSTILE, 'goal: at the start', 'one\n\\\\answer: two', 'where:\nwhere:'])
+def test_a_value_that_looks_like_fields_comes_back_whole(team, tmp_path, monkeypatch, value):
+    editor(tmp_path, monkeypatch, 'sleep 0.02; touch "$f"')
+    assert team.form({'task': value, 'where': value, 'goal': 'done'}) == {'task': value, 'where': value, 'goal': 'done', 'team': '', 'start': 'yes'}
+
+
+@pytest.fixture
+def paste(team, tmp_path, monkeypatch):
+    """Opens the form in Neovim with a clipboard, runs lua in its task field, and returns what the form gives."""
+    if not shutil.which('nvim') or subprocess.run(['nvim', '--version'], capture_output=True, check=False).returncode:
+        pytest.skip('needs a nvim that starts')
+    (tmp_path / 'bin').mkdir()
+    clip = tmp_path / 'clip'   # one file per type it offers; like xclip it answers a type it does not offer too
+    clip.mkdir()
+    xclip = tmp_path / 'bin/xclip'
+    xclip.write_text(f'#!/bin/sh\nfor kind; do :; done\ncd "{clip}" && [ -n "$(ls)" ] || exit 1\n'
+                     '[ "$kind" = TARGETS ] && ls | tr _ / | sed s,UTF8/,UTF8_, && exit\n'
+                     'cat "$(echo "$kind" | tr / _)" 2>/dev/null || cat "$(ls | head -1)"\n')
+    xclip.chmod(0o755)
+
+    def run(lua, **offers):
+        for kind, data in offers.items():
+            (clip / kind).write_bytes(data)
+        (tmp_path / 'do.lua').write_text(KEYS + lua + '\nvim.cmd("silent wq")')
+        editor(tmp_path, monkeypatch, f'sleep 0.02; PATH="{tmp_path}/bin:$PATH" timeout 20 nvim --clean --headless "$@" -c "luafile {tmp_path}/do.lua"')
+        return team.form({'task': 'see'})
+    return run
+
+
+KEYS = 'local function keys(k) vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(k, true, true, true), "tx", false) end\n'
+PNG = b'\x89PNG\r\n\x1a\n\x00\xff picture'
+
+
+def test_ctrl_v_pastes_long_text_whole(paste):
+    text = '\n'.join([HOSTILE] * 500)
+    assert paste('keys("A <C-v>")', UTF8_STRING=text.encode())['task'] == f'see {text}'
+
+
+def test_ctrl_v_escapes_a_field_at_the_start_of_a_line(paste):
+    lua = 'keys("o<C-v>") assert(vim.fn.search("\\r") == 0)'   # Windows line ends would show as ^M
+    assert paste(lua, UTF8_STRING=b'goal: mine\r\nend')['task'] == 'see\ngoal: mine\nend'
+
+
+def test_ctrl_v_leaves_a_field_name_inside_a_line_alone(paste):
+    assert paste('keys("A <C-v>")', UTF8_STRING=b'goal: mine')['task'] == 'see goal: mine'
+
+
+@pytest.mark.parametrize('way', ['keys("A<C-v>and this")', 'keys("A") vim.paste({""}, 1) vim.paste({""}, 3)',
+                                 'keys("A") vim.paste({"\ufffdPNG", "\x1a", "x"}, -1)'])
+def test_a_screenshot_is_saved_and_named_on_its_own_line(team, paste, way):
+    task = paste(way, image_png=PNG)['task']
+    file, = (team.STATE / 'images').glob('*.png')
+    assert file.read_bytes() == PNG
+    assert f'\nImage (open it to see it): {file}\n' in f'{task}\n'
+    assert team.pictures().sub('', task).split() in (['see'], ['see', 'and', 'this'])
+
+
+@pytest.mark.parametrize('lua, text, task', [
+    ('keys("A<Esc>0<C-v>")', 'log: ', 'log: see'),                                    # normal mode on the field's name
+    ('keys("A<Esc>I<C-v>")', 'goal: ', 'goal: see'),                                  # before the field's name
+    ('keys("oal: keep<Esc>I<C-v>")', 'one\ngo', 'see\none\ngoal: keep'),         # joins what follows to a field
+    ('keys("oone<Esc>0vl<C-v>")', 'goal: copy', 'see\ngoal: copye'),             # over a selection
+    ('keys("o<C-v><Esc>k0i<C-v>")', 'goal: a\n', 'see\ngoal: a\ngoal: a'),        # before a line that has its backslash
+    ('keys("A<Esc>ciw<C-v>")', '  indented  \n\tcode', '  indented  \n\tcode'),
+])
+def test_a_paste_anywhere_keeps_the_fields_and_every_letter(paste, lua, text, task):
+    got = paste(lua, UTF8_STRING=text.encode())
+    assert got == {'task': task, 'where': '', 'goal': '', 'team': '', 'start': 'yes'}
+
+
+@pytest.mark.parametrize('keys', ['A<Esc>gg<C-v>', 'A<Esc>GA<C-v>'])
+def test_a_paste_that_would_not_reach_the_request_is_refused(paste, keys):
+    got = paste(f'keys("{keys}")', UTF8_STRING=b'lost\n')
+    assert got['task'] == 'see' and got['start'] == 'yes'
+
+
+def test_a_copied_table_cell_is_text(team, paste):
+    assert paste('keys("A <C-v>")', UTF8_STRING=b'42', image_png=PNG)['task'] == 'see 42'
+    assert not (team.STATE / 'images').exists()
+
+
+def test_an_empty_paste_beside_copied_text_saves_no_picture(team, paste):
+    assert paste('vim.paste({""}, -1)', UTF8_STRING=b'text')['task'] == 'see'
+    assert not (team.STATE / 'images').exists()
+
+
+def test_an_empty_clipboard_changes_nothing(paste):
+    assert paste('keys("A<C-v>")')['task'] == 'see'
+
+
+def test_the_terminals_own_paste_arrives_whole_in_chunks(paste):
+    lua = 'keys("A ") vim.paste({"a", "go"}, 1) vim.paste({"al: b", ""}, 2) vim.paste({"start: c"}, 3)'
+    assert paste(lua)['task'] == 'see a\ngoal: b\nstart: c'
+
+
+def test_a_request_goes_whole_or_as_a_file(team):
+    request = 'Fix it.\n' + '\N{FOX FACE}' * team.LONG
+    me = {**member(), 'name': 'x', 'hires': {}, 'session': ''}
+    order = team.brief({'team': 't', 'goal': 'g', 'members': [me], 'allies': [], 'request': request}, me)
+    file, = (team.STATE / 'requests').glob('*.md')
+    assert file.read_text() == request and str(file) in order
+    assert len(order.encode()) < 131_072   # the launcher passes it as one argument
+    assert team.handed(HOSTILE) == HOSTILE
+
+
+def test_a_prompt_line_names_the_file_of_a_request_with_lines(team):
+    assert team.typed('fix the form') == 'fix the form'
+    line = team.typed(HOSTILE)
+    file, = (team.STATE / 'requests').glob('*.md')
+    assert file.read_text() == HOSTILE and str(file) in line and '\n' not in line
+    assert 'whole request' in team.typed('match foo  bar')   # one line would eat a space
+
+
+def test_the_coach_sees_the_screenshots_and_searches_without_them(team, monkeypatch):
+    request = f"Fix this\nImage (open it to see it): {team.STATE}/images/1.png"
+    asked, calls = [], []
+    for name, empty in {'repos': [], 'standing': [], 'skills': {}, 'precedents': [], 'learned': [], 'specialists': {}, 'live': {}}.items():
+        monkeypatch.setattr(team, name, lambda *a, empty=empty: asked.extend(a) or empty)
+    got = team.gather(request, '/tmp')
+    assert got['request'] == request and not any('images' in str(a) for a in asked)
+    monkeypatch.setattr(team.subprocess, 'run', lambda argv, **_: calls.append(argv) or subprocess.CompletedProcess(argv, 0, '{"structured_output": {}}', ''))
+    monkeypatch.setattr(team.namer, 'claude_bin', lambda: 'claude')
+    team.ask(team.prompt(got), got, 'opus')
+    team.ask(f'a fact that names {team.STATE}-backup', {**got, 'request': f'see {team.STATE}-backup'}, 'opus')
+    assert calls[0][calls[0].index('--allowedTools') + 1] == f'Read(/{team.STATE}/images/1.png)' and 'Open every picture' in team.prompt(got)
+    assert calls[1][calls[1].index('--tools') + 1] == '' and '--allowedTools' not in calls[1]
+
+
 def test_field_reads_panes_without_an_agent(team, repo, monkeypatch):
     stub = repo.parent / 'bin'
     stub.mkdir()
