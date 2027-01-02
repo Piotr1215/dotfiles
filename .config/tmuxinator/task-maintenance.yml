@@ -1,0 +1,28 @@
+# Rendered by task.yml beside it, so it needs no link in ~/.config/tmuxinator.
+#
+# Maintenance mode of the task session: `ms task start --maintenance` (task.yml
+# reads this file when it gets that word). Gordon and Kendra start, check their
+# subsystems and report, and do no work. It is a session of its own, so the
+# task session is never attached to, reused or started by it. Its name does not
+# begin with "task": tmux matches -t by prefix, so the boot check for a task
+# session, and anything typed into `-t task`, would land here.
+#
+# ~/.claude/scripts/__ufp_maintenance.py holds the checks and says what each
+# status means. Reports: ~/.local/state/ufp-maintenance/<run>/.
+#
+# <% run = Time.now.strftime("%Y%m%d-%H%M%S") %>
+# <% boot = "python3 ~/.claude/scripts/__ufp_maintenance.py boot" %>
+
+name: ufp-maintenance
+root: ~/loft/
+
+# tmuxinator only attaches to a session that is already open. Old reports must
+# not pass for new ones, so a second start runs both checks again.
+on_project_restart: python3 ~/.claude/scripts/__ufp_maintenance.py again --run <%= run %>
+
+windows:
+  - maintenance:
+      layout: even-horizontal
+      panes:
+        - <%= boot %> gordon --run <%= run %>
+        - <%= boot %> kendra --run <%= run %>

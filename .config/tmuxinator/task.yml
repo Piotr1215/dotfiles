@@ -1,4 +1,14 @@
 # /home/decoder/.config/tmuxinator/atosik.yml
+#
+# `ms task start --maintenance` starts Gordon and Kendra in maintenance mode:
+# they check their subsystems and do no work (task-maintenance.yml). The lines
+# below put that file in front as the first YAML document, and tmuxinator reads
+# only the first. Any other word is refused, because a mistyped flag must not
+# start a normal shift.
+# <% extra = @args - %w[start maintenance --maintenance] + @settings.keys %>
+# <% raise "task takes only --maintenance, not: #{extra.join(" ")}" unless extra.empty? %>
+# <% maintenance = @args.any? { |a| a.delete_prefix("--") == "maintenance" } %>
+# <%= "\n" + render_template(File.join(File.dirname(File.realpath(path)), "task-maintenance.yml"), TOPLEVEL_BINDING.dup) + "\n---\n#" if maintenance %>
 
 name: task
 root: ~/loft/
