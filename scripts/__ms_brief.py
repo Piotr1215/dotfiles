@@ -136,11 +136,13 @@ def show(args):
         states = [(p, *sng.describe(p, sng.filed(events, p))) for p in panes]
         since = sng.number(began.get(next(p for p in panes if p['captain'])['session_name']))
         said = brief(team, since)
-        # Without a recorded question all there is to show is the agent's goal, which would read as the question.
-        waits = [f"{'its captain' if p['captain'] else p['name']} waits for your answer: "
-                 f"{' '.join(text.split()) if text and text != sng.task_of(p) else 'C-l shows its screen'}" for p, state, _, text in states if state == 'needs you']
-        if said and said['decision'].lower() not in NONE:
-            waits.insert(0, said['decision'])
+        waits = [said['decision']] if said and said['decision'].lower() not in NONE else []
+        for p, state, _, text in states:
+            # Without a recorded question all there is to show is the agent's goal, which would read as the question.
+            # From a captain who wrote down what he has to decide, it is that decision once more.
+            recorded = ' '.join(text.split()) if text and text != sng.task_of(p) else ''
+            if state == 'needs you' and (recorded or not (waits and p['captain'])):
+                waits.append(f"{'its captain' if p['captain'] else p['name']} waits for your answer: {recorded or 'C-l shows its screen'}")
         decisions += [(team, x) for x in waits]
         working = f"{len(states)} agent{'' if len(states) == 1 else 's'}, {sum(s in ('working', 'job runs') for _, s, _, _ in states)} working"
         here = args.pane in [p['pane_id'] for p in panes]

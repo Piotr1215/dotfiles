@@ -117,3 +117,11 @@ def test_it_says_when_no_team_is_at_work(teams):
     teams.agent('plain')
     assert teams.run()[:2] == (0, 'No team is at work. F4 starts one.\n') and teams.run('ask')[0] == 1
     assert os.access(BRIEF, os.X_OK)
+
+
+def test_a_captain_who_wrote_the_decision_down_is_not_listed_again_for_waiting(teams):
+    teams.crew('boats', 'boss', session_waits=teams.now, claude_goal='Sail')
+    assert 'waits for your answer' in teams.run()[1]
+    teams.write('boats', decision='Sail on Monday? I would.')
+    screen = teams.run()[1]
+    assert 'boats: Sail on Monday? I would.' in screen and 'waits for your answer' not in screen
