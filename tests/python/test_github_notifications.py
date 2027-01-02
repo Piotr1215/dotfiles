@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -360,6 +361,17 @@ class EntryPointTest(unittest.TestCase):
                 api.assert_not_called()
                 self.assertIn("lock=busy", output.getvalue())
 
+    def test_the_window_reaches_back_to_the_last_clean_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stamp = Path(directory) / "last-ok"
+            stamp.touch()
+            for days_off, reads in ((0, 3), (14, 14), (90, 30)):
+                moment = time.time() - days_off * 86400
+                os.utime(stamp, (moment, moment))
+                with mock.patch.object(self.module, "LAST_OK", stamp):
+                    back = time.time() - self.module.window_start().timestamp()
+                self.assertAlmostEqual(back / 86400, reads, delta=0.1)
+
     def test_api_adapter_requests_all_pages(self):
         result = mock.Mock(returncode=0, stdout="[[1], [2]]", stderr="")
         with mock.patch.object(self.module.subprocess, "run", return_value=result) as run:
@@ -551,6 +563,29 @@ class RecordTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.log = Path(self.dir.name) / "notifications.log"
+        # Stands in for __ufp.py fresh: everything is recent, unless a test says otherwise.
+        self.ufp = Path(self.dir.name) / "ufp"
+        self.ufp.write_text("#!/bin/sh\ncat\n")
+        self.ufp.chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"UFP_BIN": str(self.ufp)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_an_old_thread_is_left_to_the_missed_list_and_not_read_again(self):
+        self.ufp.write_text(f"#!/bin/sh\ncat >>{self.dir.name}/aside\n")
+        api, _ = self.fake({LIST: [[self.issue_thread()]], "/user": {"login": "viewer"}, self.COMMENT: {}})
+        rec = self.recorder(api)
+        self.assertEqual(self.module.cleanup(api, apply=True, output=lambda _: None, recorder=rec), 0)
+        self.assertEqual(self.records(), [])
+        self.assertIn("flaky e2e on main", (Path(self.dir.name) / "aside").read_text())
+        self.assertEqual(rec.mentions, {"5": "2026-10-22T08:00:00Z"})
+
+    def test_a_failed_age_check_records_nothing_and_marks_nothing(self):
+        self.ufp.write_text("#!/bin/sh\nexit 1\n")
+        api, _ = self.fake({LIST: [[self.issue_thread()]], "/user": {"login": "viewer"}, self.COMMENT: {}})
+        rec = self.recorder(api)
+        self.module.cleanup(api, apply=True, output=lambda _: None, recorder=rec)
+        self.assertEqual((self.records(), rec.mentions), ([], {}))
 
     def recorder(self, api, recorded=None, watched=(), direct=(), first_since=None, write=True):
         return self.module.Recorder(api, self.log, {} if recorded is None else recorded,

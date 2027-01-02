@@ -85,10 +85,24 @@ def record_feed_error(kind, detail):
         pass
 
 
+LAST_OK = None  # main sets it: the stamp the last clean run touched
+
+
+def window_start():
+    """Three days back, or an hour before the last clean run when that is longer ago, at most 30
+    days: after two weeks off a fixed window skipped 167 threads, 8 of them mentions (2 Jan 2027)."""
+    now = datetime.now(UTC)
+    try:
+        last = datetime.fromtimestamp(LAST_OK.stat().st_mtime, UTC) - timedelta(hours=1)
+    except (AttributeError, OSError):
+        last = now
+    return max(min(now - timedelta(days=3), last), now - timedelta(days=30))
+
+
 def github_api(method, endpoint, paginate=False):
     """Call gh without a shell or printing credentials or response bodies."""
     if method == "GET" and endpoint == NOTIFICATIONS:
-        since = (datetime.now(UTC) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        since = window_start().strftime("%Y-%m-%dT%H:%M:%SZ")
         endpoint += "&since=" + since
     command = ["gh", "api", "--hostname", "github.com", "--method", method, endpoint]
     if paginate:
@@ -292,6 +306,14 @@ class Recorder:
     def _append(self, line):
         if not self.write:
             self.output("RECORD: " + line.rstrip("\n"))
+            return
+        # After a long pause __ufp.py keeps the old ones for the list of what Piotr missed.
+        try:
+            line = subprocess.run([os.environ.get("UFP_BIN") or str(Path.home() / ".claude/scripts/__ufp.py"), "fresh"],
+                                  input=line, capture_output=True, text=True, timeout=60, check=True).stdout
+        except subprocess.SubprocessError as exc:
+            raise OSError("the age check failed") from exc
+        if not line:
             return
         self.log.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -541,6 +563,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     lock = None
     try:
+        global LAST_OK
+        LAST_OK = args.state_file.with_name("last-ok")
         if args.apply:
             args.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             lock = args.state_file.with_suffix(".lock").open("a")
